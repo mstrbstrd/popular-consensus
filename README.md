@@ -22,8 +22,11 @@ compares how much useful advice can survive a limit on what one reply reveals.
 The [fourth study](docs/protocol-research/population-scale.md) asks how
 reliable that advice is when membership grows from 100 to a million and
 some voices are less likely to reach the planner.
+The [fifth study](docs/protocol-research/representation.md) shows how the
+same replies can fit opposite majorities. It tests a lottery for invitations
+that lets people decline without assigning them a view.
 Run `node scripts/check-protocol-research.mjs` to check
-the catalogue and reproduce all four studies. These checks do not establish
+the catalogue and reproduce all five studies. These checks do not establish
 runtime enforcement or community approval.
 
 ## Local Run

@@ -1,5 +1,11 @@
 # Popular Consensus research and verification
 
+**Can the same replies fit two opposite majorities?** Try the
+[400-reply exercise](representation-worksheet.md). The
+[representation study](representation.md) tests what a lottery for
+invitations can establish without asking for group labels, and how often
+the evidence leaves a question open.
+
 **Can a million members still give a misleading answer?** Compare five
 community sizes in the [population study](population-scale.md). Try the
 [member worksheet](scale-worksheet.md) to see why fewer people having
@@ -49,6 +55,7 @@ credentials, database or running services.
 node scripts/check-protocol-foundation.mjs
 node scripts/check-protocol-research.mjs
 node --test scripts/check-protocol-foundation.test.mjs scripts/check-protocol-research.test.mjs scripts/simulate-delegation.test.mjs scripts/simulate-consent.test.mjs scripts/simulate-utility.test.mjs scripts/observer-trials.test.mjs scripts/simulate-scale.test.mjs scripts/scale-*.test.mjs
+node --test scripts/simulate-representation.test.mjs scripts/representation-*.test.mjs
 ```
 
 Generate an assignment, discussion cards without the answer key, or the full
@@ -63,6 +70,8 @@ node scripts/simulate-utility.mjs --json
 node scripts/simulate-utility.mjs --html > one-more-rider.html
 node scripts/simulate-scale.mjs --json
 node scripts/simulate-scale.mjs --html > population-scale.html
+node scripts/simulate-representation.mjs --json
+node scripts/simulate-representation.mjs --html > representation.html
 ```
 
 The brief gives a person or an AI assistant a specific question, acceptance
@@ -79,6 +88,7 @@ can compare predictions with the `answer` in each case privately.
 | Consent model | One fixed synthetic report, two readers, three independent approvals, withdrawal order and disclosure counterexamples. | Verified consent, protection from inference, combined release history, durable deletion, independent appeals and downstream use. |
 | Decision model | Five rules at 21 possible support totals, five observer comparisons and one overlapping-report example. | Real-world usefulness, enforcement across services, disclosure across all readers and acceptable error rates. |
 | Population model | Four participation patterns at five sizes, one shared advice label, two coordinated changes and an illustrative budget. | Actual response patterns, legitimate population estimates, real costs, funded places, human review and privacy of the whole process. |
+| Representation model | Two pairs of indistinguishable communities, all possible completions of small examples and three invitation plans with an unresolved option. | Private and fair selection, real eligibility, truthful responses, acceptable error, enforceable consent and anonymity across services. |
 | Application and community evidence | None added by this study. | Integration, external review, accessible human trials, legitimate adoption and all existing [delivery gates](../protocol-foundation/model-migration.md). |
 
 The catalogue describes **expected** outcomes. A passing check does not mean

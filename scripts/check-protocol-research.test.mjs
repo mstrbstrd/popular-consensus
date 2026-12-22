@@ -36,7 +36,12 @@ const mutations = [
   ["altered funding result", d => { d.scale = d.scale.replace("2,501,000", "2,101,000"); }, /Scale results/],
   ["missing scale section", d => { d.scale = ""; }, /scale results section/],
   ["reversed scale markers", d => { d.scale = d.scale.replace("scale-results:start", "scale-results:end"); }, /scale results section/],
-  ["duplicate scale section", d => { d.scale += d.scale; }, /scale results section/]
+  ["duplicate scale section", d => { d.scale += d.scale; }, /scale results section/],
+  ["altered population bounds", d => { d.representation = d.representation.replace("216 to 816", "216 to 516"); }, /Representation results/],
+  ["altered lottery cutoff", d => { d.representation = d.representation.replace("| 800 | 421 |", "| 800 | 401 |"); }, /Representation results/],
+  ["missing representation section", d => { d.representation = ""; }, /representation results section/],
+  ["duplicate representation section", d => { d.representation += d.representation; }, /representation results section/],
+  ["unordered representation markers", d => { d.representation = d.representation.replace("representation-results:start", "representation-results:end"); }, /representation results section/]
 ];
 for (const [name, mutate, reason] of mutations) {
   test("reject " + name, () => {
@@ -64,6 +69,7 @@ test("the research brief includes the rule, evidence, boundaries and unresolved 
   assert.match(result.stdout, /privacy-consent\.md/);
   assert.match(result.stdout, /privacy-utility\.md/);
   assert.match(result.stdout, /population-scale\.md/);
+  assert.match(result.stdout, /representation\.md/);
 });
 
 test("facilitator cards omit the answer key", () => {

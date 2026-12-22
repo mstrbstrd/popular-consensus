@@ -17,6 +17,8 @@ on:
       - "scripts/observer-trials*.mjs"
       - "scripts/scale-*.mjs"
       - "scripts/simulate-scale*.mjs"
+      - "scripts/representation-*.mjs"
+      - "scripts/simulate-representation*.mjs"
       - "packages/shared/src/foundation.ts"
       - "packages/shared/src/foundation.test.ts"
   push:
@@ -51,3 +53,4 @@ jobs:
           scripts/simulate-delegation.test.mjs scripts/simulate-consent.test.mjs
           scripts/simulate-utility.test.mjs scripts/observer-trials.test.mjs
           scripts/simulate-scale.test.mjs scripts/scale-*.test.mjs
+          scripts/simulate-representation.test.mjs scripts/representation-*.test.mjs

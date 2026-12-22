@@ -5,6 +5,7 @@ import { comparisonTable } from "./simulate-delegation.mjs";
 import { consentTables } from "./simulate-consent.mjs";
 import { utilityTables } from "./simulate-utility.mjs";
 import { scaleTables } from "./simulate-scale.mjs";
+import { representationTables } from "./simulate-representation.mjs";
 
 const read = path => readFileSync(new URL("../docs/" + path, import.meta.url), "utf8");
 const fields = ["invariant", "decisions", "setup", "allow", "deny", "evidence", "question", "answer"];
@@ -18,16 +19,18 @@ export function loadResearch() {
     study: read("protocol-research/delegation.md"),
     consent: read("protocol-research/privacy-consent.md"),
     utility: read("protocol-research/privacy-utility.md"),
-    scale: read("protocol-research/population-scale.md")
+    scale: read("protocol-research/population-scale.md"),
+    representation: read("protocol-research/representation.md")
   };
 }
 
 // Cache only the deterministic reference string across repeated reviews.
 let expectedScale;
+let expectedRepresentation;
 
 // Check traceability and the reported calculation. This cannot sign off on the
 // meaning of a case, promote a claim or substitute for the foundation check.
-export function validateResearch({ catalog, register, cases, threats, study, consent, utility, scale }) {
+export function validateResearch({ catalog, register, cases, threats, study, consent, utility, scale, representation }) {
   assert.equal(catalog.status, "DraftNotIntegrated");
   const ids = catalog.invariants.map(row => row.id);
   assert.ok(ids.length && ids.length === new Set(ids).size, "Invalid foundation IDs");
@@ -73,6 +76,11 @@ export function validateResearch({ catalog, register, cases, threats, study, con
     "Expected one ordered scale results section");
   expectedScale ??= scaleTables();
   assert.equal(sections[2].trim(), expectedScale, "Scale results changed. Review participation, advice and funding.");
+  const results = representation.split(/<!-- representation-results:(start|end) -->/);
+  assert.ok(results.length === 5 && results[1] === "start" && results[3] === "end",
+    "Expected one ordered representation results section");
+  expectedRepresentation ??= representationTables();
+  assert.equal(results[2].trim(), expectedRepresentation, "Representation results changed. Review the majority claim.");
   return { scenarios: seen.size, decisions: referenced.size };
 }
 
@@ -92,6 +100,10 @@ function brief(data, id) {
     ...(/^(USE|PRV|MTH|ECO)-/.test(id) ? [
       "Read docs/protocol-research/population-scale.md. Distinguish access from permission. " +
       "Check who is missing, whose fees are secured and whether the recommendation can describe the population."
+    ] : []),
+    ...(/^(USE|PRV|MTH|PUR|AUT)-/.test(id) ? [
+      "Read docs/protocol-research/representation.md. Try opposite majorities with identical replies. " +
+      "Check how people were invited, who can link their records and what happens when evidence is inconclusive."
     ] : []),
     "Open decisions include " + row.decisions.join(", ") + ".",
     "Scenario\n" + row.setup,
@@ -113,7 +125,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const { scenarios, decisions } = validateResearch(data);
   const args = process.argv.slice(2);
   if (!args.length) {
-    console.log(`${scenarios} proposed scenarios cover ${decisions} open decisions. All four synthetic studies reproduced.`);
+    console.log(`${scenarios} proposed scenarios cover ${decisions} open decisions. All five synthetic studies reproduced.`);
     console.log("No runtime guarantees, user studies or approval assessed.");
   } else if (args.length === 2 && args[0] === "--brief") {
     console.log(brief(data, args[1]));
