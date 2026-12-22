@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { comparisonTable } from "./simulate-delegation.mjs";
 import { consentTables } from "./simulate-consent.mjs";
+import { utilityTables } from "./simulate-utility.mjs";
 
 const read = path => readFileSync(new URL("../docs/" + path, import.meta.url), "utf8");
 const fields = ["invariant", "decisions", "setup", "allow", "deny", "evidence", "question", "answer"];
@@ -14,13 +15,14 @@ export function loadResearch() {
     cases: JSON.parse(read("protocol-research/scenarios.json")),
     threats: read("protocol-research/threat-model.md"),
     study: read("protocol-research/delegation.md"),
-    consent: read("protocol-research/privacy-consent.md")
+    consent: read("protocol-research/privacy-consent.md"),
+    utility: read("protocol-research/privacy-utility.md")
   };
 }
 
 // Check traceability and the reported calculation. This cannot sign off on the
 // meaning of a case, promote a claim or substitute for the foundation check.
-export function validateResearch({ catalog, register, cases, threats, study, consent }) {
+export function validateResearch({ catalog, register, cases, threats, study, consent, utility }) {
   assert.equal(catalog.status, "DraftNotIntegrated");
   const ids = catalog.invariants.map(row => row.id);
   assert.ok(ids.length && ids.length === new Set(ids).size, "Invalid foundation IDs");
@@ -56,6 +58,11 @@ export function validateResearch({ catalog, register, cases, threats, study, con
   const section = consent.split(/<!-- consent-results:(?:start|end) -->/);
   assert.equal(section.length, 3, "Expected one consent results section");
   assert.equal(section[1].trim(), consentTables(), "Consent results changed. Review the cases and member notice.");
+  const comparison = utility.split("<!-- utility-results:start -->");
+  assert.equal(comparison.length, 2, "Expected one utility results section");
+  const end = comparison[1].split("<!-- utility-results:end -->");
+  assert.equal(end.length, 2, "Missing or duplicate utility results end marker");
+  assert.equal(end[0].trim(), utilityTables(), "Utility results changed. Review the trade-offs and worksheet.");
   return { scenarios: seen.size, decisions: referenced.size };
 }
 
@@ -69,7 +76,8 @@ function brief(data, id) {
     "Read docs/protocol-foundation/constitution.md, the decision register and docs/protocol-research/threat-model.md.",
     ...(/^(USE|PRV)-/.test(id) ? [
       "Read docs/protocol-research/privacy-consent.md and privacy-boundaries.md. " +
-      "Treat permission, participation and answers as separate facts. Check what the availability of a report reveals."
+      "Treat permission, participation and answers as separate facts. Check what the availability of a report reveals. " +
+      "Compare privacy-utility.md for the costs of errors, missing decisions, payment metadata and linked reports."
     ] : []),
     "Open decisions include " + row.decisions.join(", ") + ".",
     "Scenario\n" + row.setup,
@@ -91,7 +99,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const { scenarios, decisions } = validateResearch(data);
   const args = process.argv.slice(2);
   if (!args.length) {
-    console.log(`${scenarios} proposed scenarios cover ${decisions} open decisions. Delegation and consent tables reproduced.`);
+    console.log(`${scenarios} proposed scenarios cover ${decisions} open decisions. All three synthetic studies reproduced.`);
     console.log("No runtime guarantees, user studies or approval assessed.");
   } else if (args.length === 2 && args[0] === "--brief") {
     console.log(brief(data, args[1]));

@@ -28,7 +28,10 @@ const mutations = [
   ["a missing threat exercise reference", d => { d.threats = d.threats.replaceAll("PUR-01", ""); }, /Threat exercise/],
   ["an outdated published result", d => { d.study = d.study.replace("9/108", "1/108"); }, /Delegation results/],
   ["an outdated consent result", d => { d.consent = d.consent.replace("80/160", "79/160"); }, /Consent results/],
-  ["a missing consent section", d => { d.consent = ""; }, /consent results section/]
+  ["a missing consent section", d => { d.consent = ""; }, /consent results section/],
+  ["an altered decision comparison", d => { d.utility = d.utility.replace("66.67%", "96.67%"); }, /Utility results/],
+  ["missing decision evidence", d => { d.utility = ""; }, /utility results section/],
+  ["duplicate decision evidence", d => { d.utility += d.utility; }, /utility results section/]
 ];
 for (const [name, mutate, reason] of mutations) {
   test("reject " + name, () => {
@@ -54,6 +57,7 @@ test("the research brief includes the rule, evidence, boundaries and unresolved 
   assert.match(result.stdout, /Outstanding work/);
   assert.match(result.stdout, /synthetic study/);
   assert.match(result.stdout, /privacy-consent\.md/);
+  assert.match(result.stdout, /privacy-utility\.md/);
 });
 
 test("facilitator cards omit the answer key", () => {

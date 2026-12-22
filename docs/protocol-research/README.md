@@ -1,5 +1,10 @@
 # Popular Consensus research and verification
 
+**How much guidance can a private report give?** Compare an exact recommendation
+with randomized advice, an inconclusive option and sending nothing. See the
+[privacy and usefulness study](privacy-utility.md) or try the
+[member worksheet](bus-decision.md).
+
 **Can a buyer tell who agreed to commercial use?** If the buyer knows who
 contributed, receiving a report that requires unanimous permission reveals
 that choice. Read the [privacy and consent study](privacy-consent.md) or
@@ -38,7 +43,7 @@ credentials, database or running services.
 ```sh
 node scripts/check-protocol-foundation.mjs
 node scripts/check-protocol-research.mjs
-node --test scripts/check-protocol-foundation.test.mjs scripts/check-protocol-research.test.mjs scripts/simulate-delegation.test.mjs scripts/simulate-consent.test.mjs
+node --test scripts/check-protocol-foundation.test.mjs scripts/check-protocol-research.test.mjs scripts/simulate-delegation.test.mjs scripts/simulate-consent.test.mjs scripts/simulate-utility.test.mjs scripts/observer-trials.test.mjs
 ```
 
 Generate an assignment, discussion cards without the answer key, or the full
@@ -49,6 +54,8 @@ node scripts/check-protocol-research.mjs --brief GOV-01
 node scripts/check-protocol-research.mjs --questions
 node scripts/simulate-delegation.mjs --json
 node scripts/simulate-consent.mjs --json
+node scripts/simulate-utility.mjs --json
+node scripts/simulate-utility.mjs --html > one-more-rider.html
 ```
 
 The brief gives a person or an AI assistant a specific question, acceptance
@@ -63,6 +70,7 @@ can compare predictions with the `answer` in each case privately.
 | Catalogue checks | Every commitment has a scenario and a threat exercise reference. Every open decision appears in the scenarios. | Whether the examples cover enough situations and the proposed protections hold. |
 | Executed model | An exhaustive count for two-person groups under three fixed schedules. Selected appointment, expiry, pause, removal and appeal rules are tested in memory. | Real authorization, conflicts, database ordering, identity, recovery, fair representation and behaviour outside these assumptions. |
 | Consent model | One fixed synthetic report, two readers, three independent approvals, withdrawal order and disclosure counterexamples. | Verified consent, protection from inference, combined release history, durable deletion, independent appeals and downstream use. |
+| Decision model | Five rules at 21 possible support totals, five observer comparisons and one overlapping-report example. | Real-world usefulness, enforcement across services, disclosure across all readers and acceptable error rates. |
 | Application and community evidence | None added by this study. | Integration, external review, accessible human trials, legitimate adoption and all existing [delivery gates](../protocol-foundation/model-migration.md). |
 
 The catalogue describes **expected** outcomes. A passing check does not mean

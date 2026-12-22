@@ -12,6 +12,9 @@ on:
       - "scripts/simulate-delegation*.mjs"
       - "scripts/consent-model.mjs"
       - "scripts/simulate-consent*.mjs"
+      - "scripts/utility-*.mjs"
+      - "scripts/simulate-utility*.mjs"
+      - "scripts/observer-trials*.mjs"
       - "packages/shared/src/foundation.ts"
       - "packages/shared/src/foundation.test.ts"
   push:
@@ -40,5 +43,8 @@ jobs:
         run: |
           node scripts/check-protocol-foundation.mjs
           node scripts/check-protocol-research.mjs
-      - name: Test the research framework, delegation and consent
-        run: node --test scripts/check-protocol-research.test.mjs scripts/simulate-delegation.test.mjs scripts/simulate-consent.test.mjs
+      - name: Test the research framework and synthetic studies
+        run: >-
+          node --test scripts/check-protocol-research.test.mjs
+          scripts/simulate-delegation.test.mjs scripts/simulate-consent.test.mjs
+          scripts/simulate-utility.test.mjs scripts/observer-trials.test.mjs
