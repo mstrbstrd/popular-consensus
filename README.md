@@ -15,8 +15,10 @@ authentication, compensation, or public-utility readiness.
 The [research framework](docs/protocol-research/README.md) maps the 16 draft
 commitments to synthetic cases, evidence requirements and questions for members.
 The [first study](docs/protocol-research/delegation.md) compares who can appoint
-and remove a delegate. Run `node scripts/check-protocol-research.mjs` to check
-the catalogue and reproduce the comparison. These checks do not establish
+and remove a delegate. The [privacy and consent study](docs/protocol-research/privacy-consent.md)
+examines what a buyer and its AI assistant can learn from receiving or losing
+access to a report. Run `node scripts/check-protocol-research.mjs` to check
+the catalogue and reproduce both studies. These checks do not establish
 runtime enforcement or community approval.
 
 ## Local Run

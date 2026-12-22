@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { comparisonTable } from "./simulate-delegation.mjs";
+import { consentTables } from "./simulate-consent.mjs";
 
 const read = path => readFileSync(new URL("../docs/" + path, import.meta.url), "utf8");
 const fields = ["invariant", "decisions", "setup", "allow", "deny", "evidence", "question", "answer"];
@@ -12,13 +13,14 @@ export function loadResearch() {
     register: read("protocol-foundation/decisions.md"),
     cases: JSON.parse(read("protocol-research/scenarios.json")),
     threats: read("protocol-research/threat-model.md"),
-    study: read("protocol-research/delegation.md")
+    study: read("protocol-research/delegation.md"),
+    consent: read("protocol-research/privacy-consent.md")
   };
 }
 
 // Check traceability and the reported calculation. This cannot sign off on the
 // meaning of a case, promote a claim or substitute for the foundation check.
-export function validateResearch({ catalog, register, cases, threats, study }) {
+export function validateResearch({ catalog, register, cases, threats, study, consent }) {
   assert.equal(catalog.status, "DraftNotIntegrated");
   const ids = catalog.invariants.map(row => row.id);
   assert.ok(ids.length && ids.length === new Set(ids).size, "Invalid foundation IDs");
@@ -51,6 +53,9 @@ export function validateResearch({ catalog, register, cases, threats, study }) {
   assert.deepEqual(new Set(exercises.match(/\b[A-Z]{3}-\d{2}\b/g)), seen, "Threat exercise IDs do not match scenarios");
   const tables = study.split("\n").filter(line => line.startsWith("|")).join("\n");
   assert.equal(tables, comparisonTable(), "Delegation results changed. Review the raw trials and interpretation.");
+  const section = consent.split(/<!-- consent-results:(?:start|end) -->/);
+  assert.equal(section.length, 3, "Expected one consent results section");
+  assert.equal(section[1].trim(), consentTables(), "Consent results changed. Review the cases and member notice.");
   return { scenarios: seen.size, decisions: referenced.size };
 }
 
@@ -62,6 +67,10 @@ function brief(data, id) {
     `Investigate ${id} · ${rule.requirement}`,
     "This is a proposed synthetic study. Use invented inputs only.",
     "Read docs/protocol-foundation/constitution.md, the decision register and docs/protocol-research/threat-model.md.",
+    ...(/^(USE|PRV)-/.test(id) ? [
+      "Read docs/protocol-research/privacy-consent.md and privacy-boundaries.md. " +
+      "Treat permission, participation and answers as separate facts. Check what the availability of a report reveals."
+    ] : []),
     "Open decisions include " + row.decisions.join(", ") + ".",
     "Scenario\n" + row.setup,
     "Required behaviour\n" + row.allow,
@@ -82,7 +91,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const { scenarios, decisions } = validateResearch(data);
   const args = process.argv.slice(2);
   if (!args.length) {
-    console.log(`${scenarios} proposed scenarios cover ${decisions} open decisions. Synthetic delegation table reproduced.`);
+    console.log(`${scenarios} proposed scenarios cover ${decisions} open decisions. Delegation and consent tables reproduced.`);
     console.log("No runtime guarantees, user studies or approval assessed.");
   } else if (args.length === 2 && args[0] === "--brief") {
     console.log(brief(data, args[1]));

@@ -1,5 +1,10 @@
 # Popular Consensus research and verification
 
+**Can a buyer tell who agreed to commercial use?** If the buyer knows who
+contributed, receiving a report that requires unanimous permission reveals
+that choice. Read the [privacy and consent study](privacy-consent.md) or
+start with the [member explanation](member-notice.md).
+
 **Can two people keep choosing who reviews a community's questions?**
 Start with [the nine-member example](delegation.md). Two rules produce the
 same number of approvals by a pair. Only one lets the same two members decide
@@ -18,6 +23,7 @@ status. The current [trust assumptions](../trust-assumption-register.md) still a
 | --- | --- |
 | See what the proposal means for members | [A delegate's powers and limits](delegation.md#what-one-appointment-permits) |
 | Understand who could be harmed and what to stop | [Threat model and recovery exercises](threat-model.md) |
+| Compare what different parties can learn | [Privacy boundaries and evidence still needed](privacy-boundaries.md) |
 | Specify a case to test | [16 proposed scenarios](scenarios.json), one per [foundation commitment](../protocol-foundation/invariants.json) |
 | Compare mechanisms and record disagreement | [Review process and study record](review.md) |
 | Check the numbers | [Simulation](../../scripts/simulate-delegation.mjs) and [independent expectations](../../scripts/simulate-delegation.test.mjs) |
@@ -32,7 +38,7 @@ credentials, database or running services.
 ```sh
 node scripts/check-protocol-foundation.mjs
 node scripts/check-protocol-research.mjs
-node --test scripts/check-protocol-foundation.test.mjs scripts/check-protocol-research.test.mjs scripts/simulate-delegation.test.mjs
+node --test scripts/check-protocol-foundation.test.mjs scripts/check-protocol-research.test.mjs scripts/simulate-delegation.test.mjs scripts/simulate-consent.test.mjs
 ```
 
 Generate an assignment, discussion cards without the answer key, or the full
@@ -42,6 +48,7 @@ synthetic results. Replace `GOV-01` with any listed invariant ID.
 node scripts/check-protocol-research.mjs --brief GOV-01
 node scripts/check-protocol-research.mjs --questions
 node scripts/simulate-delegation.mjs --json
+node scripts/simulate-consent.mjs --json
 ```
 
 The brief gives a person or an AI assistant a specific question, acceptance
@@ -55,6 +62,7 @@ can compare predictions with the `answer` in each case privately.
 | --- | --- | --- |
 | Catalogue checks | Every commitment has a scenario and a threat exercise reference. Every open decision appears in the scenarios. | Whether the examples cover enough situations and the proposed protections hold. |
 | Executed model | An exhaustive count for two-person groups under three fixed schedules. Selected appointment, expiry, pause, removal and appeal rules are tested in memory. | Real authorization, conflicts, database ordering, identity, recovery, fair representation and behaviour outside these assumptions. |
+| Consent model | One fixed synthetic report, two readers, three independent approvals, withdrawal order and disclosure counterexamples. | Verified consent, protection from inference, combined release history, durable deletion, independent appeals and downstream use. |
 | Application and community evidence | None added by this study. | Integration, external review, accessible human trials, legitimate adoption and all existing [delivery gates](../protocol-foundation/model-migration.md). |
 
 The catalogue describes **expected** outcomes. A passing check does not mean
@@ -77,7 +85,7 @@ one example. Passing that example only supports the case actually exercised.
    understandable to members. Only a properly authorized decision can
    change the protocol.
 
-A useful next study is `USE-01`. Try all eight combinations of individual
-permission, collective approval and privacy clearance for the same optional
-report, then change the purpose. A member who declines commercial use must
-retain access to ordinary civic participation.
+For a worked example, generate a brief for `USE-01`, then compare it with
+the [eight permission combinations](privacy-consent.md#results).
+A valid permission rule can still reveal a fact that a member expected to
+remain private. Record that conflict even when every software test passes.
