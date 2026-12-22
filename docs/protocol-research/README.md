@@ -1,0 +1,83 @@
+# Popular Consensus research and verification
+
+**Can two people keep choosing who reviews a community's questions?**
+Start with [the nine-member example](delegation.md). Two rules produce the
+same number of approvals by a pair. Only one lets the same two members decide
+all three appointments. The community still has to decide whether even one
+such appointment is acceptable.
+
+This directory turns the [draft constitution](../protocol-foundation/constitution.md)
+into questions people can answer and requirements engineers can test.
+It is a research companion to the [v0.2 foundation](../protocol-foundation/README.md).
+It changes no permissions, ballot handling, application behaviour or readiness
+status. The current [trust assumptions](../trust-assumption-register.md) still apply.
+
+## Where to start
+
+| I want to… | Start here |
+| --- | --- |
+| See what the proposal means for members | [A delegate's powers and limits](delegation.md#what-one-appointment-permits) |
+| Understand who could be harmed and what to stop | [Threat model and recovery exercises](threat-model.md) |
+| Specify a case to test | [16 proposed scenarios](scenarios.json), one per [foundation commitment](../protocol-foundation/invariants.json) |
+| Compare mechanisms and record disagreement | [Review process and study record](review.md) |
+| Check the numbers | [Simulation](../../scripts/simulate-delegation.mjs) and [independent expectations](../../scripts/simulate-delegation.test.mjs) |
+| Decide what still needs a human choice | [11 open decisions](../protocol-foundation/decisions.md) |
+
+## Run locally
+
+From the repository root with the Node version in [the project settings](../../.nvmrc).
+These checks use built-in modules only. They need no network, packages,
+credentials, database or running services.
+
+```sh
+node scripts/check-protocol-foundation.mjs
+node scripts/check-protocol-research.mjs
+node --test scripts/check-protocol-foundation.test.mjs scripts/check-protocol-research.test.mjs scripts/simulate-delegation.test.mjs
+```
+
+Generate an assignment, discussion cards without the answer key, or the full
+synthetic results. Replace `GOV-01` with any listed invariant ID.
+
+```sh
+node scripts/check-protocol-research.mjs --brief GOV-01
+node scripts/check-protocol-research.mjs --questions
+node scripts/simulate-delegation.mjs --json
+```
+
+The brief gives a person or an AI assistant a specific question, acceptance
+criteria, a failure case and the evidence to collect. It never contacts an AI
+service. Use the cards alongside a proposed member explanation. A facilitator
+can compare predictions with the `answer` in each case privately.
+
+## What can we claim today?
+
+| Evidence | What it establishes | What remains open |
+| --- | --- | --- |
+| Catalogue checks | Every commitment has a scenario and a threat exercise reference. Every open decision appears in the scenarios. | Whether the examples cover enough situations and the proposed protections hold. |
+| Executed model | An exhaustive count for two-person groups under three fixed schedules. Selected appointment, expiry, pause, removal and appeal rules are tested in memory. | Real authorization, conflicts, database ordering, identity, recovery, fair representation and behaviour outside these assumptions. |
+| Application and community evidence | None added by this study. | Integration, external review, accessible human trials, legitimate adoption and all existing [delivery gates](../protocol-foundation/model-migration.md). |
+
+The catalogue describes **expected** outcomes. A passing check does not mean
+16 safeguards have been implemented. A test may disprove a broad claim with
+one example. Passing that example only supports the case actually exercised.
+
+## Start another study
+
+1. Select an invariant and its related decisions. Generate a brief. Describe
+   the member's choice, who may observe it and what would constitute harm.
+2. Agree on the rule for the experiment, shared fixtures and stopping conditions.
+   Leave unresolved governance choices explicit. Use invented data throughout.
+3. Compare a simple baseline and alternatives against the same examples.
+   Keep failed and inconclusive cases. Never trade a failed right for speed,
+   revenue or popularity.
+4. Add a reproducible check for the claim being made. Keep model results
+   separate from service tests and participant evidence. Ask a different
+   reviewer to derive the expected outcome independently.
+5. Complete the [review record](review.md). Make trade-offs and dissent
+   understandable to members. Only a properly authorized decision can
+   change the protocol.
+
+A useful next study is `USE-01`. Try all eight combinations of individual
+permission, collective approval and privacy clearance for the same optional
+report, then change the purpose. A member who declines commercial use must
+retain access to ordinary civic participation.

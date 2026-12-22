@@ -1,0 +1,95 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+import { comparisonTable } from "./simulate-delegation.mjs";
+
+const read = path => readFileSync(new URL("../docs/" + path, import.meta.url), "utf8");
+const fields = ["invariant", "decisions", "setup", "allow", "deny", "evidence", "question", "answer"];
+
+export function loadResearch() {
+  return {
+    catalog: JSON.parse(read("protocol-foundation/invariants.json")),
+    register: read("protocol-foundation/decisions.md"),
+    cases: JSON.parse(read("protocol-research/scenarios.json")),
+    threats: read("protocol-research/threat-model.md"),
+    study: read("protocol-research/delegation.md")
+  };
+}
+
+// Check traceability and the reported calculation. This cannot sign off on the
+// meaning of a case, promote a claim or substitute for the foundation check.
+export function validateResearch({ catalog, register, cases, threats, study }) {
+  assert.equal(catalog.status, "DraftNotIntegrated");
+  const ids = catalog.invariants.map(row => row.id);
+  assert.ok(ids.length && ids.length === new Set(ids).size, "Invalid foundation IDs");
+  const decisions = [...register.matchAll(/^\| (DEC-\d+) \|/gm)].map(m => m[1]);
+  assert.ok(decisions.length && decisions.length === new Set(decisions).size, "Missing or duplicate decision IDs");
+  const referenced = new Set();
+  assert.ok(Array.isArray(cases), "Expected an array of proposed scenarios");
+  const seen = new Set();
+  for (const row of cases) {
+    assert.deepEqual(Object.keys(row).sort(), [...fields].sort(), "Unexpected or missing scenario field");
+    const id = row.invariant;
+    assert.ok(ids.includes(id) && !seen.has(id), "Unknown or duplicate scenario " + id);
+    seen.add(id);
+    for (const field of fields.filter(key => key !== "decisions")) {
+      assert.equal(typeof row[field], "string", id + " needs text for " + field);
+      assert.ok(row[field].trim(), id + " needs " + field);
+    }
+    assert.notEqual(row.allow.trim(), row.deny.trim(), id + " needs contrasting outcomes");
+    assert.ok(row.question.trim().endsWith("?"), id + " needs a member question");
+    assert.ok(Array.isArray(row.decisions) && row.decisions.length, id + " needs decisions");
+    assert.equal(new Set(row.decisions).size, row.decisions.length, "Duplicate decision in " + id);
+    for (const decision of row.decisions) {
+      assert.ok(decisions.includes(decision), id + " references unknown decision " + decision);
+      referenced.add(decision);
+    }
+  }
+  assert.deepEqual(seen, new Set(ids), "Incomplete scenario coverage");
+  assert.deepEqual(referenced, new Set(decisions), "Unmapped decision");
+  const exercises = threats.split("\n").filter(line => line.startsWith("### ")).join("\n");
+  assert.deepEqual(new Set(exercises.match(/\b[A-Z]{3}-\d{2}\b/g)), seen, "Threat exercise IDs do not match scenarios");
+  const tables = study.split("\n").filter(line => line.startsWith("|")).join("\n");
+  assert.equal(tables, comparisonTable(), "Delegation results changed. Review the raw trials and interpretation.");
+  return { scenarios: seen.size, decisions: referenced.size };
+}
+
+function brief(data, id) {
+  const row = data.cases.find(item => item.invariant === id);
+  assert.ok(row, "Unknown scenario " + id);
+  const rule = data.catalog.invariants.find(item => item.id === id);
+  return [
+    `Investigate ${id} · ${rule.requirement}`,
+    "This is a proposed synthetic study. Use invented inputs only.",
+    "Read docs/protocol-foundation/constitution.md, the decision register and docs/protocol-research/threat-model.md.",
+    "Open decisions include " + row.decisions.join(", ") + ".",
+    "Scenario\n" + row.setup,
+    "Required behaviour\n" + row.allow,
+    "Forbidden outcome and response\n" + row.deny,
+    "Evidence to collect\n" + row.evidence,
+    "Outstanding work\n" + rule.remainingWork,
+    "Question for members\n" + row.question,
+    "Compare plausible approaches against the same cases, including a simple baseline. " +
+      "Stop a candidate on a violated requirement. Keep missing evidence open. " +
+      "Preserve counterexamples, assumptions and dissent. Request independent reproduction. " +
+      "Use docs/protocol-research/review.md to report findings and choices for people. " +
+      "Do not alter the rule, infer ratification or claim runtime enforcement."
+  ].join("\n\n");
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const data = loadResearch();
+  const { scenarios, decisions } = validateResearch(data);
+  const args = process.argv.slice(2);
+  if (!args.length) {
+    console.log(`${scenarios} proposed scenarios cover ${decisions} open decisions. Synthetic delegation table reproduced.`);
+    console.log("No runtime guarantees, user studies or approval assessed.");
+  } else if (args.length === 2 && args[0] === "--brief") {
+    console.log(brief(data, args[1]));
+  } else if (args.length === 1 && args[0] === "--questions") {
+    console.log("Fictional trials for discussion. These examples describe proposed rules.\n");
+    for (const row of data.cases) console.log(row.invariant + "\n" + row.setup + "\n" + row.question + "\n");
+  } else {
+    throw new Error("Usage: node scripts/check-protocol-research.mjs [--brief ID | --questions]");
+  }
+}

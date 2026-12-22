@@ -1,0 +1,41 @@
+name: Protocol research
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/protocol-research.yml"
+      - ".nvmrc"
+      - "docs/protocol-foundation/**"
+      - "docs/protocol-research/**"
+      - "scripts/check-protocol-foundation*.mjs"
+      - "scripts/check-protocol-research*.mjs"
+      - "scripts/simulate-delegation*.mjs"
+      - "packages/shared/src/foundation.test.ts"
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: protocol-research-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  synthetic-research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+      - name: Check traceability and reproduce the published comparison
+        run: |
+          node scripts/check-protocol-foundation.mjs
+          node scripts/check-protocol-research.mjs
+      - name: Exercise rejection cases and synthetic governance rules
+        run: node --test scripts/check-protocol-research.test.mjs scripts/simulate-delegation.test.mjs

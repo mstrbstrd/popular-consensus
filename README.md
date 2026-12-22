@@ -10,6 +10,15 @@ invariant catalog, model-migration plan, and isolated draft schemas with rejecti
 tests. These additions do not change demo behavior or establish production privacy,
 authentication, compensation, or public-utility readiness.
 
+## Research and verification
+
+The [research framework](docs/protocol-research/README.md) maps the 16 draft
+commitments to synthetic cases, evidence requirements and questions for members.
+The [first study](docs/protocol-research/delegation.md) compares who can appoint
+and remove a delegate. Run `node scripts/check-protocol-research.mjs` to check
+the catalogue and reproduce the comparison. These checks do not establish
+runtime enforcement or community approval.
+
 ## Local Run
 
 ```bash

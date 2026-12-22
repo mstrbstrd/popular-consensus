@@ -1,0 +1,162 @@
+[
+  {
+    "invariant": "PUR-01",
+    "decisions": ["DEC-02", "DEC-10"],
+    "setup": "Maple Co-op invites members to advise on Saturday hours from 1 to 7 June. The board promises a response but grants no power to set hours.",
+    "allow": "Publish the question, dates, eligibility rule and advisory finding together. The board can record a separate response.",
+    "deny": "Reject a sponsor's request to relabel the finding as a binding decision. Leave the original finding and the opening schedule unchanged.",
+    "evidence": "Compare the question, dates, eligibility rule and advisory status across the invitation, report and export. Count binding labels and schedule changes after the rejected request. Both counts must be zero.",
+    "question": "What has the board promised to do if most replies favour longer hours?",
+    "answer": "It must respond. The poll alone cannot change the hours."
+  },
+  {
+    "invariant": "AUT-01",
+    "decisions": ["DEC-02", "DEC-03", "DEC-04"],
+    "setup": "Maple authorizes Lee to accept submitted questions. Cedar grants Lee no role. Sam is a member of Maple with permission to vote only.",
+    "allow": "Lee accepts one Maple question in scope. Record one change. Delivering the same command again returns the existing receipt without another change.",
+    "deny": "Reject Sam naming Lee as the caller and Lee acting in Cedar. Neither attempt may change a question, consume authority or create a success receipt.",
+    "evidence": "Replay the four requests using Lee's and Sam's verified identities. Compare revisions, receipts and committed events after each request. Expect exactly one acceptance across both communities.",
+    "question": "Which questions can Lee accept, and what happens if the same request arrives twice?",
+    "answer": "Only authorized Maple questions. The same request can take effect only once."
+  },
+  {
+    "invariant": "PRV-01",
+    "decisions": ["DEC-05", "DEC-06", "DEC-08"],
+    "setup": "One study permits one fixed report for two approved readers. Members earn a fixed fee. A second run lacks the required privacy protection.",
+    "allow": "Return the same approved report to both readers. Pay eligible members in both runs without giving the payer their answers.",
+    "deny": "Refuse a new neighbourhood breakdown. Withhold the second run's findings without falling back to a less private calculation or revealing subgroup counts.",
+    "evidence": "Compare both readers' report contents and the withheld response. Inspect collection, processing, logs, exports, restored records and payment views by role. Require one approved report, zero extra counts or breakdowns and zero shared identifiers linking payments to answers.",
+    "question": "What can the payer check when I claim my fee?",
+    "answer": "The payer may check that I earned the fee. My choice stays private."
+  },
+  {
+    "invariant": "PRV-02",
+    "decisions": ["DEC-04", "DEC-05", "DEC-11"],
+    "setup": "Use distinct fake markers for a member's identity document, reusable secret and complete tally key. Prepare an ordinary request containing only approved eligibility evidence.",
+    "allow": "Accept the permitted evidence and produce a receipt with only the approved fields.",
+    "deny": "Submit each forbidden field separately. Reject all three requests without echoing or storing the markers in errors, events, projections or application logs.",
+    "evidence": "Check the valid request and receipt against the allowed field list. Compare errors, logs, exports and restored application data against all three markers. Expect three refusals and zero matches outside the test inputs.",
+    "question": "Where can I find my identity document in the public record?",
+    "answer": "Nowhere. The public record must leave it out."
+  },
+  {
+    "invariant": "USE-01",
+    "decisions": ["DEC-06", "DEC-08"],
+    "setup": "A buyer requests a bus survey report for route planning. Vary permission from each included member, approval by the community and clearance under the privacy rules independently.",
+    "allow": "Release the requested report only when all three conditions hold for that purpose. Keep civic participation available to members who decline commercial use.",
+    "deny": "Refuse the requested commercial report whenever any condition is absent. Refuse reuse for advertising under a route planning approval.",
+    "evidence": "Run all eight combinations with fresh fixtures. Expect one permitted report and seven denials. Check a separate purpose change is denied and a member who opts out can still vote.",
+    "question": "Can the community sell a report using my answer if I declined commercial use?",
+    "answer": "No. The community cannot give your permission for you."
+  },
+  {
+    "invariant": "USE-02",
+    "decisions": ["DEC-06", "DEC-08", "DEC-10"],
+    "setup": "Before contributing, Noor sees the retention period and a warning that published copies may persist. A buyer downloads an approved report on Monday. Noor withdraws permission on Tuesday.",
+    "allow": "Confirm when withdrawal takes effect. Keep the earlier release in its original history and let Noor take part in future civic polls.",
+    "deny": "On Wednesday refuse a new optional study using Noor's withdrawn permission. Never report that the buyer's existing copy was erased.",
+    "evidence": "Save the pre-contribution notice, dated withdrawal receipt and decision on the new request. Check for zero new authorized uses of Noor's contribution and zero promises to recall the Monday copy.",
+    "question": "What changes when I withdraw permission after a buyer has already downloaded the report?",
+    "answer": "Covered future uses must stop. Copies already shared may remain."
+  },
+  {
+    "invariant": "ECO-01",
+    "decisions": ["DEC-07", "DEC-08"],
+    "setup": "Five members earn two test credits each for participating. Three answer yes and two answer no. Repeat with the same members and reverse the majority by changing one yes to no.",
+    "allow": "Award each member two credits in both runs. Keep voting power and reputation unchanged.",
+    "deny": "Reject both a sponsor bonus for yes and a bonus for matching the majority. Neither proposal may change an earned amount.",
+    "evidence": "Compare per-member awards across the two isolated runs and after each rejected bonus. Require five equal awards, ten credits total per run and no change in powers or reputation.",
+    "question": "How many credits do I earn for participating if everyone else disagrees with me?",
+    "answer": "Two, just like everyone else who participated."
+  },
+  {
+    "invariant": "ECO-02",
+    "decisions": ["DEC-07", "DEC-08"],
+    "setup": "A study offers ten places at three test credits each. Try opening it with 29 credits reserved, then with 30. In the funded run eight people finish before privacy rules prevent publication.",
+    "allow": "Invite members only after securing 30 credits. Honour all eight earned claims and keep the announced dispute route available.",
+    "deny": "Block recruitment at 29 credits. Reject the sponsor's request to cancel earned fees after the report is withheld.",
+    "evidence": "Compare invitation times to reservation records. Expect zero invitations while underfunded and 24 credits owed after withholding. Submit one dispute and retain its case receipt.",
+    "question": "What happens to my earned fee if the report cannot be published?",
+    "answer": "The fee is still owed and I can challenge a missed payment."
+  },
+  {
+    "invariant": "ECO-03",
+    "decisions": ["DEC-07", "DEC-08", "DEC-10"],
+    "setup": "A fund starts with 20 test credits. One member claims five. Deliver the same settlement twice. An appeal later awards one additional credit.",
+    "allow": "Settle five once and add a separate one-credit correction referencing the original settlement. The fund ends with 14 and the member with six.",
+    "deny": "Prevent a second payment for the same claim and refuse edits to the original settlement. No new credits may appear.",
+    "evidence": "Replay the journal from opening balances. Check one settlement and one correction, an unchanged original entry and a combined balance of 20 after every transfer.",
+    "question": "If I win an appeal, can I still see the payment that was corrected?",
+    "answer": "Yes. The correction appears beside the original payment in your history."
+  },
+  {
+    "invariant": "REC-01",
+    "decisions": ["DEC-01", "DEC-10", "DEC-11"],
+    "setup": "The June report incorrectly names the sponsor. A correction names the right sponsor. In July the co-op asks a revised question about Sunday hours.",
+    "allow": "Attach the correction to June's report and record July as a separate observation linked to its predecessor. Preserve each round's exact question and rules.",
+    "deny": "Reject an attempt to replace the June wording with July's or to remove the original sponsor entry from history.",
+    "evidence": "Rebuild the history from an empty store. Compare the two dated observations and one linked correction with the fixtures. Expect no missing links, changed originals or private responses in the public history.",
+    "question": "How can I express my view on the revised question in July?",
+    "answer": "Answer again. My June answer stays with the original wording."
+  },
+  {
+    "invariant": "TIM-01",
+    "decisions": ["DEC-01", "DEC-10"],
+    "setup": "This trial opens at tick 10 and closes at the start of tick 20 on the agreed clock. Two servers show local times three ticks ahead and behind. Use a fresh eligible member for each submission.",
+    "allow": "Accept submissions at agreed ticks 10 and 19 on either server. Show the same deadline on both.",
+    "deny": "Reject ticks 9, 20 and 21. A pause at tick 18 followed by recovery at tick 21 must not silently extend the deadline.",
+    "evidence": "Repeat the five boundary cases on both servers. Expect two acceptances and three rejections per server. Replay the pause separately and check the closing tick remains 20 with no late acceptance.",
+    "question": "Which clock decides whether my vote arrived on time?",
+    "answer": "The clock agreed for the poll. A slow computer cannot extend my deadline."
+  },
+  {
+    "invariant": "MTH-01",
+    "decisions": ["DEC-06", "DEC-11"],
+    "setup": "A sponsor funds a voluntary poll of 100 eligible members. Of 20 replies, 12 favour later hours and eight oppose them. The approved summary includes a concern about transport home.",
+    "allow": "Report 60 percent support among respondents. Show the question, dates, sponsor, voluntary method, eligibility, response count, disagreement and limits on interpretation.",
+    "deny": "Reject a report claiming that 60 percent of all members support the change or omitting the approved minority concern.",
+    "evidence": "Compare the public page and exported report with the approved summary. Check 12 of 20 replies, eight opposed and 20 of 100 responding. Require both misleading versions to fail review.",
+    "question": "Whose views does the figure of 60 percent describe?",
+    "answer": "The 20 people who replied. We do not know what the other 80 think."
+  },
+  {
+    "invariant": "CIV-01",
+    "decisions": ["DEC-03", "DEC-07"],
+    "setup": "A sponsor supplies 90 of 100 test credits for curation. Two independent lists consider a question. The first declines it. An eligible member with no credits challenges that decision.",
+    "allow": "Accept the challenge without a payment barrier under the trial rules. Let the second list publish the question independently and count each eligible answer equally.",
+    "deny": "Refuse the sponsor extra answer weight or a veto over the second list. Keep the first decision limited to its own list.",
+    "evidence": "Replay with equal and concentrated funding. Record the challenge receipt, both list decisions and the weights of the same three answers. Require one accessible appeal, no cross-list veto and three equal weights in each run.",
+    "question": "If a sponsor pays most of the costs, does its answer count more than mine?",
+    "answer": "No. Paying more buys no extra weight for an answer."
+  },
+  {
+    "invariant": "GOV-01",
+    "decisions": ["DEC-03", "DEC-09", "DEC-10"],
+    "setup": "Maple delegates question acceptance to Lee for one term. A separate panel handles appeals and a designated council can revoke the grant. An emergency pause has a fixed expiry.",
+    "allow": "Let Lee accept a question while authorized. Record a conflict and route an appeal to the separate panel. Preserve any acceptance committed before a council revocation.",
+    "deny": "Reject self-renewal, further delegation and changes to past rules by Lee. Reject acceptance after revocation. A pause must end on time without extending the term.",
+    "evidence": "Replay both orders of acceptance and revocation. Expect one accepted question if acceptance commits first and zero otherwise. Check the appeal reaches the independent panel and no denied action changes a grant or a question.",
+    "question": "Who can hear Lee’s appeal, and can Lee extend the term while waiting?",
+    "answer": "A separate panel hears the appeal. Lee cannot extend the term."
+  },
+  {
+    "invariant": "EXT-01",
+    "decisions": ["DEC-01", "DEC-08", "DEC-09", "DEC-11"],
+    "setup": "A second operator has an approved public export of three findings and one correction. Take the founder's domain, account and services offline. No member has requested a private transfer.",
+    "allow": "Rebuild all four records with their links on independent infrastructure. Start a clearly labelled successor community and record a new question there.",
+    "deny": "Refuse automatic transfer of private profiles, membership, consent or outstanding debts. Reject a copy that silently drops the correction.",
+    "evidence": "Compare both public histories, record zero calls to founder services and inspect the successor's private tables for zero imported entries. Check the incomplete export fails verification.",
+    "question": "Which records follow the community to its new home in this trial?",
+    "answer": "The three public findings and their correction. My private profile stays behind."
+  },
+  {
+    "invariant": "PUB-01",
+    "decisions": ["DEC-01", "DEC-09", "DEC-11"],
+    "setup": "A project publishes its code. Only the founding operator has run it. A second trial adds independent verification, a recovery rehearsal and a reviewed public record of the results.",
+    "allow": "Report that the code is public and only one operator has run it. In the second, report the exact independent checks, recovery outcome and remaining dependencies.",
+    "deny": "Reject any claim of independent continuity based on code availability alone. Remove the recovery record from the second trial and block the corresponding claim again.",
+    "evidence": "Compare the two readiness records and the missing-evidence variant. Match each claim to a test result, independent reviewer, recovery record and public update. Expect zero unsupported improvements in status.",
+    "question": "How can I tell if the service can continue when its founder leaves?",
+    "answer": "Look for another operator demonstrating that it can verify, restore and continue the service."
+  }
+]
