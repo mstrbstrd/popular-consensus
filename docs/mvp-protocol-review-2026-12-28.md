@@ -48,12 +48,14 @@ Both ballot interfaces intersect announced subgroup IDs with current eligible me
 
 The homepage now has one primary action and three fictional example polls, covering playful curiosity, a picnic and a staged co-op repair discussion. Advanced creation/discovery controls remain available through progressive disclosure. The visible transit starter has been replaced; historical records of a used starter are preserved rather than rewritten into another question.
 
+The legacy replacement is also checked through the public replay paths. `QuestionSuperseded` is supported only for the exact local seed refresh, with its original submitted body and replacement reference preserved. An internally consistent chain-source, non-seed or unknown retirement event fails verification. This adds no contract method, adopted governance rule or new protocol transition. The reader also reconstructs the configured state of a newly submitted poll and the return to review after a pre-vote amendment.
+
 To lift the hold, a future implementation must establish permission for the exact included contributions, result version, policy, purpose, recipient and time; account for withdrawals and conflicting in-flight use; and separately review the new disclosure alongside earlier ones. The source of those facts needs its own authority and privacy analysis. A signed claim that coverage is complete cannot supply the missing evidence. The mechanism remains open.
 
 ## Current batch verification
 
 - `pnpm typecheck` passed.
-- The complete API suite in the dedicated `pc_protocol_review` schema passed: 53 tests passed and 3 optional local-chain tests were skipped. Nine focused round/permission tests are included in those 53.
+- The complete API suite in the dedicated `pc_protocol_review` schema passed: 56 tests passed and 3 optional local-chain tests were skipped. Nine focused round/permission tests and the migrated-history/context checks are included in those 56.
 - `pnpm test` passed, including all workspace unit suites and 20 smart-contract tests.
 - All 21 browser cases passed, including all twelve answer formats, role-based practice voting, subgroup selection and unavailable-round holds.
 - `pnpm grant:api-replay` passed all 10 checks in the disposable test schema.

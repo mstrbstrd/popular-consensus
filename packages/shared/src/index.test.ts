@@ -399,6 +399,24 @@ describe("public API v0 response contracts", () => {
 });
 
 describe("canonical appchain boundary", () => {
+  it("declares the demo fixture replacement extension without adopting a contract transition", () => {
+    const boundary = CanonicalProtocolBoundarySchema.parse(CanonicalProtocolBoundary);
+    const declaringModules = boundary.modules.filter((module) => module.eventTypes.includes("QuestionSuperseded"));
+    expect(declaringModules.map((module) => module.id)).toEqual(["QuestionRegistry"]);
+    expect(declaringModules[0]?.transactionTypes).not.toContain("questionSuperseded");
+    expect(boundary.stateMachines.flatMap((machine) => machine.transitions)
+      .some((transition) => transition.eventType === "QuestionSuperseded")).toBe(false);
+  });
+
+  it("keeps unknown event names outside the declared module event lists", () => {
+    const boundary = CanonicalProtocolBoundarySchema.parse(CanonicalProtocolBoundary);
+    const byModule = new Map(boundary.modules.map((module) => [module.id, new Set(module.eventTypes)]));
+    expect(byModule.get("QuestionRegistry")?.has("QuestionSuperseded")).toBe(true);
+    expect(byModule.get("PollManager")?.has("QuestionSuperseded")).toBe(false);
+    expect(byModule.get("QuestionRegistry")?.has("QuestionUnrecognizedFixtureEvent")).toBe(false);
+    expect([...byModule.values()].some((events) => events.has("*"))).toBe(false);
+  });
+
   it("defines canonical modules and state machine invariants", () => {
     const boundary = CanonicalProtocolBoundarySchema.parse(CanonicalProtocolBoundary);
     const moduleIds = new Set(boundary.modules.map((module) => module.id));

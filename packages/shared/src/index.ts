@@ -1641,7 +1641,10 @@ export const CanonicalProtocolModules = [
     label: "Question registry",
     owns: ["question versions", "question lifecycle state", "question archive eligibility", "community fork references"],
     transactionTypes: ["submitQuestion", "amendQuestion", "acceptQuestion", "rejectQuestion", "recordFork"],
-    eventTypes: ["QuestionSubmitted", "QuestionAmended", "QuestionAccepted", "QuestionRejected", "CommunityForked"],
+    // QuestionSuperseded is a local demo seed-refresh extension. Replay must
+    // constrain it to an untouched version-one fixture in local-devnet/seed
+    // history. This registers no contract method or adopted protocol transition.
+    eventTypes: ["QuestionSubmitted", "QuestionAmended", "QuestionAccepted", "QuestionRejected", "CommunityForked", "QuestionSuperseded"],
     indexesTo: ["questions", "civicRecord", "archives", "communityExport"]
   },
   {

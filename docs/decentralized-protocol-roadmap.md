@@ -131,6 +131,7 @@ The [current review](mvp-protocol-review-2026-12-28.md) compares the MVP baselin
 
 - `[x]` Simplify the homepage to one main action and three fictional example polls. Keep the full community directory and advanced discovery available on demand.
 - `[x]` Replace the transit starter with goose, picnic and staged-repair examples. Supersede only an untouched legacy fixture, preserve its records, and leave any used history unchanged.
+- `[x]` Replay the preserved and replacement seed records, recognize the bounded local fixture event, and reject unsupported sources and unknown retirement events.
 - `[x]` Freeze each newly opened round's question version, sponsorship, audience, effect, deadline, privacy threshold and subgroup arrangement. Hold changed/unverifiable terms; do not invent snapshots for legacy open rounds.
 - `[x]` Prevent a stale amendment or second acceptance from reopening a round and carrying earlier answers onto changed terms. Recheck the round when admitting a ballot and publishing its count.
 - `[x]` Restrict ballot subgroup choices to the announced arrangement and current membership. Directory changes cannot rewrite an already cast subgroup signal.

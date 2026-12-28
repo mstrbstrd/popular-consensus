@@ -267,6 +267,23 @@ describe.skipIf(!runDatabaseTests)("api community poll integration", () => {
     await prisma.artifact.upsert({ where: { hash: body.hash }, update: {}, create: { hash: body.hash, path: body.path, kind: "question-body" } });
     const { poll, ...questionFields } = current;
     const { questionId: _questionId, ...pollFields } = poll!;
+    const subjectId = "question-transit-demo";
+    const eventType = "QuestionSubmitted";
+    const actor = "demo-proposer";
+    const sourceType = "local-devnet";
+    const sourceModule = "QuestionRegistry";
+    const transactionType = "questionSubmitted";
+    const previousHash = null;
+    const newHash = body.hash;
+    const emittedAt = submission.emittedAt;
+    const eventHash = hashJson({ eventType, subjectId, actor, previousHash, newHash, emittedAt: emittedAt.toISOString(), seed: true });
+    const payload = {
+      protocol: "popular-consensus", schemaVersion: "local-protocol-transaction-result-v0", sourceType, sourceModule,
+      transactionType, subjectId, actor, eventType, previousHash, newHash, eventHash, emittedAt: emittedAt.toISOString(), seed: true
+    };
+    const payloadHash = hashJson(payload);
+    const resultHash = hashJson({ sourceType, sourceModule, transactionType, eventHash, payloadHash });
+    const transactionId = hashJson({ sourceType, sourceModule, transactionType, subjectId, eventHash });
     await prisma.$transaction(async (tx) => {
       await tx.protocolTransactionResult.deleteMany({ where: { subjectId: current.id } });
       await tx.registryEvent.deleteMany({ where: { subjectId: current.id } });
@@ -279,17 +296,22 @@ describe.skipIf(!runDatabaseTests)("api community poll integration", () => {
         poll: { create: { ...pollFields, id: "poll-transit-demo" } }
       } });
       await tx.bond.create({ data: { ...bond, questionId: "question-transit-demo" } });
+      await tx.protocolTransactionResult.create({ data: {
+        id: transactionId, sourceType, sourceModule, transactionType, subjectId, actor, eventType,
+        eventHash, resultHash, payloadHash, payloadJson: JSON.stringify(payload), status: "Applied", createdAt: emittedAt
+      } });
       await tx.registryEvent.create({ data: {
-        ...submission, id: "legacy-seed-submission", subjectId: "question-transit-demo", newHash: body.hash,
-        sourceTransactionId: null, sourceTransactionHash: null
+        id: eventHash, eventType, subjectId, actor, previousHash, newHash,
+        sourceType, sourceTransactionId: transactionId, sourceTransactionHash: resultHash,
+        sourceModule, transactionType, emittedAt
       } });
     });
-    return { question: await prisma.question.findUniqueOrThrow({ where: { id: "question-transit-demo" } }), body };
+    return { question: await prisma.question.findUniqueOrThrow({ where: { id: "question-transit-demo" } }), body, eventId: eventHash };
   }
 
   it("keeps retired starter history while giving replacement polls fresh voting rounds", async () => {
     const legacy = await restoreLegacyStarterFixture();
-    const originalEvent = await prisma.registryEvent.findUniqueOrThrow({ where: { id: "legacy-seed-submission" } });
+    const originalEvent = await prisma.registryEvent.findUniqueOrThrow({ where: { id: legacy.eventId } });
     const first = await refreshDemoExamples();
     expect(first).toEqual({ primaryQuestionId: "question-geese-demo", legacyStatus: "untouched-starter-superseded" });
     const retired = await prisma.question.findUniqueOrThrow({ where: { id: legacy.question.id }, include: { poll: true } });
@@ -308,6 +330,14 @@ describe.skipIf(!runDatabaseTests)("api community poll integration", () => {
     await ensureSeedData();
     expect(await prisma.question.findMany({ orderBy: { id: "asc" } })).toEqual(beforeRestart);
     expect(await prisma.registryEvent.count({ where: { subjectId: legacy.question.id, eventType: "QuestionSuperseded" } })).toBe(1);
+    for (const questionId of [legacy.question.id, replacement.id]) {
+      const replay = await app.inject({ method: "GET", url: `/public/questions/${questionId}/replay-check` });
+      expect(replay.statusCode).toBe(200);
+      expect(replay.json().status).toBe("Verified");
+    }
+    const registryReplay = await app.inject({ method: "GET", url: "/registry/protocol-transactions/replay" });
+    expect(registryReplay.statusCode).toBe(200);
+    expect(registryReplay.json().status).toBe("Verified");
   });
 
   it("preserves a used legacy starter and its discussion instead of changing its meaning", async () => {
@@ -327,6 +357,44 @@ describe.skipIf(!runDatabaseTests)("api community poll integration", () => {
     expect(await prisma.question.findUnique({ where: { id: legacy.question.id }, include: { poll: true } })).toEqual(before);
     expect(await prisma.discussionPost.findUnique({ where: { id: "legacy-discussion" } })).toMatchObject({ questionId: legacy.question.id });
     expect(await prisma.question.findUnique({ where: { id: result.primaryQuestionId } })).toMatchObject({ title: "Should the geese have their own seat at the neighbourhood picnic?" });
+  });
+
+  it.each([
+    { label: "a chain source", changes: { sourceType: "canonical-chain" } },
+    { label: "a non-seed action", changes: { seed: false, nonce: "synthetic-nonseed-migration" } },
+    { label: "an unknown retirement action", changes: { eventType: "QuestionSupersededUnknown" } }
+  ])("does not approve $label merely because its record hashes are consistent", async ({ changes }) => {
+    const legacy = await restoreLegacyStarterFixture();
+    await refreshDemoExamples();
+    const original = await prisma.protocolTransactionResult.findFirstOrThrow({ where: { subjectId: legacy.question.id, eventType: "QuestionSuperseded" } });
+    const payload = { ...JSON.parse(original.payloadJson), ...changes };
+    const { eventType, subjectId, actor, previousHash, newHash, emittedAt, nonce, sourceType, sourceModule, transactionType } = payload;
+    const eventHash = hashJson(nonce
+      ? { eventType, subjectId, actor, previousHash, newHash, emittedAt, nonce }
+      : { eventType, subjectId, actor, previousHash, newHash, emittedAt, seed: true });
+    payload.eventHash = eventHash;
+    const payloadHash = hashJson(payload);
+    const resultHash = hashJson({ sourceType, sourceModule, transactionType, eventHash, payloadHash });
+    const id = hashJson({ sourceType, sourceModule, transactionType, subjectId, eventHash });
+    await prisma.$transaction(async (tx) => {
+      await tx.protocolTransactionResult.update({ where: { id: original.id }, data: {
+        id, sourceType, eventType, eventHash, resultHash, payloadHash, payloadJson: JSON.stringify(payload)
+      } });
+      await tx.registryEvent.update({ where: { id: original.eventHash }, data: {
+        id: eventHash, sourceType, eventType, sourceTransactionId: id, sourceTransactionHash: resultHash
+      } });
+    });
+    const replay = await app.inject({ method: "GET", url: "/registry/protocol-transactions/replay" });
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json().status).toBe("Mismatch");
+    for (const checkId of ["payload-hashes", "event-hashes", "transaction-result-hashes", "transaction-id-hashes", "record-payload-fields"]) {
+      expect(replay.json().checks.find((check: { id: string }) => check.id === checkId)).toMatchObject({ ok: true });
+    }
+    if (changes.eventType) {
+      expect(replay.json().checks.find((check: { id: string }) => check.id === "canonical-module-event-types")).toMatchObject({ ok: false });
+    } else {
+      expect(replay.json().checks.find((check: { id: string }) => check.id === "local-fixture-supersession-context")).toMatchObject({ ok: false });
+    }
   });
 
   it("keeps a closed demo poll and its original terms when the server starts again", async () => {

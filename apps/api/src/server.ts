@@ -7349,6 +7349,7 @@ type PublicQuestionProtocolInput = {
 
 type ReplayQuestionInput = {
   id: string;
+  version?: number;
   bodyHash: string;
   sponsorDisclosureHash: string | null;
   status: string;
@@ -7593,6 +7594,23 @@ async function buildReplayCheck(
   };
 
   addCheck("events-present", events.length > 0, "at least one event", events.length);
+  const supportedEventTypes = new Set(CanonicalProtocolBoundary.modules.flatMap((module) => [...module.eventTypes]));
+  addCheck("supported-event-types", events.every((event) => supportedEventTypes.has(event.eventType)), true,
+    events.every((event) => supportedEventTypes.has(event.eventType)));
+  const supersessions = events.filter((event) => event.eventType === "QuestionSuperseded");
+  if (supersessions.length) {
+    const records = await prisma.protocolTransactionResult.findMany({
+      where: { subjectId: { in: [question.id, "question-geese-demo"] } },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }]
+    });
+    const transactions = records.map(toProtocolTransactionView);
+    const valid = question.version === 1 && question.poll?.status === "Configured" && !question.poll.result &&
+      buildProtocolIndexerReplay(transactions).allPassed && supersessions.every((event) =>
+        transactions.some((transaction) => transaction.eventHash === event.id &&
+          transaction.id === event.sourceTransactionId && transaction.resultHash === event.sourceTransactionHash));
+    addCheck("local-fixture-supersessions-valid", Boolean(valid), true, Boolean(valid),
+      "Fixture replacement preserves the old question and requires its original local seed history.");
+  }
   addCheck("event-previous-hash-continuity", previousHashesAreLinked(events), true, previousHashesAreLinked(events));
   addCheck("question-body-hash-from-events", rebuilt.bodyHash === question.bodyHash, question.bodyHash, rebuilt.bodyHash);
   addCheck("question-status-from-events", rebuilt.questionStatus === question.status, question.status, rebuilt.questionStatus);
@@ -7820,6 +7838,9 @@ function buildProtocolIndexerReplay(transactions: ProtocolTransactionReplayInput
       .map((transaction) => transaction.status)
       .filter((status) => !["Applied", "Indexed"].includes(status))
   );
+  const invalidFixtureSupersessions = transactions
+    .filter((transaction) => transaction.eventType === "QuestionSuperseded" && !localFixtureSupersessionValid(transaction, transactions))
+    .map((transaction) => transaction.id);
   const events = transactions.flatMap((transaction) => {
     const event = registryEventFromProtocolTransaction(transaction);
     return event ? [event] : [];
@@ -7838,6 +7859,8 @@ function buildProtocolIndexerReplay(transactions: ProtocolTransactionReplayInput
   addCheck("record-payload-fields", fieldMismatches.length === 0, [], fieldMismatches);
   addCheck("canonical-source-modules", invalidModules.length === 0, [], invalidModules);
   addCheck("canonical-module-event-types", invalidModuleEvents.length === 0, [], invalidModuleEvents);
+  addCheck("local-fixture-supersession-context", invalidFixtureSupersessions.length === 0, [], invalidFixtureSupersessions,
+    "QuestionSuperseded is only a local seed replacement, not a contract or governance action.");
   addCheck("applied-or-indexed-statuses", invalidStatuses.length === 0, [], invalidStatuses);
   addCheck("registry-event-reconstruction", events.length === transactions.length, transactions.length, events.length);
   addCheck("event-previous-hash-continuity", previousHashesAreLinked(events), true, previousHashesAreLinked(events));
@@ -7876,6 +7899,27 @@ function expectedProtocolTransactionId(transaction: ProtocolTransactionReplayInp
     subjectId: transaction.subjectId,
     eventHash: transaction.eventHash
   });
+}
+
+function localFixtureSupersessionValid(
+  transaction: ProtocolTransactionReplayInput, transactions: ProtocolTransactionReplayInput[]
+) {
+  const payload = isRecord(transaction.payload) ? transaction.payload : null;
+  if (!payload || payload.seed !== true || transaction.sourceType !== "local-devnet" ||
+      transaction.sourceModule !== "QuestionRegistry" || transaction.transactionType !== "questionSuperseded" ||
+      transaction.subjectId !== "question-transit-demo" || transaction.actor !== "demo-proposer" ||
+      payload.replacementQuestionId !== "question-geese-demo") return false;
+  const originalHistory = transactions.filter((item) => item.subjectId === transaction.subjectId);
+  if (originalHistory.length !== 2 || originalHistory[1]?.id !== transaction.id) return false;
+  const original = originalHistory[0];
+  const originalPayload = isRecord(original.payload) ? original.payload : null;
+  if (original.eventType !== "QuestionSubmitted" || original.sourceType !== "local-devnet" ||
+      original.actor !== "demo-proposer" || originalPayload?.seed !== true ||
+      originalPayload.newHash !== payload.previousHash) return false;
+  const replacement = transactions.find((item) => item.subjectId === "question-geese-demo" && item.eventType === "QuestionSubmitted");
+  const replacementPayload = replacement && isRecord(replacement.payload) ? replacement.payload : null;
+  return Boolean(replacement && replacement.sourceType === "local-devnet" && replacement.actor === "demo-proposer" &&
+    replacementPayload?.seed === true && replacementPayload.newHash === payload.newHash);
 }
 
 function expectedProtocolTransactionResultHash(transaction: ProtocolTransactionReplayInput): string {
@@ -8071,11 +8115,15 @@ function replayRegistryEvents(events: RegistryEventView[]): ReplayRebuiltState {
     switch (event.eventType) {
       case "QuestionSubmitted":
         rebuilt.questionStatus = "Submitted";
+        rebuilt.pollStatus = "Configured";
         rebuilt.bodyHash = event.newHash;
         break;
       case "QuestionAmended":
-        rebuilt.questionStatus = "Amendment";
+        rebuilt.questionStatus = "Submitted";
         rebuilt.bodyHash = event.newHash;
+        break;
+      case "QuestionSuperseded":
+        rebuilt.questionStatus = "Superseded";
         break;
       case "QuestionAccepted":
       case "PollOpened":
