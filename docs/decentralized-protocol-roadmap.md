@@ -4,6 +4,13 @@ This tracker turns the mission in `docs/popular_consensus_mission.md` into imple
 
 North star: Popular Consensus becomes shared civic infrastructure for clear questions, private votes, public result receipts, and community-led decisions. The app should create one dependable public record without putting all power in one company or institution.
 
+The owner has clarified that people must be able to choose public or private
+participation. Attendance visibility is separate from answer privacy. An
+optional own-attendance statement must preserve a private ballot and equal
+voting rights; private is the protective default and grants no permission over
+anyone else's privacy. This direction does not claim a live MVP selector or
+ratified rules.
+
 ## Status Legend
 
 - `[ ]` Not started
@@ -124,6 +131,28 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 - `[x]` Document rewards MVP boundaries and privacy guardrails.
 
 ## Current Focus
+
+### 28 December · Scoped rights, private-tally boundary and visibility choice
+
+The separate [protocol follow-up](https://github.com/mstrbstrd/popular-consensus-protocol/blob/codex/reception-review-rehearsal/conformance/rights-tally-visibility-results.md)
+continues from `be4d814`. Three parallel owners delivered the scoped-right
+ledger, reference arithmetic/separate Python check, and independently frozen
+expectations plus participation-choice boundary. The coordinator integrated
+and reviewed the handoffs. No protocol experiment enters the MVP runtime.
+
+- `[x]` Exercise one accepted instruction per supplied round right, duplicate-pass retries, same-right recovery without history access, effective issuer recall and exact-set substitution holds in the fictional protocol custodian.
+- `[x]` Exercise restricted reference arithmetic, malformed/wrong/missing inputs, exact period binding and legitimate zero participation. Keep full private verification Unsupported, count reliance Hold and publication unauthorized.
+- `[x]` Record selectable Private/PublicParticipation in the north star and exercise a limited own-attendance statement with current consent, queued-change and caller-mutation checks. Preserve the Private ballot setting and voting right.
+- `[x]` Verify 244 protocol tests plus structural/document/Python checks; freeze 22 new internal stories without changing the earlier 33 or readiness record.
+- `[ ]` Establish real eligibility/private right association, independent source/control evidence, a reviewed private-proof relation/backend and pinned verification artifacts. A backend-readiness note identifies the integration prerequisites; no backend or real private collection is enabled.
+- `[ ]` Verify actual consent/direct-receipt association, combined disclosures and equal usability before adding a participation-mode selector to the product. Full-private RTV09 and proxy-prior-filing RTV08 remain open.
+
+The [experiment boundary](https://github.com/mstrbstrd/popular-consensus-protocol/blob/codex/reception-review-rehearsal/experiments/rights-tally/README.md)
+explains the trusted fixture premises. Reference arithmetic is not a private
+proof or a count of independently established people. This update changes the
+MVP mission/roadmap only; earlier app checks remain 92 API and 23 browser cases,
+with three optional chain cases skipped. Independent operators, readers,
+security review and production privacy remain open gates.
 
 ### 28 December · Submission checks, free filing and report delivery
 

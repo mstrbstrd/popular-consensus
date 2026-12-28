@@ -30,6 +30,14 @@ We believe public conversation is not broken because people are hopelessly divid
 
 Popular Consensus is built on a different promise: people should be heard, protected, credited, and included in the upside.
 
+People should be able to choose public or private participation. Showing that
+someone took part is separate from revealing their answer: an optional public
+participation statement can accompany a private ballot. Private participation
+remains the protective default. Choosing it must preserve the same voting right,
+help and earned benefits, and one person's public choice gives no permission to
+expose anyone else. These are product promises to implement and verify; the
+current demonstration does not establish them for real private participation.
+
 We want this to become civic infrastructure: a shared public good that helps neighborhoods, cities, companies, institutions, and nations understand what people actually think and what they are ready to support.
 
 ---
