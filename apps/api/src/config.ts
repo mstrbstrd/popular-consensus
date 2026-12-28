@@ -29,7 +29,7 @@ export const config = {
   demoMode: process.env.PC_DEMO_MODE ? process.env.PC_DEMO_MODE !== "false" : devMode,
   requireAuth: process.env.PC_REQUIRE_AUTH ? process.env.PC_REQUIRE_AUTH === "true" : !devMode,
   authOrigins: allowedAuthOrigins,
-  corsOrigin: devMode ? true : allowedAuthOrigins,
+  corsOrigin: allowedAuthOrigins,
   authSessionTtlHours: Number(process.env.PC_AUTH_SESSION_TTL_HOURS ?? 24),
   secureAuthCookies: process.env.PC_SECURE_AUTH_COOKIES ? process.env.PC_SECURE_AUTH_COOKIES !== "false" : !devMode,
   productionSliceProofVerifierPrivateKeyPem: process.env.PC_PRODUCTION_SLICE_PROOF_VERIFIER_PRIVATE_KEY_PEM ?? null,

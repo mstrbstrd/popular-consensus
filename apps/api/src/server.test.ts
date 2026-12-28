@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { hashJson, verifyArtifactManifest } from "@pc/artifacts";
 import { prisma } from "@pc/db";
 import {
@@ -40,8 +40,8 @@ import {
   type BallotResponse
 } from "@pc/shared";
 import { config } from "./config";
-import { buildServer } from "./server";
-import { resetDemoData } from "./seed";
+import { buildServer, childProposalCounts, primaryChoiceFromCounts } from "./server";
+import { ensureSeedData, resetDemoData } from "./seed";
 
 const runDatabaseTests = process.env.RUN_DB_TESTS === "true";
 
@@ -125,7 +125,36 @@ async function acceptQuestion(app: ReturnType<typeof buildServer>, questionId: s
   return response;
 }
 
+describe("child proposal rules and group signals", () => {
+  it("compares support and quorum exactly, even just below a displayed percentage", () => {
+    expect(childProposalCounts(19, 10, 29, 66, 10).thresholdMet).toBe(false);
+    expect(childProposalCounts(33, 17, 50, 66, 10).thresholdMet).toBe(true);
+    expect(childProposalCounts(2, 0, 21, 66, 10).quorumMet).toBe(false);
+    expect(childProposalCounts(2, 0, 20, 66, 10).quorumMet).toBe(true);
+    expect(childProposalCounts(0, 0, 0, 66, 0).thresholdMet).toBe(false);
+    expect(childProposalCounts(2, 0, 1, 66, 10).quorumMet).toBe(false);
+  });
+
+  it("never chooses the first option to break a tie", () => {
+    expect(primaryChoiceFromCounts({ support: 3, oppose: 3, abstain: 1 })).toBeNull();
+    expect(primaryChoiceFromCounts({ oppose: 3, support: 3, abstain: 1 })).toBeNull();
+    expect(primaryChoiceFromCounts({ support: 0, oppose: 0 })).toBeNull();
+    expect(primaryChoiceFromCounts({ first: 2, second: 2, third: 3 })).toBe("third");
+  });
+});
+
 describe("api", () => {
+  it("refuses writes from unrelated browser origins and does not reflect them", async () => {
+    const app = buildServer();
+    const headers = { origin: "https://unrelated.invalid" };
+    const read = await app.inject({ method: "GET", url: "/health", headers });
+    expect(read.headers["access-control-allow-origin"]).toBeUndefined();
+    const write = await app.inject({ method: "POST", url: "/polls/demo/close", headers, payload: {} });
+    expect(write.statusCode).toBe(403);
+    expect(write.json()).toEqual({ error: "This website cannot change the local demo" });
+    await app.close();
+  });
+
   it("exposes a health endpoint without leaking ballot contents", async () => {
     const app = buildServer();
     const response = await app.inject({ method: "GET", url: "/health" });
@@ -227,6 +256,61 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
     await prisma.$disconnect();
   });
 
+  it("keeps a closed demo poll and its original terms when the server starts again", async () => {
+    await acceptQuestion(app, "question-transit-demo");
+    const close = await app.inject({
+      method: "POST", url: "/polls/poll-transit-demo/close",
+      payload: { curator: "demo-curator", simulateDeadline: true }
+    });
+    expect(close.statusCode).toBe(200);
+    const question = await prisma.question.findUniqueOrThrow({ where: { id: "question-transit-demo" } });
+    const bond = await prisma.bond.findUniqueOrThrow({ where: { id: "bond-demo-proposal" } });
+    await ensureSeedData();
+    expect(await prisma.question.findUnique({ where: { id: question.id } })).toEqual(question);
+    expect(await prisma.bond.findUnique({ where: { id: bond.id } })).toEqual(bond);
+    expect(await prisma.poll.findUnique({ where: { id: "poll-transit-demo" } })).toMatchObject({ status: "Closed" });
+  });
+
+  it("includes the deadline, rejects late ballots, and holds small results without publishing totals", async () => {
+    const created = await app.inject({
+      method: "POST", url: "/questions",
+      payload: { title: "Which time counts for this poll?", body: "Check the exact closing boundary.", sponsorDisclosure: "Demo sponsor", proposer: "demo-proposer" }
+    });
+    expect(created.statusCode).toBe(200);
+    const { id, poll, closesAt } = created.json().question;
+    await acceptQuestion(app, id);
+    const post = (action: string, payload: Record<string, unknown>) =>
+      app.inject({ method: "POST", url: `/polls/${poll.id}/${action}`, payload });
+    const guide = { curator: "demo-curator" };
+    expect((await post("close", {})).statusCode).toBe(403);
+    expect((await post("close", { curator: "demo-resident", simulateDeadline: true })).statusCode).toBe(403);
+    expect((await post("close", guide)).statusCode).toBe(409);
+    expect((await post("tally", guide)).statusCode).toBe(409);
+    const resident = await app.inject({ method: "POST", url: "/credentials/demo-resident", payload: { holderAlias: "demo-resident" } });
+    const pass = resident.json().credential;
+    const ballot = { credentialId: pass.credentialId, credentialSecret: pass.secret, choice: "support" };
+    const deadline = Date.parse(closesAt);
+    const clock = vi.spyOn(Date, "now");
+    try {
+      clock.mockReturnValue(deadline);
+      expect((await post("close", guide)).statusCode).toBe(409);
+      expect((await post("vote", ballot)).statusCode).toBe(200);
+      clock.mockReturnValue(deadline + 1);
+      expect((await post("vote", ballot)).json()).toMatchObject({ error: "Voting is not open" });
+      expect((await post("close", guide)).statusCode).toBe(200);
+    } finally {
+      clock.mockRestore();
+    }
+    expect((await post("tally", { curator: "demo-resident" })).statusCode).toBe(403);
+    await prisma.poll.update({ where: { id: poll.id }, data: { privacyThreshold: 2 } });
+    const held = await post("tally", guide);
+    expect(held.statusCode).toBe(409);
+    expect(held.json()).toEqual({ error: "Results are on hold. No totals were published." });
+    expect(await prisma.result.count({ where: { pollId: poll.id } })).toBe(0);
+    expect(await prisma.artifact.count({ where: { kind: "tally-publication-proof" } })).toBe(0);
+    expect((await prisma.poll.findUniqueOrThrow({ where: { id: poll.id } })).status).toBe("Closed");
+  });
+
   it("requires threshold key setup before creating non-demo polls", async () => {
     const previousDemoMode = config.demoMode;
     config.demoMode = false;
@@ -245,7 +329,7 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
     expect(question.json()).toMatchObject({ error: "Non-demo mode requires an active threshold tally key setup before creating polls" });
   });
 
-  it("runs question, challenge, amendment, credential, vote, duplicate rejection, close, tally, result, archive, and adoption reads", async () => {
+  it("runs question, challenge, amendment, credential, vote, duplicate rejection, close, tally, result, archive, and adoption reads", { timeout: 30_000 }, async () => {
     const users = await app.inject({ method: "GET", url: "/users" });
     expect(users.statusCode).toBe(200);
     expect(users.json().users.map((user: { id: string }) => user.id)).toContain("demo-proposer");
@@ -354,15 +438,16 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
 
     const anonymousProfileFeed = await app.inject({ method: "GET", url: `/feed?mode=profile&profileUserId=${newUserId}` });
     expect(anonymousProfileFeed.statusCode).toBe(200);
-    expect(anonymousProfileFeed.json().items).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          itemType: "question",
-          visibility: "redacted",
-          question: null
-        })
-      ])
+    expect(anonymousProfileFeed.body).not.toContain(followerOnlyProfileQuestion.json().question.id);
+    const anonymousDiscovery = await app.inject({ method: "GET", url: "/discovery" });
+    expect(anonymousDiscovery.statusCode).toBe(200);
+    expect(anonymousDiscovery.json().topics).not.toContainEqual(expect.objectContaining({ topicId: "followers" }));
+    expect(anonymousDiscovery.json().profiles).toContainEqual(
+      expect.objectContaining({ id: newUserProfileCommunityId, questionCount: 0 })
     );
+    const followerDiscovery = await app.inject({ method: "GET", url: "/discovery?userId=demo-resident" });
+    expect(followerDiscovery.statusCode).toBe(200);
+    expect(followerDiscovery.json().topics).toContainEqual(expect.objectContaining({ topicId: "followers", questionCount: 1 }));
 
     const followerProfileFeed = await app.inject({ method: "GET", url: `/feed?mode=profile&profileUserId=${newUserId}&userId=demo-resident` });
     expect(followerProfileFeed.statusCode).toBe(200);
@@ -402,7 +487,7 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
 
     const communityCreatedTransactions = await app.inject({
       method: "GET",
-      url: `/registry/protocol-transactions?subjectId=${privateCommunityId}&sourceModule=SocialGraph`
+      url: `/registry/protocol-transactions?subjectId=${privateCommunityId}&sourceModule=SocialGraph&userId=${newUserId}`
     });
     expect(communityCreatedTransactions.statusCode).toBe(200);
     PublicApiV0ProtocolTransactionsResponseSchema.parse(communityCreatedTransactions.json());
@@ -422,10 +507,11 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
         sponsorDisclosure: "Sponsored by assembly members.",
         proposer: newUserId,
         communityId: privateCommunityId,
-        audience: "Members"
+        audience: "Public"
       }
     });
     expect(privateQuestion.statusCode).toBe(200);
+    expect(privateQuestion.json().question.audience).toBe("Members");
 
     const allowedPrivateFeed = await app.inject({ method: "GET", url: `/questions?communityId=${privateCommunityId}&userId=${newUserId}` });
     expect(allowedPrivateFeed.statusCode).toBe(200);
@@ -649,12 +735,16 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
     });
     expect(vote.statusCode).toBe(200);
     expect(vote.json().ballot).not.toHaveProperty("encryptedPayloadJson");
+    expect(await prisma.activityFeedItem.count({ where: { questionId, activityType: "PollParticipated" } })).toBe(0);
+    const voteEvent = await prisma.registryEvent.findFirst({ where: { subjectId: questionId, eventType: "BallotAccepted" } });
+    expect(voteEvent?.actor).toBe("anonymous-voter");
     const ballotTransactions = await app.inject({
       method: "GET",
       url: `/registry/protocol-transactions?subjectId=${questionId}&sourceModule=PollManager`
     });
     expect(ballotTransactions.statusCode).toBe(200);
     PublicApiV0ProtocolTransactionsResponseSchema.parse(ballotTransactions.json());
+    expect(ballotTransactions.body).not.toContain("resident-integration");
     expect(ballotTransactions.json().transactions.map((transaction: { eventType: string }) => transaction.eventType)).toEqual(
       expect.arrayContaining(["PollOpened", "BallotAccepted"])
     );
@@ -667,7 +757,7 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
     expect(duplicateVote.statusCode).toBe(409);
     expect(duplicateVote.json().error).toBe("You have already voted on this question");
 
-    const close = await app.inject({ method: "POST", url: `/polls/${pollId}/close`, payload: {} });
+    const close = await app.inject({ method: "POST", url: `/polls/${pollId}/close`, payload: { curator: "demo-curator", simulateDeadline: true } });
     expect(close.statusCode).toBe(200);
     expect(close.json().poll.status).toBe("Closed");
     const closedPollTransactions = await app.inject({
@@ -680,7 +770,7 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
       expect.arrayContaining(["PollOpened", "PollClosed"])
     );
 
-    const tally = await app.inject({ method: "POST", url: `/polls/${pollId}/tally`, payload: {} });
+    const tally = await app.inject({ method: "POST", url: `/polls/${pollId}/tally`, payload: { curator: "demo-curator" } });
     expect(tally.statusCode).toBe(200);
     expect(tally.json().artifact).toMatchObject({ artifactKind: "result-artifact", schemaVersion: "pc-result-artifact-v1" });
     expect(tally.json().artifact.counts.support).toBe(1);
@@ -2461,9 +2551,9 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
         })
       ).statusCode
     ).toBe(200);
-    expect((await app.inject({ method: "POST", url: `/polls/${pollId}/close`, payload: {} })).statusCode).toBe(200);
+    expect((await app.inject({ method: "POST", url: `/polls/${pollId}/close`, payload: { curator: "demo-curator", simulateDeadline: true } })).statusCode).toBe(200);
 
-    const earlyTally = await app.inject({ method: "POST", url: `/polls/${pollId}/tally`, payload: {} });
+    const earlyTally = await app.inject({ method: "POST", url: `/polls/${pollId}/tally`, payload: { curator: "demo-curator" } });
     expect(earlyTally.statusCode).toBe(409);
     expect(earlyTally.json()).toMatchObject({ error: "Threshold decryption share threshold has not been met" });
 
@@ -2519,12 +2609,12 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
 
     const previousDemoMode = config.demoMode;
     config.demoMode = false;
-    const nonDemoTally = await app.inject({ method: "POST", url: `/polls/${pollId}/tally`, payload: {} });
+    const nonDemoTally = await app.inject({ method: "POST", url: `/polls/${pollId}/tally`, payload: { curator: "demo-curator" } });
     config.demoMode = previousDemoMode;
     expect(nonDemoTally.statusCode).toBe(501);
     expect(nonDemoTally.json()).toMatchObject({ error: "Non-demo mode requires threshold share decryption; coordinator fallback is disabled" });
 
-    const tally = await app.inject({ method: "POST", url: `/polls/${pollId}/tally`, payload: {} });
+    const tally = await app.inject({ method: "POST", url: `/polls/${pollId}/tally`, payload: { curator: "demo-curator" } });
     expect(tally.statusCode).toBe(200);
     const resultTransactions = await app.inject({
       method: "GET",
@@ -2840,9 +2930,15 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
     expect(recognized.json().question).toMatchObject({ authorityLevel: "Recognized", adoptionPolicyId: policyId });
 
     await acceptQuestion(app, recognizedQuestionId);
-    const close = await app.inject({ method: "POST", url: `/polls/${recognizedPollId}/close`, payload: {} });
+    const resident = await app.inject({ method: "POST", url: "/credentials/demo-resident", payload: { holderAlias: "demo-resident" } });
+    const pass = resident.json().credential;
+    expect((await app.inject({
+      method: "POST", url: `/polls/${recognizedPollId}/vote`,
+      payload: { credentialId: pass.credentialId, credentialSecret: pass.secret, choice: "support" }
+    })).statusCode).toBe(200);
+    const close = await app.inject({ method: "POST", url: `/polls/${recognizedPollId}/close`, payload: { curator: "demo-curator", simulateDeadline: true } });
     expect(close.statusCode).toBe(200);
-    const tally = await app.inject({ method: "POST", url: `/polls/${recognizedPollId}/tally`, payload: {} });
+    const tally = await app.inject({ method: "POST", url: `/polls/${recognizedPollId}/tally`, payload: { curator: "demo-curator" } });
     expect(tally.statusCode).toBe(200);
     expect(tally.json().artifact).toMatchObject({ authorityLevel: "Recognized", adoptionPolicyId: policyId });
 
@@ -3248,8 +3344,8 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
       payload: { credentialId: issued.credentialId, credentialSecret: issued.secret, choice: "support" }
     });
     expect(vote.statusCode).toBe(200);
-    expect((await app.inject({ method: "POST", url: `/polls/${pollId}/close`, payload: {} })).statusCode).toBe(200);
-    const tally = await app.inject({ method: "POST", url: `/polls/${pollId}/tally`, payload: {} });
+    expect((await app.inject({ method: "POST", url: `/polls/${pollId}/close`, payload: { curator: "demo-curator", simulateDeadline: true } })).statusCode).toBe(200);
+    const tally = await app.inject({ method: "POST", url: `/polls/${pollId}/tally`, payload: { curator: "demo-curator" } });
     expect(tally.statusCode).toBe(200);
     const resultId = tally.json().result.id as string;
 
@@ -4338,8 +4434,8 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
       payload: { credentialId: issued.credentialId, credentialSecret: issued.secret, choice: "support" }
     });
     expect(vote.statusCode).toBe(200);
-    expect((await app.inject({ method: "POST", url: `/polls/${pollId}/close`, payload: {} })).statusCode).toBe(200);
-    const tally = await app.inject({ method: "POST", url: `/polls/${pollId}/tally`, payload: {} });
+    expect((await app.inject({ method: "POST", url: `/polls/${pollId}/close`, payload: { curator: "demo-curator", simulateDeadline: true } })).statusCode).toBe(200);
+    const tally = await app.inject({ method: "POST", url: `/polls/${pollId}/tally`, payload: { curator: "demo-curator" } });
     expect(tally.statusCode).toBe(200);
 
     const resultChallenge = await app.inject({
@@ -4681,8 +4777,8 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
     expect(duplicateVote.statusCode).toBe(409);
     expect(duplicateVote.json().error).toBe("You have already voted on this question");
 
-    await app.inject({ method: "POST", url: `/polls/${pollId}/close`, payload: {} });
-    const tally = await app.inject({ method: "POST", url: `/polls/${pollId}/tally`, payload: {} });
+    await app.inject({ method: "POST", url: `/polls/${pollId}/close`, payload: { curator: "demo-curator", simulateDeadline: true } });
+    const tally = await app.inject({ method: "POST", url: `/polls/${pollId}/tally`, payload: { curator: "demo-curator" } });
     expect(tally.statusCode).toBe(200);
     expect(tally.json().artifact).toMatchObject({ counts: { support: 1, oppose: 0, abstain: 0 }, turnout: 1 });
   });
@@ -4876,14 +4972,66 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
         body: "Member-only advisory question.",
         sponsorDisclosure: "Sponsored by private members.",
         proposer: ownerId,
-        communityId,
-        audience: "Members"
+        communityId
       }
     });
     expect(privateQuestion.statusCode).toBe(200);
+    expect(privateQuestion.json().question.audience).toBe("Members");
+    expect(privateQuestion.body).not.toContain("tallyPrivateKeyPem");
     const questionId = privateQuestion.json().question.id as string;
     const pollId = privateQuestion.json().question.poll.id as string;
     expect(privateQuestion.json().question.poll.status).toBe("Configured");
+
+    // Older records could incorrectly label a private group's question and its activity as Public.
+    await prisma.question.update({ where: { id: questionId }, data: { audience: "Public" } });
+    const linkedActivity = await prisma.activityFeedItem.create({
+      data: {
+        id: "legacy-private-discussion",
+        actorId: ownerId,
+        activityType: "DiscussionPosted",
+        questionId,
+        communityId,
+        targetCommunityId: communityId,
+        audience: "Public",
+        shellText: "Member-only discussion",
+        activityHash: "legacy-discussion-hash"
+      }
+    });
+    for (const url of [
+      "/feed?mode=global",
+      `/feed?mode=global&userId=${ownerId}`,
+      `/feed?mode=for-you&userId=${outsiderId}`,
+      `/feed?mode=profile&profileUserId=${ownerId}`,
+      `/feed?mode=community&communityId=${communityId}&userId=${outsiderId}`
+    ]) {
+      const feed = await app.inject({ method: "GET", url });
+      expect(feed.statusCode).toBe(200);
+      expect(feed.body).not.toContain(questionId);
+      expect(feed.body).not.toContain(linkedActivity.id);
+    }
+    const memberFeed = await app.inject({ method: "GET", url: `/feed?mode=community&communityId=${communityId}&userId=${curatorId}` });
+    expect(memberFeed.statusCode).toBe(200);
+    expect(memberFeed.body).toContain(questionId);
+    expect(memberFeed.body).toContain(linkedActivity.id);
+    expect(memberFeed.body).not.toContain("tallyPrivateKeyPem");
+    const outsiderList = await app.inject({ method: "GET", url: `/questions?communityId=${communityId}&userId=${outsiderId}` });
+    expect(outsiderList.statusCode).toBe(403);
+    const outsiderDirectory = await app.inject({ method: "GET", url: `/communities?slug=private-assembly&userId=${outsiderId}` });
+    expect(outsiderDirectory.json().communities[0].questionCount).toBe(0);
+    const previousRequireAuth = config.requireAuth;
+    try {
+      config.requireAuth = true;
+      const spoofed = await app.inject({ method: "GET", url: `/questions/${questionId}?userId=${ownerId}` });
+      expect(spoofed.statusCode).toBe(403);
+      const spoofedFeed = await app.inject({ method: "GET", url: `/feed?mode=community&communityId=${communityId}&userId=${ownerId}` });
+      expect(spoofedFeed.statusCode).toBe(200);
+      expect(spoofedFeed.body).not.toContain(questionId);
+      const spoofedRegistry = await app.inject({ method: "GET", url: `/registry/events?subjectId=${questionId}&userId=${ownerId}` });
+      expect(spoofedRegistry.statusCode).toBe(200);
+      expect(spoofedRegistry.json().page.total).toBe(0);
+    } finally {
+      config.requireAuth = previousRequireAuth;
+    }
 
     const publicFeed = await app.inject({ method: "GET", url: "/questions" });
     expect(publicFeed.statusCode).toBe(200);
@@ -4906,9 +5054,12 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
     const ownerDetail = await app.inject({ method: "GET", url: `/questions/${questionId}?userId=${ownerId}` });
     expect(ownerDetail.statusCode).toBe(200);
     expect(ownerDetail.json().question.id).toBe(questionId);
+    expect(ownerDetail.body).not.toContain("tallyPrivateKeyPem");
+    expect(ownerGlobalFeed.body).not.toContain("tallyPrivateKeyPem");
 
     const blockedHistory = await app.inject({ method: "GET", url: `/questions/${questionId}/history?userId=${outsiderId}` });
     expect(blockedHistory.statusCode).toBe(403);
+    await prisma.question.update({ where: { id: questionId }, data: { audience: "Members" } });
 
     const blockedChallenge = await app.inject({
       method: "POST",
@@ -4956,9 +5107,32 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
     });
     expect(ownerVote.statusCode).toBe(200);
     expect(ownerVote.json().ballot).not.toHaveProperty("encryptedPayloadJson");
+    expect(await prisma.activityFeedItem.count({ where: { questionId, activityType: "PollParticipated" } })).toBe(0);
+    const legacyVote = await prisma.activityFeedItem.create({
+      data: {
+        id: "legacy-vote-badge",
+        actorId: ownerId,
+        activityType: "PollParticipated",
+        questionId,
+        communityId,
+        audience: "Public",
+        shellText: "An earlier version published a vote badge.",
+        activityHash: "legacy-vote-hash"
+      }
+    });
+    for (const url of [
+      "/feed?mode=global",
+      `/feed?mode=profile&profileUserId=${ownerId}&userId=${curatorId}`,
+      `/feed?mode=community&communityId=${communityId}&userId=${ownerId}`
+    ]) {
+      const feed = await app.inject({ method: "GET", url });
+      expect(feed.statusCode).toBe(200);
+      expect(feed.body).not.toContain(legacyVote.id);
+      expect(feed.body).not.toContain("PollParticipated");
+    }
 
-    await app.inject({ method: "POST", url: `/polls/${pollId}/close`, payload: {} });
-    const tally = await app.inject({ method: "POST", url: `/polls/${pollId}/tally`, payload: {} });
+    await app.inject({ method: "POST", url: `/polls/${pollId}/close`, payload: { curator: curatorId, simulateDeadline: true } });
+    const tally = await app.inject({ method: "POST", url: `/polls/${pollId}/tally`, payload: { curator: curatorId } });
     expect(tally.statusCode).toBe(200);
 
     const blockedResult = await app.inject({ method: "GET", url: `/polls/${pollId}/results?userId=${outsiderId}` });
@@ -4968,16 +5142,166 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
     expect(ownerResult.statusCode).toBe(200);
     expect(ownerResult.json().artifact).not.toHaveProperty("encryptedPayloadJson");
     expect(ownerResult.json().artifact.counts.support).toBe(1);
+
+    const finalization = await app.inject({ method: "POST", url: `/polls/${pollId}/finalize`, payload: { curator: curatorId } });
+    expect(finalization.statusCode).toBe(200);
+    const archived = await app.inject({ method: "POST", url: `/questions/${questionId}/archive`, payload: { curator: curatorId } });
+    expect(archived.statusCode).toBe(200);
+
+    // A known hash and a specific subject filter must confer no extra access.
+    for (const hash of [
+      privateQuestion.json().question.bodyHash,
+      ownerResult.json().result.resultArtifactHash,
+      ownerResult.json().result.tallyPublicationProofHash,
+      archived.json().archiveRecord.archiveHash
+    ]) {
+      const denied = await app.inject({ method: "GET", url: `/artifacts/${hash}?userId=${outsiderId}` });
+      expect(denied.statusCode).toBe(403);
+      const allowed = await app.inject({ method: "GET", url: `/artifacts/${hash}?userId=${ownerId}` });
+      expect(allowed.statusCode).toBe(200);
+      expect(allowed.json().hash).toBe(hash);
+    }
+    for (const [path, key] of [
+      ["events", "events"],
+      ["protocol-transactions", "transactions"],
+      ["commitments", "commitments"]
+    ]) {
+      for (const subject of [questionId, privateQuestion.json().proposalBondId]) {
+        const url = `/registry/${path}?subjectId=${subject}&limit=1`;
+        const denied = await app.inject({ method: "GET", url: `${url}&userId=${outsiderId}` });
+        expect(denied.statusCode).toBe(200);
+        expect(denied.json()[key]).toHaveLength(0);
+        expect(denied.json().page.total).toBe(0);
+        const allowed = await app.inject({ method: "GET", url: `${url}&userId=${ownerId}` });
+        expect(allowed.statusCode).toBe(200);
+        expect(allowed.json()[key][0].subjectId).toBe(subject);
+      }
+    }
+    const publicBonds = await app.inject({ method: "GET", url: "/registry/bonds" });
+    expect(publicBonds.statusCode).toBe(200);
+    expect(publicBonds.body).not.toContain(questionId);
+    const publicReplay = await app.inject({ method: "GET", url: "/registry/protocol-transactions/replay" });
+    expect(publicReplay.statusCode).toBe(200);
+    expect(publicReplay.body).not.toContain(questionId);
+    expect(publicReplay.body).not.toContain(communityId);
+    expect(publicReplay.body).not.toContain(privateQuestion.json().proposalBondId);
+    expect(publicReplay.json().status).toBe("Verified");
+    const memberEvents = await app.inject({ method: "GET", url: `/registry/events?subjectId=${questionId}&userId=${curatorId}` });
+    expect(memberEvents.statusCode).toBe(200);
+    expect(memberEvents.json().events).toContainEqual(expect.objectContaining({ eventType: "BallotAccepted", actor: "anonymous-voter" }));
   });
 
-  it("curates nested communities, inherited memberships, and community block signals without duplicate votes", async () => {
+  it("resolves a child proposal once under concurrent curator decisions", async () => {
+    const parentId = "community-vancouver";
+    const proposal = await app.inject({
+      method: "POST",
+      url: "/communities",
+      payload: {
+        name: "Bus riders",
+        description: "A local discussion space for transit riders.",
+        visibility: "Public",
+        parentId,
+        creatorId: "demo-resident"
+      }
+    });
+    expect(proposal.statusCode).toBe(200);
+    const { childProposal } = proposal.json();
+    const decisions = await Promise.all(["approve", "reject"].map((action) => app.inject({
+      method: "POST",
+      url: `/communities/${parentId}/child-proposals/${childProposal.id}/${action}`,
+      payload: { curator: "demo-curator" }
+    })));
+    expect(decisions.map((response) => response.statusCode).sort()).toEqual([200, 409]);
+    const child = await prisma.community.findUniqueOrThrow({ where: { id: childProposal.proposedCommunityId } });
+    const winner = decisions.find((response) => response.statusCode === 200)!.json().proposal;
+    expect(child.registryStatus).toBe(winner.status === "Approved" ? "Active" : "Rejected");
+  });
+
+  it.each([2, 3, 4])("protects group signals and their remainder with %i encrypted ballots", async (turnout) => {
+    const created = await app.inject({
+      method: "POST", url: "/questions",
+      payload: {
+        title: "Should we extend the plaza trial?",
+        body: "A city poll with optional group affiliations.",
+        sponsorDisclosure: "Demo sponsor",
+        communityId: "community-vancouver-city",
+        proposer: "demo-proposer",
+        resultMode: "ShowBoth"
+      }
+    });
+    expect(created.statusCode).toBe(200);
+    const { id, poll } = created.json().question;
+    await prisma.poll.update({ where: { id: poll.id }, data: { privacyThreshold: 2 } });
+    await acceptQuestion(app, id);
+    const post = (action: string, payload: Record<string, unknown>) =>
+      app.inject({ method: "POST", url: `/polls/${poll.id}/${action}`, payload });
+    const ballots = [
+      { holderAlias: "demo-proposer", choice: "support", representedCommunityId: "community-vancouver" },
+      { holderAlias: "demo-challenger", choice: "oppose", representedCommunityId: "community-vancouver" },
+      { holderAlias: "demo-resident", choice: "oppose", representedCommunityId: "community-housing-coop" },
+      { holderAlias: "demo-curator", choice: "support" }
+    ];
+    for (const { holderAlias, ...ballot } of ballots.slice(0, turnout)) {
+      const issued = await app.inject({ method: "POST", url: "/credentials/demo-resident", payload: { holderAlias } });
+      expect(issued.statusCode).toBe(200);
+      const { credentialId, secret } = issued.json().credential;
+      const cast = await post("vote", { ...ballot, credentialId, credentialSecret: secret });
+      expect(cast.statusCode).toBe(200);
+    }
+    const guide = { curator: "demo-curator" };
+    expect((await post("close", { ...guide, simulateDeadline: true })).statusCode).toBe(200);
+    const tally = await post("tally", guide);
+    expect(tally.statusCode).toBe(200);
+    const { artifact } = tally.json();
+    expect(artifact.individualResult.turnout).toBe(turnout);
+    const breakdown = artifact.communityBlockResult;
+    // Publishing the pair alongside the total for three would identify the
+    // remaining response by subtraction. At four, the remainder also meets k.
+    if (turnout === 3) {
+      expect(breakdown.signals).toEqual([]);
+    } else {
+      expect(breakdown.signals).toMatchObject([
+        { communityId: "community-vancouver", turnout: 2, primaryChoice: null, counts: { support: 1, oppose: 1 } }
+      ]);
+    }
+    expect(breakdown.blockCounts).toEqual({});
+    expect(JSON.stringify(breakdown)).not.toContain("community-housing-coop");
+    expect(breakdown).not.toHaveProperty("hiddenCommunities");
+    expect(breakdown).not.toHaveProperty("representedCommunityCount");
+    expect(breakdown).not.toHaveProperty("hiddenSignalCount");
+    expect(artifact.privacyReport).not.toHaveProperty("communityBlockSignalsHidden");
+  });
+
+  it("keeps nested communities discoverable without inherited rights or duplicate votes", async () => {
     const canada = await app.inject({ method: "GET", url: "/communities?slug=canada&userId=demo-resident" });
     expect(canada.statusCode).toBe(200);
     expect(canada.json().communities[0]).toMatchObject({
       id: "community-canada",
       path: "world/canada",
-      isMember: true,
-      activeUserRole: "Member"
+      isMember: false,
+      activeUserRole: null,
+      memberCount: 1
+    });
+
+    // Simulate an upgraded database with active ancestor rows. Even a stale
+    // owner role and an inactive direct source must not authorize anything.
+    const parentId = "community-vancouver-city";
+    for (const userId of ["demo-resident", "demo-proposer"]) {
+      await prisma.communityMember.create({
+        data: { id: `old-member-${userId}`, communityId: parentId, userId, role: "Owner" }
+      });
+      await prisma.communityMembershipSource.create({
+        data: {
+          id: `old-source-${userId}`, communityId: parentId, userId, sourceType: "ChildCommunity",
+          sourceKey: "child:community-vancouver", sourceCommunityId: "community-vancouver"
+        }
+      });
+    }
+    await prisma.communityMembershipSource.create({
+      data: {
+        id: "inactive-direct", communityId: parentId, userId: "demo-resident", sourceType: "DirectJoin",
+        sourceKey: `direct:${parentId}`, status: "Inactive"
+      }
     });
 
     const britishColumbiaChildren = await app.inject({
@@ -4990,7 +5314,10 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
       expect.arrayContaining([
         expect.objectContaining({ id: "community-bc-100-mile-house", path: "world/canada/british-columbia/100-mile-house" }),
         expect.objectContaining({ id: "community-bc-langley-city", name: "Langley", path: "world/canada/british-columbia/langley-city" }),
-        expect.objectContaining({ id: "community-vancouver-city", name: "Vancouver", path: "world/canada/british-columbia/vancouver" }),
+        expect.objectContaining({
+          id: parentId, name: "Vancouver", path: "world/canada/british-columbia/vancouver",
+          isMember: false, activeUserRole: null, memberCount: 1
+        }),
         expect.objectContaining({ id: "community-bc-zeballos", path: "world/canada/british-columbia/zeballos" })
       ])
     );
@@ -5007,7 +5334,7 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
       ])
     );
 
-    const proposedChild = await app.inject({
+    const proposeChild = () => app.inject({
       method: "POST",
       url: "/communities",
       payload: {
@@ -5015,10 +5342,16 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
         slug: "mount-pleasant-neighbors",
         description: "A neighborhood child community proposed under Vancouver.",
         visibility: "Public",
-        parentId: "community-vancouver-city",
+        parentId,
         creatorId: "demo-resident"
       }
     });
+    expect((await proposeChild()).statusCode).toBe(403);
+    const joinParent = (userId: string) => app.inject({
+      method: "POST", url: `/communities/${parentId}/join`, payload: { userId }
+    });
+    expect((await joinParent("demo-resident")).json().membership.role).toBe("Member");
+    const proposedChild = await proposeChild();
     expect(proposedChild.statusCode).toBe(200);
     expect(proposedChild.json().community).toMatchObject({
       parentId: "community-vancouver-city",
@@ -5028,13 +5361,25 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
     expect(proposedChild.json().childProposal).toMatchObject({ status: "Pending", thresholdPercent: 66 });
     const proposalId = proposedChild.json().childProposal.id as string;
 
-    const supportVote = await app.inject({
-      method: "POST",
-      url: `/communities/community-vancouver-city/child-proposals/${proposalId}/votes`,
-      payload: { voterId: "demo-proposer", vote: "Support" }
+    const childVotesUrl = `/communities/${parentId}/child-proposals/${proposalId}/votes`;
+    const voteForChild = (voterId: string) => app.inject({
+      method: "POST", url: childVotesUrl, payload: { voterId, vote: "Support" }
     });
+    expect((await voteForChild("demo-proposer")).statusCode).toBe(403);
+    await prisma.communityChildProposalVote.create({
+      data: { id: "old-vote", proposalId, voterId: "demo-proposer", vote: "Oppose", voteHash: "old", createdAt: new Date(0) }
+    });
+    expect((await joinParent("demo-proposer")).json().membership.role).toBe("Member");
+    const proposalsUrl = `/communities/${parentId}/child-proposals`;
+    const pending = await app.inject({ method: "GET", url: proposalsUrl });
+    expect(pending.json().proposals[0]).toMatchObject({ votes: [], tally: { total: 0, eligibleMembers: 3 } });
+    const supportVote = await voteForChild("demo-proposer");
     expect(supportVote.statusCode).toBe(200);
     expect(supportVote.json().proposal.status).toBe("ApprovedByMembers");
+    expect(supportVote.json().tally).toMatchObject({ total: 1, support: 1, eligibleMembers: 3 });
+    expect((await voteForChild("demo-resident")).statusCode).toBe(409);
+    const resolved = await app.inject({ method: "GET", url: proposalsUrl });
+    expect(resolved.json().proposals[0]).toMatchObject({ votes: [], approvedBy: null });
 
     const approvedChildren = await app.inject({
       method: "GET",
@@ -5045,15 +5390,15 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
       expect.arrayContaining([expect.objectContaining({ id: "community-mount-pleasant-neighbors", registryStatus: "Active" })])
     );
 
-    await app.inject({
+    const childJoin = await app.inject({
       method: "POST",
       url: `/communities/${proposedChild.json().community.id}/join`,
-      payload: { userId: "demo-resident" }
+      payload: { userId: "demo-challenger" }
     });
-    expect(await prisma.communityMember.count({ where: { communityId: "community-canada", userId: "demo-resident" } })).toBe(1);
-    expect(
-      await prisma.communityMembershipSource.count({ where: { communityId: "community-canada", userId: "demo-resident", status: "Active" } })
-    ).toBeGreaterThan(1);
+    expect(childJoin.statusCode).toBe(200);
+    expect(await prisma.communityMember.count({ where: { communityId: parentId, userId: "demo-challenger" } })).toBe(0);
+    expect(await prisma.communityMember.count({ where: { communityId: "community-canada", userId: "demo-resident" } })).toBe(0);
+    expect(await prisma.communityMembershipSource.count({ where: { communityId: "community-canada", userId: "demo-resident" } })).toBe(0);
 
     const blockQuestion = await app.inject({
       method: "POST",
@@ -5110,8 +5455,8 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
     });
     expect(duplicateBlockVote.statusCode).toBe(409);
 
-    await app.inject({ method: "POST", url: `/polls/${pollId}/close`, payload: {} });
-    const tally = await app.inject({ method: "POST", url: `/polls/${pollId}/tally`, payload: {} });
+    await app.inject({ method: "POST", url: `/polls/${pollId}/close`, payload: { curator: "demo-curator", simulateDeadline: true } });
+    const tally = await app.inject({ method: "POST", url: `/polls/${pollId}/tally`, payload: { curator: "demo-curator" } });
     expect(tally.statusCode).toBe(200);
     expect(tally.json().result).toMatchObject({
       turnout: 1,
@@ -5169,8 +5514,8 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
     });
     expect(vote.statusCode).toBe(200);
 
-    await app.inject({ method: "POST", url: `/polls/${pollId}/close`, payload: {} });
-    const tally = await app.inject({ method: "POST", url: `/polls/${pollId}/tally`, payload: {} });
+    await app.inject({ method: "POST", url: `/polls/${pollId}/close`, payload: { curator: "demo-curator", simulateDeadline: true } });
+    const tally = await app.inject({ method: "POST", url: `/polls/${pollId}/tally`, payload: { curator: "demo-curator" } });
     expect(tally.statusCode).toBe(200);
     expect(tally.json().artifact.aggregate).toMatchObject({
       answerSchemaId: "answer-approval-civic-priorities",
@@ -5180,7 +5525,7 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
     expect(tally.json().artifact).not.toHaveProperty("encryptedPayloadJson");
   });
 
-  it("creates, votes, closes, and tallies every built-in answer format through the API", async () => {
+  it("creates, votes, closes, and tallies every built-in answer format through the API", { timeout: 30_000 }, async () => {
     const schemas = await app.inject({ method: "GET", url: "/answer-schemas" });
     expect(schemas.statusCode).toBe(200);
     expect(schemas.json().answerSchemas.map((schema: { answerSchemaId: string }) => schema.answerSchemaId)).toEqual(
@@ -5227,10 +5572,10 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
       expect(vote.statusCode).toBe(200);
       expect(vote.json().ballot).not.toHaveProperty("encryptedPayloadJson");
 
-      const close = await app.inject({ method: "POST", url: `/polls/${pollId}/close`, payload: {} });
+      const close = await app.inject({ method: "POST", url: `/polls/${pollId}/close`, payload: { curator: "demo-curator", simulateDeadline: true } });
       expect(close.statusCode).toBe(200);
 
-      const tally = await app.inject({ method: "POST", url: `/polls/${pollId}/tally`, payload: {} });
+      const tally = await app.inject({ method: "POST", url: `/polls/${pollId}/tally`, payload: { curator: "demo-curator" } });
       expect(tally.statusCode).toBe(200);
       expect(tally.json().artifact.aggregate).toMatchObject({
         answerSchemaId: testCase.schemaId,

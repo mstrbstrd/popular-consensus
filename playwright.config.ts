@@ -1,10 +1,17 @@
 import { defineConfig, devices } from "@playwright/test";
 
+// The browser suite resets demo data. Never reuse the running app or its schema.
+const database = new URL(process.env.PC_E2E_DATABASE_URL ?? "postgresql://pc:pc@127.0.0.1:5432/popular_consensus");
+if (!["localhost", "127.0.0.1", "[::1]"].includes(database.hostname)) throw new Error("Browser tests require local PostgreSQL");
+database.searchParams.set("schema", "pc_e2e");
+
 export default defineConfig({
   testDir: "./e2e",
   fullyParallel: false,
   workers: 1,
   retries: 0,
+  timeout: 60_000,
+  expect: { timeout: 10_000 },
   use: {
     baseURL: "http://127.0.0.1:3001",
     trace: "on-first-retry"
@@ -12,20 +19,24 @@ export default defineConfig({
   projects: [
     {
       name: "chromium",
-      use: { ...devices["Desktop Chrome"] }
+      use: {
+        ...devices["Desktop Chrome"],
+        launchOptions: { executablePath: process.env.PC_CHROMIUM_EXECUTABLE }
+      }
     }
   ],
   webServer: [
     {
-      command: "DATABASE_URL=postgresql://pc:pc@127.0.0.1:5432/popular_consensus pnpm --filter @pc/api start",
-      url: "http://127.0.0.1:4000/health",
-      reuseExistingServer: true,
+      command: "pnpm exec prisma db push --skip-generate --schema packages/db/prisma/schema.prisma && pnpm --filter @pc/api start",
+      env: { DATABASE_URL: database.href, PORT: "4001", HOST: "127.0.0.1", ARTIFACT_DIR: process.cwd() + "/data/e2e-artifacts" },
+      url: "http://127.0.0.1:4001/health",
+      reuseExistingServer: false,
       timeout: 120_000
     },
     {
       command: "pnpm --filter @pc/web start:e2e",
       url: "http://127.0.0.1:3001",
-      reuseExistingServer: true,
+      reuseExistingServer: false,
       timeout: 120_000
     }
   ]

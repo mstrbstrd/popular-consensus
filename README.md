@@ -1,6 +1,8 @@
 # Popular Consensus MVP
 
-Popular Consensus is a working local demo of a simple idea: give communities a trusted place to ask clear questions, collect private votes, publish answers everyone can check, and share value with the people who helped create those answers.
+Popular Consensus is a local town square for asking questions, trying a ballot and checking what happened afterward. Start with the [local demo](#local-run) or see [what still needs work](docs/decentralized-protocol-roadmap.md#current-focus).
+
+**Practice only. Use fictional people and answers.** The demo operator can see votes. Anyone with access to the demo can switch roles, join a members-only group or reset its data. A count of one can reveal the answer. Keep the app on your computer.
 
 ## Protocol Replay Kit
 
@@ -124,24 +126,25 @@ The mission lives in `docs/popular_consensus_mission.md`. Start there for the hu
 
 ## Local Run
 
+Use Node 22, pnpm 10.24.0, Docker Compose v2 and Foundry with Forge and Anvil. The first build needs Solidity 0.8.28. From the repository root run the following commands.
+
 ```bash
-pnpm install
-docker compose up -d postgres
-pnpm db:migrate
-pnpm dev:chain
-pnpm contracts:deploy:local
-pnpm privacy:setup
-pnpm dev
+pnpm install --frozen-lockfile
+pnpm demo:local
 ```
 
-Local URLs:
+Wait for the API to report that it is listening. Open the [feed](http://127.0.0.1:3000/feed) or [testing hub](http://127.0.0.1:3000/testing). To rehearse the sample question without a wallet, use the account selector in the testing hub.
 
-- Web app: http://localhost:3000
-- API: http://localhost:4000
-- Anvil RPC: http://localhost:8545
-- Postgres: localhost:5432
+1. As **Demo Curator**, open voting.
+2. As **Demo Resident**, get a voting pass and choose an answer. Acceptance does not mean the vote was counted.
+3. Switch back to **Demo Curator**. Choose **Simulate deadline**. Verify that voting is closed and no result is available.
+4. Review the small-group warning. **Count and post demo result** publishes the practice total if it passes the checks. Closing an empty poll leaves the result on hold.
 
-For the full local setup, contract deployment, reset steps, audit checks, and verification commands, see `docs/local-appchain-devnet-runbook.md`.
+The launcher uses loopback ports 3000, 4000 and 8545. It starts PostgreSQL on 5432 with Docker Compose unless you supply a local PostgreSQL URL in `PC_DEMO_DATABASE_URL`. It always selects the separate `pc_local_demo` schema. It ignores an inherited `DATABASE_URL`. Ctrl+C stops the app and its temporary chain. PostgreSQL data persists. Run `docker compose stop postgres` to stop the bundled database. The chain starts fresh next time.
+
+The browser suite runs on 3001 and 4001 with its own `pc_e2e` schema. For a local PostgreSQL server outside Compose, set `PC_E2E_DATABASE_URL`. Install Chromium with `pnpm exec playwright install chromium` before running `pnpm e2e`. The standalone database tests and API replay reset their configured database. Point `DATABASE_URL` at a disposable local database for those commands.
+
+See the [devnet runbook](docs/local-appchain-devnet-runbook.md) to start services individually.
 
 Helpful docs:
 
@@ -165,7 +168,7 @@ Use `pnpm mvp:audit:strict` for a CI-style check that fails until every roadmap 
 
 ## What You Can Try
 
-The first demo is a civic community app. It lets people create an account, join public or private communities, ask questions, review unclear wording, vote privately, count votes, publish a public result receipt, discuss the result, and save the final record.
+The first demo is a civic community app. It lets people create an account, join public or private communities, ask questions, review unclear wording, submit a practice vote, count votes, post a result for review, discuss the result, and save the final record.
 
 Community answers are advisory by default: they show where people stand. A community can also turn on explicit next-step rules when a result should guide a real-world action or committed decision.
 
@@ -179,19 +182,19 @@ Playwright e2e tests run the web app on http://localhost:3001 so a development s
 - Ask community-scoped questions from the UI.
 - Browse a question feed by community, profile, following, or open vote.
 - Flag unclear questions, clarify wording, clear or keep flags, and open voting.
-- Get a voting pass, cast one private vote, close voting, and count results.
-- Publish public result receipts and privacy notes without exposing individual choices.
+- Get a voting pass, submit one vote per pass and poll, close voting, then count results.
+- Review aggregate results and the assumptions behind their publication.
 - Flag result problems, clear result flags, save final results, and publish question records.
 - Post public discussion notes on question pages.
-- See rewards for opt-in, privacy-safe reports, including customer approval, report sharing, payment recording, and reward claims.
+- See simulated rewards for opt-in reports, including customer approval, report sharing, payment recording, and reward claims.
 - Create next-step rules that explain whether an answer is a community signal, a recognized guide for action, or a committed decision.
-- Expose public civic-record API views for privacy-safe question, event, result, and archive metadata.
+- Inspect public records, events and archive metadata through the API.
 - Keep private community feeds visible only to active members.
 
 ## Trust Model
 
-Votes are encrypted before storage. The app blocks repeat voting with one-time voting passes, then publishes public result receipts that can be checked without revealing individual answers.
+The demo accepts ordinary answers and encrypts them on the server before storage. The same operator holds the key. Passkeys and wallets can demonstrate sign-in, but demo routes also accept selected actor IDs. The server can associate a voting pass with a person.
 
-For this local MVP, the coordinator is still a demo trust assumption. The long-term design replaces that single coordinator with a group that counts votes together.
+New votes create no social participation post. Timing, an old export, a small count or other information may still reveal who participated or how they answered. Group membership and a personal vote confer no permission to speak for a group. A result is advisory unless explicit demo rules say otherwise. Nothing here authorizes a real decision, data sale or payment.
 
-Passkeys, wallets, and smart accounts prove that actions came from the right signed-in account. They are not linked to individual private answers.
+The app uses PostgreSQL. The local chain exercises contracts and account flows separately. Replaying one server’s records checks their consistency. It cannot show whether another provider received a missing vote.

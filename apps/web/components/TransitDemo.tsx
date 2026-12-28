@@ -1,5 +1,6 @@
 "use client";
 
+import { DemoBallot, DemoVoteNotice, resultActionError, resultActionHint, useDemoDeadline } from "./DemoBallot";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import {
   BuiltInAnswerSchemas,
@@ -45,6 +46,9 @@ type UserAccount = {
 };
 
 type Community = {
+  kind?: "Group" | "Profile";
+  parentId?: string | null;
+  registryStatus?: string;
   id: string;
   slug: string;
   name: string;
@@ -118,6 +122,8 @@ type ResultChallenge = {
 };
 
 type Question = {
+  communityId?: string | null;
+  resultMode?: "PeopleVote" | "CommunitiesSignal" | "ShowBoth";
   id: string;
   title: string;
   status: string;
@@ -132,6 +138,7 @@ type Question = {
   answerSchema?: AnswerSchema;
   topicIds?: string[];
   createdAt?: string;
+  closesAt?: string;
   community?: Community | null;
   poll?: {
     id: string;
@@ -153,15 +160,6 @@ const emptyQuestion = {
   sponsorDisclosure: "",
   audience: "Public" as QuestionAudience,
   answerSchemaId: "answer-binary-support-oppose"
-};
-
-const emptyResponseDraft = {
-  choices: [] as string[],
-  ranking: {} as Record<string, number>,
-  scaleValue: 0,
-  allocations: {} as Record<string, number>,
-  text: "",
-  numericValue: 0
 };
 
 const discussionKindLabels: Record<DiscussionPostKind, string> = {
@@ -203,10 +201,10 @@ function buildDiscussionViews(posts: DiscussionPost[]): DiscussionView[] {
 
 function authorityCopy(authorityLevel: string) {
   if (authorityLevel === "Binding") {
-    return "A decision-maker has promised to act on this result.";
+    return "This demo models a commitment to act. It cannot bind a real decision-maker.";
   }
   if (authorityLevel === "Recognized") {
-    return "This community has named how the result should guide the next step.";
+    return "This demo shows how a community could agree on a follow-up.";
   }
   return "This is a community signal: it shows where the community is leaning, without forcing an outside decision.";
 }
@@ -233,8 +231,11 @@ function lifecycleSummary(question: Question | null, pollStatus: string, pending
   if (pollStatus === "Open") {
     return {
       label: "Voting open",
-      body: "Members can get a voting pass and cast one private vote."
+      body: "Get a voting pass to try this ballot."
     };
+  }
+  if (pollStatus === "Closed") {
+    return { label: "Waiting for a count", body: "Voting has ended. A guide decides when to count and post a result." };
   }
   if (pollStatus === "ResultPublished") {
     return {
@@ -252,33 +253,6 @@ function lifecycleSummary(question: Question | null, pollStatus: string, pending
     label: publicQuestionStatus(question.status),
     body: question.poll ? `Vote status: ${publicPollStatus(pollStatus)}.` : "No vote has been set up for this question."
   };
-}
-
-function buildDraftResponse(answerSchema: AnswerSchema, draft: typeof emptyResponseDraft): BallotResponse {
-  if (answerSchema.responseShape === "MultipleChoice") {
-    return { type: "multiple_choice", choices: draft.choices };
-  }
-  if (answerSchema.responseShape === "RankedChoice") {
-    const ranking = answerSchema.options
-      .map((option) => ({ id: option.id, rank: draft.ranking[option.id] ?? 0 }))
-      .filter((item) => item.rank > 0)
-      .sort((left, right) => left.rank - right.rank)
-      .map((item) => item.id);
-    return { type: "ranked_choice", ranking };
-  }
-  if (answerSchema.responseShape === "Scale") {
-    return { type: "scale", value: draft.scaleValue || answerSchema.validationRules.minValue || 1 };
-  }
-  if (answerSchema.responseShape === "BudgetAllocation") {
-    return { type: "budget_allocation", allocations: draft.allocations };
-  }
-  if (answerSchema.responseShape === "Numeric") {
-    return { type: "numeric", value: draft.numericValue };
-  }
-  if (answerSchema.responseShape === "FreeText") {
-    return { type: "free_text", text: draft.text };
-  }
-  return { type: "single_choice", choice: "abstain" };
 }
 
 async function fetchCommunities(userId: string): Promise<Community[]> {
@@ -322,7 +296,6 @@ export function TransitDemo() {
   const [discussionDraft, setDiscussionDraft] = useState("");
   const [archive, setArchive] = useState<unknown>(null);
   const [draft, setDraft] = useState(emptyQuestion);
-  const [responseDraft, setResponseDraft] = useState(emptyResponseDraft);
   const [discovery, setDiscovery] = useState<DiscoveryIndex | null>(null);
   const [feedMode, setFeedMode] = useState<FeedMode>("home");
 
@@ -400,12 +373,16 @@ export function TransitDemo() {
   );
   const pollStatus = selected?.poll?.status ?? "NotCreated";
   const pollStatusLabel = selected?.poll ? publicPollStatus(pollStatus) : "No voting yet";
+  const deadlinePassed = useDemoDeadline(selected?.closesAt);
   const isPollOpen = pollStatus === "Open";
   const canLoadResult = Boolean(selected?.poll?.result) || pollStatus === "ResultPublished";
   const activeCommunityIsPrivate = selectedCommunity?.visibility === "Private";
   const pendingChallenge = selected?.challenges?.find((challenge) => challenge.ruling === "Pending") ?? null;
-  const activeUserRole = selectedCommunity?.activeUserRole ?? null;
+  const pollCommunity = communities.find((community) => community.id === (selected?.communityId ?? selected?.community?.id));
+  const activeUserRole = pollCommunity?.activeUserRole ?? null;
   const canCurateSelectedCommunity = activeUserRole === "Owner" || activeUserRole === "Moderator";
+  const canClosePoll = Boolean(selected?.poll && activeUser && canCurateSelectedCommunity && isPollOpen);
+  const canPostResult = Boolean(selected?.poll && activeUser && canCurateSelectedCommunity && pollStatus === "Closed");
   const activeUserIsProposer = Boolean(selected && activeUser?.id === selected.proposer);
   const activeUserIsChallenger = Boolean(pendingChallenge && activeUser?.id === pendingChallenge.challenger);
   const pendingResultChallenge = selected?.poll?.resultChallenges?.find((challenge) => challenge.ruling === "Pending") ?? null;
@@ -433,7 +410,9 @@ export function TransitDemo() {
   const canProposeQuestion = Boolean(
     activeUser && selectedCommunity && (selectedCommunity.visibility === "Public" || selectedCommunity.isMember)
   );
-  const lifecycle = lifecycleSummary(selected, pollStatus, pendingChallenge);
+  const lifecycle = isPollOpen && deadlinePassed
+    ? { label: "Deadline passed", body: "The server checks when votes arrive. A guide still needs to close voting before counting." }
+    : lifecycleSummary(selected, pollStatus, pendingChallenge);
   const challengeDisabledReason = selected
     ? !activeUser
       ? "Choose an account before flagging a question."
@@ -481,20 +460,19 @@ export function TransitDemo() {
   const credentialDisabledReason = activeUser ? "" : "Choose an account before getting a voting pass.";
   const ballotDisabledReason = selected?.poll
     ? !isPollOpen
-      ? pollStatus === "Configured"
+      ? pollStatus === "Closed"
+        ? "Voting has ended. No result has been posted."
+        : pollStatus === "Configured"
         ? "Voting opens after a community guide checks the question."
         : pollStatus === "ResultPublished"
         ? "Voting is closed because results are posted."
         : `Voting is disabled while this vote is ${publicPollStatus(pollStatus)}.`
+      : deadlinePassed
+      ? "The deadline has passed on your device. The server checks when votes arrive."
       : credential
       ? ""
-      : "Get a voting pass before submitting a private vote."
+      : "Get a voting pass to try this ballot."
     : "Open voting before casting a vote.";
-  const closeDisabledReason = selected?.poll
-    ? isPollOpen
-      ? ""
-      : "Counting votes is available only while voting is open."
-    : "Open voting before counting.";
   const resultDisabledReason = selected?.poll
     ? canLoadResult
       ? ""
@@ -559,7 +537,6 @@ export function TransitDemo() {
       setSelectedId(nextSelectedId);
       if (nextSelectedId !== selectedId) {
         setResult(null);
-        setResponseDraft(emptyResponseDraft);
       }
     } finally {
       setFeedLoading(false);
@@ -668,12 +645,17 @@ export function TransitDemo() {
     void refreshAdoption(selectedCommunity.id, activeUser?.id ?? "").catch(() => setAdoptionPolicies([]));
   }, [selectedCommunity?.id, activeUser?.id]);
 
+  useEffect(() => {
+    setCredential(null);
+  }, [activeUser?.id, selected?.id, selected?.version, selected?.poll?.id]);
+
   async function switchUser(userId: string) {
+    setDraft(emptyQuestion);
+    setDiscussionDraft("");
     setActiveUserId(userId);
     setCredential(null);
     setResult(null);
     setArchive(null);
-    setResponseDraft(emptyResponseDraft);
     setQuestions([]);
     setSelectedId(null);
     await refreshAll(selectedCommunityId, userId);
@@ -685,7 +667,6 @@ export function TransitDemo() {
     setQuestions([]);
     setResult(null);
     setArchive(null);
-    setResponseDraft(emptyResponseDraft);
     await refreshQuestions(community.id, activeUser?.id ?? "");
     setMessage(
       community.visibility === "Private"
@@ -699,7 +680,6 @@ export function TransitDemo() {
     setSelectedId(null);
     setResult(null);
     setArchive(null);
-    setResponseDraft(emptyResponseDraft);
     await refreshQuestions("all", activeUser?.id ?? "");
     setMessage("All visible communities loaded. Private questions only appear for active members.");
   }
@@ -708,9 +688,8 @@ export function TransitDemo() {
     setSelectedId(question.id);
     setResult(null);
     setArchive(null);
-    setResponseDraft(emptyResponseDraft);
     if (question.poll?.status === "Open") {
-      setMessage("Voting is open. Get a voting pass to cast one private vote.");
+      setMessage("Voting is open. Get a demo voting pass.");
       return;
     }
     if (question.poll?.status === "ResultPublished") {
@@ -730,9 +709,8 @@ export function TransitDemo() {
     event.preventDefault();
     const data = await call("/users", { method: "POST", body: JSON.stringify(newUser) });
     setNewUser({ username: "", displayName: "" });
-    setActiveUserId(data.user.id);
+    await switchUser(data.user.id);
     setMessage(`Test account created for ${data.user.displayName}.`);
-    await refreshAll(selectedCommunityId, data.user.id);
   }
 
   async function createCommunity(event: FormEvent<HTMLFormElement>) {
@@ -777,6 +755,8 @@ export function TransitDemo() {
       method: "POST",
       body: JSON.stringify({
         ...draft,
+        audience: activeCommunityIsPrivate ? "Members" : draft.audience,
+        resultMode: "PeopleVote",
         proposer: activeUser.id,
         communityId: selectedCommunity.id,
         topicIds: ["community", selectedCommunity.slug],
@@ -850,39 +830,54 @@ export function TransitDemo() {
   }
 
   async function issueCredential() {
+    if (!activeUser || !isPollOpen || deadlinePassed) return;
     const data = await call("/credentials/demo-resident", {
       method: "POST",
-      body: JSON.stringify({ holderAlias: activeUser?.id ?? "demo-resident" })
+      body: JSON.stringify({ holderAlias: activeUser.id, schemaId: pollCommunity?.credentialSchemaId })
     });
     setCredential({
       credentialId: data.credential.credentialId,
       credentialSecret: data.credential.secret
     });
-    setMessage("Voting pass issued. This local demo keeps the pass in your browser state.");
+    setMessage("Voting pass issued.");
   }
 
-  async function vote(response: BallotResponse, label: string) {
-    if (!selected?.poll || !credential || !isPollOpen) return;
+  async function vote(response: BallotResponse, representedCommunityId?: string) {
+    if (!selected?.poll || !credential || ballotDisabledReason) return;
+    if (selected.resultMode === "CommunitiesSignal" && !representedCommunityId) return;
     await call(`/polls/${selected.poll.id}/vote`, {
       method: "POST",
-      body: JSON.stringify({ ...credential, response })
+      body: JSON.stringify({ ...credential, response, representedCommunityId })
     });
-    setMessage(`Private ${label} vote accepted. Try voting twice to see how the app blocks repeat votes.`);
+    setMessage("Demo vote accepted. The count comes later.");
     await refreshAll(selectedCommunity?.id, activeUser?.id, selected.id);
   }
 
-  async function submitDraftResponse() {
-    const response = buildDraftResponse(activeAnswerSchema, responseDraft);
-    await vote(response, activeAnswerSchema.label.toLowerCase());
+  async function closeVoting() {
+    if (!selected?.poll || !activeUser || !canClosePoll) return;
+    await call(`/polls/${selected.poll.id}/close`, {
+      method: "POST",
+      body: JSON.stringify({ curator: activeUser.id, simulateDeadline: !deadlinePassed })
+    });
+    setCredential(null);
+    setMessage("Voting closed. No totals were posted.");
+    await refreshAll(selectedCommunity?.id, activeUser.id, selected.id);
   }
 
-  async function closeAndTally() {
-    if (!selected?.poll || !isPollOpen) return;
-    await call(`/polls/${selected.poll.id}/close`, { method: "POST", body: "{}" });
-    const data = await call(`/polls/${selected.poll.id}/tally`, { method: "POST", body: "{}" });
-    setResult(data.artifact);
-    setMessage("Votes counted. The public result receipt is posted.");
-    await refreshAll(selectedCommunity?.id, activeUser?.id, selected.id);
+  async function countAndPost() {
+    if (!selected?.poll || !activeUser || !canPostResult) return;
+    try {
+      const data = await call(`/polls/${selected.poll.id}/tally`, {
+        method: "POST",
+        body: JSON.stringify({ curator: activeUser.id })
+      });
+      setResult(data.artifact);
+      setMessage("Votes counted. The demo result is posted for review.");
+    } catch (error) {
+      throw resultActionError(error);
+    } finally {
+      await refreshAll(selectedCommunity?.id, activeUser.id, selected.id);
+    }
   }
 
   async function loadResult() {
@@ -995,198 +990,6 @@ export function TransitDemo() {
     await refreshAdoption(selectedCommunity.id, activeUser.id);
   }
 
-  function renderBallotControls() {
-    const disabled = Boolean(ballotDisabledReason) || actionPending;
-    if (!selected?.poll) return null;
-
-    if (activeAnswerSchema.responseShape === "SingleChoice") {
-      return (
-        <>
-          {activeAnswerSchema.options.map((option) => (
-            <button
-              key={option.id}
-              onClick={() => void runAction(() => vote({ type: "single_choice", choice: option.id }, option.label.toLowerCase()))}
-              disabled={disabled}
-              title={ballotDisabledReason || undefined}
-            >
-              Vote {option.label.toLowerCase()}
-            </button>
-          ))}
-          {activeAnswerSchema.allowsAbstain ? (
-            <button
-              onClick={() => void runAction(() => vote({ type: "single_choice", choice: "abstain" }, "abstain"))}
-              disabled={disabled}
-              title={ballotDisabledReason || undefined}
-            >
-              Vote abstain
-            </button>
-          ) : null}
-        </>
-      );
-    }
-
-    if (activeAnswerSchema.responseShape === "MultipleChoice") {
-      return (
-        <div className="ballot-control">
-          {activeAnswerSchema.options.map((option) => (
-            <label key={option.id}>
-              <input
-                type="checkbox"
-                checked={responseDraft.choices.includes(option.id)}
-                onChange={(event) =>
-                  setResponseDraft((current) => ({
-                    ...current,
-                    choices: event.target.checked ? [...current.choices, option.id] : current.choices.filter((choice) => choice !== option.id)
-                  }))
-                }
-                disabled={disabled}
-                title={ballotDisabledReason || undefined}
-              />
-              {option.label}
-            </label>
-          ))}
-          <button onClick={() => void runAction(submitDraftResponse)} disabled={disabled} title={ballotDisabledReason || undefined}>
-            Submit response
-          </button>
-        </div>
-      );
-    }
-
-    if (activeAnswerSchema.responseShape === "RankedChoice") {
-      return (
-        <div className="ballot-control">
-          {activeAnswerSchema.options.map((option) => (
-            <label key={option.id}>
-              {option.label}
-              <input
-                aria-label={`Rank ${option.label}`}
-                min={0}
-                max={activeAnswerSchema.options.length}
-                type="number"
-                value={responseDraft.ranking[option.id] ?? 0}
-                onChange={(event) =>
-                  setResponseDraft((current) => ({
-                    ...current,
-                    ranking: { ...current.ranking, [option.id]: Number(event.target.value) }
-                  }))
-                }
-                disabled={disabled}
-                title={ballotDisabledReason || undefined}
-              />
-            </label>
-          ))}
-          <button onClick={() => void runAction(submitDraftResponse)} disabled={disabled} title={ballotDisabledReason || undefined}>
-            Submit ranking
-          </button>
-        </div>
-      );
-    }
-
-    if (activeAnswerSchema.responseShape === "Scale") {
-      const min = activeAnswerSchema.validationRules.minValue ?? 1;
-      const max = activeAnswerSchema.validationRules.maxValue ?? 5;
-      const values = Array.from({ length: max - min + 1 }, (_, index) => min + index);
-      return (
-        <>
-          {values.map((value) => (
-            <button
-              key={value}
-              onClick={() => void runAction(() => vote({ type: "scale", value }, String(value)))}
-              disabled={disabled}
-              title={ballotDisabledReason || undefined}
-            >
-              {value}
-            </button>
-          ))}
-          {activeAnswerSchema.allowsAbstain ? (
-            <button
-              onClick={() => void runAction(() => vote({ type: "single_choice", choice: "abstain" }, "abstain"))}
-              disabled={disabled}
-              title={ballotDisabledReason || undefined}
-            >
-              Vote abstain
-            </button>
-          ) : null}
-        </>
-      );
-    }
-
-    if (activeAnswerSchema.responseShape === "BudgetAllocation") {
-      const budgetTotal = activeAnswerSchema.validationRules.budgetTotal ?? 100;
-      const currentTotal = activeAnswerSchema.options.reduce((sum, option) => sum + (responseDraft.allocations[option.id] ?? 0), 0);
-      return (
-        <div className="ballot-control">
-          {activeAnswerSchema.options.map((option) => (
-            <label key={option.id}>
-              {option.label}
-              <input
-                aria-label={`Allocate to ${option.label}`}
-                min={0}
-                max={budgetTotal}
-                type="number"
-                value={responseDraft.allocations[option.id] ?? 0}
-                onChange={(event) =>
-                  setResponseDraft((current) => ({
-                    ...current,
-                    allocations: { ...current.allocations, [option.id]: Number(event.target.value) }
-                  }))
-                }
-                disabled={disabled}
-                title={ballotDisabledReason || undefined}
-              />
-            </label>
-          ))}
-          <small>{currentTotal}/{budgetTotal}</small>
-          <button
-            onClick={() => void runAction(submitDraftResponse)}
-            disabled={disabled || currentTotal !== budgetTotal}
-            title={ballotDisabledReason || (currentTotal !== budgetTotal ? `Allocate exactly ${budgetTotal} points before submitting.` : undefined)}
-          >
-            Submit allocation
-          </button>
-        </div>
-      );
-    }
-
-    if (activeAnswerSchema.responseShape === "FreeText") {
-      return (
-        <div className="ballot-control">
-          <textarea
-            aria-label="Text response"
-            placeholder="Response"
-            value={responseDraft.text}
-            onChange={(event) => setResponseDraft((current) => ({ ...current, text: event.target.value }))}
-            disabled={disabled}
-            title={ballotDisabledReason || undefined}
-          />
-          <button
-            onClick={() => void runAction(submitDraftResponse)}
-            disabled={disabled || !responseDraft.text.trim()}
-            title={ballotDisabledReason || (!responseDraft.text.trim() ? "Enter a response before submitting." : undefined)}
-          >
-            Submit response
-          </button>
-        </div>
-      );
-    }
-
-    return (
-      <div className="ballot-control">
-        <input
-          aria-label="Numeric response"
-          type="number"
-          value={responseDraft.numericValue}
-          onChange={(event) => setResponseDraft((current) => ({ ...current, numericValue: Number(event.target.value) }))}
-          disabled={disabled}
-          title={ballotDisabledReason || undefined}
-        />
-        <button onClick={() => void runAction(submitDraftResponse)} disabled={disabled} title={ballotDisabledReason || undefined}>
-          Submit response
-        </button>
-      </div>
-    );
-  }
-
   return (
     <section className="shell testing-shell">
       <section className="topbar">
@@ -1195,6 +998,7 @@ export function TransitDemo() {
           <div>
             <p className="eyebrow">Popular Consensus</p>
             <h1>{siteCopy.nav.testing}</h1>
+            <small>Anyone here can switch accounts. Use made-up details only.</small>
           </div>
         </div>
         <div className="topbar-actions">
@@ -1205,7 +1009,7 @@ export function TransitDemo() {
           </div>
           <div className="account-switcher">
             <label htmlFor="active-user">Test as</label>
-            <select id="active-user" value={activeUser?.id ?? ""} onChange={(event) => void runAction(() => switchUser(event.target.value))}>
+            <select id="active-user" disabled={actionPending} value={activeUser?.id ?? ""} onChange={(event) => void runAction(() => switchUser(event.target.value))}>
               {users.map((user) => (
                 <option key={user.id} value={user.id}>
                   {user.displayName}
@@ -1430,11 +1234,12 @@ export function TransitDemo() {
               Who can see it?
               <select
                 aria-label="Question audience"
-                value={draft.audience}
+                disabled={activeCommunityIsPrivate}
+                value={activeCommunityIsPrivate ? "Members" : draft.audience}
                 onChange={(event) => setDraft((current) => ({ ...current, audience: event.target.value as QuestionAudience }))}
               >
-                <option value="Public">Everyone</option>
-                <option value="Followers">Followers</option>
+                {!activeCommunityIsPrivate ? <option value="Public">Everyone</option> : null}
+                {!activeCommunityIsPrivate ? <option value="Followers">Followers</option> : null}
                 <option value="Members">Members</option>
               </select>
             </label>
@@ -1549,7 +1354,7 @@ export function TransitDemo() {
                       <small>{question.audience === "Members" ? "Members" : question.audience === "Followers" ? "Followers" : "Everyone"}</small>
                       <small>{question.answerSchema?.label ?? question.answerSchemaId}</small>
                       <small>{question.challenges?.length ?? 0} flags</small>
-                      <small>{question.poll?.result?.turnout ?? 0} votes</small>
+                      <small>{question.poll?.result ? `${question.poll.result.turnout} votes` : "Count pending"}</small>
                       {question.id === selected?.id ? <small>{discussion.length} notes</small> : null}
                     </span>
                   </button>
@@ -1575,7 +1380,7 @@ export function TransitDemo() {
         <aside className="panel detail">
           <div className="statusline">
             <span>{selected ? publicQuestionStatus(selected.status) : "No question"}</span>
-            <span className={isPollOpen ? "poll-open" : "poll-closed"}>{pollStatusLabel}</span>
+            <span className={isPollOpen && !deadlinePassed ? "poll-open" : "poll-closed"}>{isPollOpen && deadlinePassed ? "Deadline passed" : pollStatusLabel}</span>
             <span>{publicAuthorityLabel(selected?.authorityLevel ?? "Advisory")}</span>
             <span>v{selected?.version ?? 1}</span>
           </div>
@@ -1711,26 +1516,39 @@ export function TransitDemo() {
 
             <section className="action-group">
               <div className="group-heading">
-                <h3>Voting pass and private vote</h3>
-                <p>{credential ? `Voting pass ready: ${credential.credentialId}` : "Get a demo voting pass before casting a private vote."}</p>
+                <h3>Try a ballot</h3>
+                <p>{credential ? "Voting pass ready" : "Get a demo voting pass before submitting."}</p>
               </div>
-              <div className="actions ballot-actions">
-                <button onClick={() => void runAction(issueCredential)} disabled={!activeUser || actionPending} title={credentialDisabledReason || undefined}>
+              {selected ? <DemoVoteNotice closesAt={selected.closesAt} /> : null}
+              <div className="actions">
+                <button onClick={() => void runAction(issueCredential)} disabled={!activeUser || !isPollOpen || deadlinePassed || actionPending || Boolean(credential)} title={credentialDisabledReason || undefined}>
                   <IconLabel icon={BadgeCheck}>Get voting pass</IconLabel>
                 </button>
-                {renderBallotControls()}
               </div>
-              {ballotDisabledReason ? <small className="action-hint">{ballotDisabledReason}</small> : null}
+              {selected ? (
+                <DemoBallot
+                  key={`${activeUser?.id}:${selected.id}:${selected.version}:${selected.poll?.id}`}
+                  question={selected}
+                  communities={communities}
+                  activeAnswerSchema={activeAnswerSchema}
+                  disabledReason={ballotDisabledReason}
+                  actionPending={actionPending}
+                  onVote={(response, group) => runAction(() => vote(response, group))}
+                />
+              ) : null}
             </section>
 
             <section className="action-group">
               <div className="group-heading">
                 <h3>Results</h3>
-                <p>Close voting, count private votes, then review the public receipt.</p>
+                <p>{resultActionHint(pollStatus)}</p>
               </div>
               <div className="actions">
-                <button onClick={() => void runAction(closeAndTally)} disabled={!isPollOpen || actionPending} title={closeDisabledReason || undefined}>
-                  <IconLabel icon={BarChart3}>Count votes</IconLabel>
+                <button type="button" onClick={() => void runAction(closeVoting)} disabled={!canClosePoll || actionPending}>
+                  <IconLabel icon={BarChart3}>{isPollOpen && deadlinePassed ? "Close voting" : "Simulate deadline"}</IconLabel>
+                </button>
+                <button type="button" onClick={() => void runAction(countAndPost)} disabled={!canPostResult || actionPending}>
+                  <IconLabel icon={BarChart3}>Count and post demo result</IconLabel>
                 </button>
                 <button
                   onClick={() => void runAction(loadResult)}
@@ -1782,7 +1600,7 @@ export function TransitDemo() {
               <section className="action-group">
                 <div className="group-heading">
                   <h3>What happens next</h3>
-                  <p>Choose whether this answer simply shows community opinion or should guide a real next step.</p>
+                  <p>Try a rule for how the community could use this result.</p>
                 </div>
                 <div className="ballot-control">
                   <select
@@ -1867,7 +1685,7 @@ export function TransitDemo() {
             </article>
             <article>
               <h3>Privacy note</h3>
-              <p>Votes are private before storage. The app returns combined result receipts only, not individual choices.</p>
+              <p>Use made-up answers. The demo operator can see choices, and small counts can reveal them to others.</p>
             </article>
             <article>
               <h3>Public receipt</h3>

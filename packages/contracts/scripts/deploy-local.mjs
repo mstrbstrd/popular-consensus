@@ -40,15 +40,15 @@ function readArtifact(sourceFile, contractName) {
   return JSON.parse(readFileSync(artifactPath, "utf8"));
 }
 
-const pc = await deploy("PopularConsensus.sol", "PCToken", [parseEther("1000000")]);
-const stake = await deploy("PopularConsensus.sol", "StakeManager", [pc, account.address]);
-const questionRegistry = await deploy("PopularConsensus.sol", "QuestionRegistry");
-const challengeCourt = await deploy("PopularConsensus.sol", "ChallengeCourt");
-const credentialRegistry = await deploy("PopularConsensus.sol", "CredentialRegistry");
-const pollManager = await deploy("PopularConsensus.sol", "PollManager");
-const tallyManager = await deploy("PopularConsensus.sol", "TallyManager");
-const resultArchive = await deploy("PopularConsensus.sol", "ResultArchive");
-const adoptionRegistry = await deploy("PopularConsensus.sol", "AdoptionRegistry");
+const pc = await deploy("PCToken.sol", "PCToken", [parseEther("1000000")]);
+const stake = await deploy("StakeManager.sol", "StakeManager", [pc, account.address]);
+const questionRegistry = await deploy("QuestionRegistry.sol", "QuestionRegistry");
+const challengeCourt = await deploy("ChallengeCourt.sol", "ChallengeCourt");
+const credentialRegistry = await deploy("CredentialRegistry.sol", "CredentialRegistry");
+const pollManager = await deploy("PollManager.sol", "PollManager");
+const tallyManager = await deploy("TallyManager.sol", "TallyManager");
+const resultArchive = await deploy("ResultArchive.sol", "ResultArchive");
+const adoptionRegistry = await deploy("AdoptionRegistry.sol", "AdoptionRegistry");
 const entryPoint = await deploy("AccountAbstraction.sol", "PopularConsensusEntryPoint");
 const configuredP256Verifier = process.env.P256_VERIFIER_ADDRESS || process.env.PC_AA_P256_VERIFIER || null;
 const p256Verifier = configuredP256Verifier ?? await deploy("AccountAbstraction.sol", "PopularConsensusP256Verifier");

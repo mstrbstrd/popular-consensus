@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 
 const formatCases: Array<{
   schemaId: string;
@@ -39,6 +39,8 @@ const formatCases: Array<{
     label: "Rank your choices",
     submit: async (detail) => {
       await detail.getByLabel("Rank Limited rollout").fill("1");
+      await detail.getByLabel("Rank Full rollout").fill("1");
+      await expect(detail.getByRole("button", { name: "Submit ranking" })).toBeDisabled();
       await detail.getByLabel("Rank Full rollout").fill("2");
       await detail.getByLabel("Rank No change").fill("3");
       await detail.getByRole("button", { name: "Submit ranking" }).click();
@@ -69,6 +71,7 @@ const formatCases: Array<{
     schemaId: "answer-numeric-estimate",
     label: "Number estimate",
     submit: async (detail) => {
+      await expect(detail.getByRole("button", { name: "Submit response" })).toBeDisabled();
       await detail.getByLabel("Numeric response").fill("42");
       await detail.getByRole("button", { name: "Submit response" }).click();
     }
@@ -96,7 +99,7 @@ async function switchAccount(page: Page, label: string) {
 }
 
 test("shows the transit advisory poll demo", async ({ page, request }) => {
-  await request.post("http://127.0.0.1:4000/dev/reset");
+  await resetPracticeData(request);
   await page.goto("/testing");
   const detail = page.locator(".detail");
   await expect(page.getByRole("heading", { name: "Try demo" })).toBeVisible();
@@ -109,7 +112,7 @@ test("shows the transit advisory poll demo", async ({ page, request }) => {
 });
 
 test("runs the transit poll flow and handles duplicate voting in the UI", async ({ page, request }) => {
-  await request.post("http://127.0.0.1:4000/dev/reset");
+  await resetPracticeData(request);
   await page.goto("/testing");
   const detail = page.locator(".detail");
   await expect(detail.getByText("Waiting for review", { exact: true })).toBeVisible();
@@ -138,14 +141,33 @@ test("runs the transit poll flow and handles duplicate voting in the UI", async 
   await page.getByRole("button", { name: "Get voting pass" }).click();
   await expect(page.getByText("Voting pass issued.")).toBeVisible();
 
+  const notice = detail.locator(".demo-vote-notice");
+  await expect(notice).toContainText("The operator can read it");
+  await expect(notice).toContainText("stays off the social feed");
+  await expect(notice).toContainText("simulate the deadline");
+  await expect(notice).toContainText("Small totals can reveal your answer");
   await page.getByRole("button", { name: "Vote support" }).click();
-  await expect(page.getByText("Private support vote accepted.")).toBeVisible();
+  await expect(page.getByText("Demo vote accepted. The count comes later.")).toBeVisible();
 
   await page.getByRole("button", { name: "Vote oppose" }).click();
   await expect(page.getByText("You have already voted on this question")).toBeVisible();
 
-  await page.getByRole("button", { name: "Count votes" }).click();
-  await expect(page.getByText("Votes counted. The public result receipt is posted.")).toBeVisible();
+  const close = detail.getByRole("button", { name: "Simulate deadline" });
+  const count = detail.getByRole("button", { name: "Count and post demo result" });
+  await expect(close).toBeDisabled();
+  await expect(count).toBeDisabled();
+  await switchAccount(page, "Demo Curator");
+  await expect(close).toBeEnabled();
+  await expect(count).toBeDisabled();
+  await close.click();
+  await expect(detail.locator(".statusline span").nth(1)).toHaveText("Voting closed");
+  await expect(detail.getByText("Voting closed. No totals were posted.")).toBeVisible();
+  await expect(detail.getByText(/Posting small totals can reveal/)).toBeVisible();
+  await expect(detail.getByRole("button", { name: "Load result" })).toBeDisabled();
+  await expect(detail.getByRole("button", { name: "Vote support" })).toBeDisabled();
+  await expect(close).toBeDisabled();
+  await count.click();
+  await expect(page.getByText("Votes counted. The demo result is posted for review.")).toBeVisible();
   await expect(detail.locator(".statusline span").nth(1)).toHaveText("Results posted");
   await expect(page.getByRole("button", { name: "Vote support" })).toBeDisabled();
   await expect(page.getByText('"support": 1')).toBeVisible();
@@ -167,8 +189,25 @@ test("runs the transit poll flow and handles duplicate voting in the UI", async 
   await expect(page.getByText('"status": "Archived"')).toBeVisible();
 });
 
+test("an empty count stays closed and can be retried without exposing totals", async ({ page, request }) => {
+  await resetPracticeData(request);
+  await page.goto("/testing");
+  const detail = page.locator(".detail");
+  await expect(detail.getByText("Waiting for review", { exact: true })).toBeVisible();
+  await switchAccount(page, "Demo Curator");
+  await detail.getByRole("button", { name: "Open voting" }).click();
+  await detail.getByRole("button", { name: "Simulate deadline" }).click();
+  const count = detail.getByRole("button", { name: "Count and post demo result" });
+  await count.click();
+  await expect(detail.getByText(/Results are on hold. No totals were posted/)).toBeVisible();
+  await expect(detail.locator(".statusline span").nth(1)).toHaveText("Voting closed");
+  await expect(count).toBeEnabled();
+  await expect(detail.getByRole("button", { name: "Load result" })).toBeDisabled();
+  await expect(detail.getByText("No published result yet.")).toBeVisible();
+});
+
 test("creates a local account, private community, and proposed question", async ({ page, request }) => {
-  await request.post("http://127.0.0.1:4000/dev/reset");
+  await resetPracticeData(request);
   await page.goto("/testing");
   const detail = page.locator(".detail");
 
@@ -195,7 +234,10 @@ test("creates a local account, private community, and proposed question", async 
   await page.getByRole("button", { name: "Start community" }).click();
   await expect(page.getByText("Community slug is already taken")).toBeVisible();
 
-  await page.getByLabel("Question audience").selectOption("Members");
+  const audience = page.getByLabel("Question audience");
+  await expect(audience).toHaveValue("Members");
+  await expect(audience).toBeDisabled();
+  await expect(audience.locator("option")).toHaveCount(1);
   await page.getByLabel("Question title").fill("Should the assembly adopt rotating facilitation?");
   await page.getByLabel("Question body").fill("A member advisory question about rotating meeting facilitation every month.");
   await page.getByLabel("Sponsor disclosure").fill("Sponsored by Local Builder.");
@@ -216,12 +258,13 @@ test("creates a local account, private community, and proposed question", async 
 });
 
 test("routes the social client pages around the testing hub", async ({ page, request }) => {
-  await request.post("http://127.0.0.1:4000/dev/reset");
+  await resetPracticeData(request);
 
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Turn many voices into clear answers." })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Seek the Wisdom of the Crowd." })).toBeVisible();
   await expect(page.locator(".site-nav").getByRole("link", { name: "My profile" })).toHaveCount(0);
-  await page.getByRole("link", { name: "See questions" }).click();
+  await expect(page.getByText(/This is a demo. Use made-up details/)).toBeVisible();
+  await page.getByRole("link", { name: "Open feed" }).click();
   await expect(page).toHaveURL(/\/feed$/);
   await expect(page.getByRole("heading", { name: "Questions", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Ask a question" }).click();
@@ -231,10 +274,11 @@ test("routes the social client pages around the testing hub", async ({ page, req
   await expect(page).toHaveURL(/\/q\/question-/);
   await expect(page.getByRole("heading", { name: /Should Vancouver pilot car-free Sundays/ })).toBeVisible();
   await expect(page.locator("details").filter({ hasText: "Actions" }).locator("summary")).toBeVisible();
-  await expect(page.locator("details").filter({ hasText: "Proof everyone can check" }).locator("summary")).toBeVisible();
+  await expect(page.locator("details").filter({ hasText: "Review the demo record" }).locator("summary")).toBeVisible();
   await expect(page.locator("details").filter({ hasText: "Rewards" }).locator("summary")).toBeVisible();
   await expect(page.locator("details").filter({ hasText: "What happens next" }).locator("summary")).toBeVisible();
   await expect(page.locator(".vote-panel").getByRole("link", { name: "Log in to vote" })).toBeVisible();
+  await expect(page.locator(".vote-panel")).toContainText("The operator can read it.");
   await page.locator("details").filter({ hasText: "Actions" }).locator("summary").click();
   await expect(page.locator(".civic-actions-panel").getByRole("link", { name: "Log in to act" })).toBeVisible();
   await page.locator("details").filter({ hasText: "Rewards" }).locator("summary").click();
@@ -275,7 +319,7 @@ test("routes the social client pages around the testing hub", async ({ page, req
 
 for (const [index, formatCase] of formatCases.entries()) {
   test(`renders and submits ${formatCase.label} in the UI`, async ({ page, request }) => {
-    await request.post("http://127.0.0.1:4000/dev/reset");
+    await resetPracticeData(request);
     await page.goto("/testing");
     const detail = page.locator(".detail");
     const title = `UI format coverage ${index + 1}: ${formatCase.label}`;
@@ -303,8 +347,63 @@ for (const [index, formatCase] of formatCases.entries()) {
     await formatCase.submit(detail);
     await expect(page.locator(".message").getByText(/vote accepted/i)).toBeVisible();
 
-    await detail.getByRole("button", { name: "Count votes" }).click();
+    await switchAccount(page, "Demo Curator");
+    await expect(detail.getByRole("heading", { name: title })).toBeVisible();
+    await detail.getByRole("button", { name: "Simulate deadline" }).click();
+    await expect(detail.locator(".statusline span").nth(1)).toHaveText("Voting closed");
+    await expect(detail.getByRole("button", { name: "Load result" })).toBeDisabled();
+    await detail.getByRole("button", { name: "Count and post demo result" }).click();
     await expect(detail.locator(".statusline span").nth(1)).toHaveText("Results posted");
     await expect(page.getByText(`"answerSchemaId": "${formatCase.schemaId}"`)).toBeVisible();
   });
+}
+
+for (const resultMode of ["ShowBoth", "CommunitiesSignal"]) {
+  test(`the social ballot requires a deliberate subgroup choice in ${resultMode}`, async ({ page }) => {
+    const child = { id: "bike", name: "Bike club", slug: "bike", kind: "Group", parentId: "park", registryStatus: "Active", isMember: true };
+    const question = {
+      id: "practice", communityId: "park", title: "Should we have a picnic?", authorityLevel: "Advisory",
+      status: "Accepted", version: 1, challenges: [], answerSchemaId: "answer-binary-support-oppose",
+      poll: { id: "picnic", status: "Open" }, resultMode
+    };
+    const mocks: Record<string, unknown> = {
+      "/auth/session": { user: { id: "member", displayName: "Member", username: "member" } },
+      "/communities": { communities: [child, { ...child, id: "other", isMember: false }, { ...child, id: "pending", registryStatus: "Pending" }] },
+      "/discovery": { communities: [], topics: [], profiles: [], communityFollows: [], topicFollows: [] },
+      "/questions": { questions: [question] },
+      "/questions/practice": { question },
+      "/credentials/demo-resident": { credential: { credentialId: "demo", secret: "test-only" } }
+    };
+    await page.route("http://127.0.0.1:4001/**", async (route) => {
+      const headers = {
+        "access-control-allow-origin": new URL(page.url()).origin,
+        "access-control-allow-credentials": "true",
+        "access-control-allow-methods": "GET,POST,OPTIONS",
+        "access-control-allow-headers": "content-type,authorization"
+      };
+      const path = new URL(route.request().url()).pathname;
+      await route.fulfill({ json: mocks[path] ?? {}, headers });
+    });
+    await page.goto("/q/practice");
+    const group = page.getByLabel("Represented community");
+    const vote = page.getByRole("button", { name: "Vote support" });
+    await expect(group).toHaveValue("");
+    await expect(group.locator("option")).toHaveCount(2);
+    await page.getByRole("button", { name: "Get voting pass" }).click();
+    await expect(page.getByText("Voting pass issued.")).toBeVisible();
+    if (resultMode === "CommunitiesSignal") {
+      await expect(vote).toBeDisabled();
+      await group.selectOption("bike");
+    }
+    const sent = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith("/polls/picnic/vote"));
+    await vote.click();
+    const body = (await sent).postDataJSON();
+    if (resultMode === "CommunitiesSignal") expect(body.representedCommunityId).toBe("bike");
+    else expect(body).not.toHaveProperty("representedCommunityId");
+  });
+}
+
+async function resetPracticeData(request: APIRequestContext) {
+  const reset = await request.post("http://127.0.0.1:4001/dev/reset");
+  expect(reset.ok()).toBe(true);
 }

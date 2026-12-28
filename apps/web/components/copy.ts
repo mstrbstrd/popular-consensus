@@ -1,5 +1,5 @@
 export const siteCopy = {
-  brandSubtitle: "Clear answers from real people",
+  brandSubtitle: "A town square for questions",
   nav: {
     home: "Home",
     feed: "Questions",
@@ -28,8 +28,8 @@ export function publicRoleLabel(role?: string | null) {
 
 export function publicAuthorityLabel(authorityLevel?: string | null) {
   if (authorityLevel === "Advisory") return "Community signal";
-  if (authorityLevel === "Recognized") return "Guides a real next step";
-  if (authorityLevel === "Binding") return "Committed decision";
+  if (authorityLevel === "Recognized") return "Demo follow-up";
+  if (authorityLevel === "Binding") return "Demo commitment";
   return authorityLevel ? splitCamel(authorityLevel) : "Community signal";
 }
 
@@ -39,6 +39,7 @@ export function publicQuestionStatus(status?: string | null) {
   if (status === "Amendment") return "Needs clearer wording";
   if (status === "Accepted") return "Ready for voting";
   if (status === "Rejected") return "Not moving forward";
+  if (status === "Closed") return "Awaiting count";
   if (status === "Archived") return "Saved for the record";
   if (status === "ResultPublished") return "Results posted";
   return status ? splitCamel(status) : "No question";
@@ -47,7 +48,7 @@ export function publicQuestionStatus(status?: string | null) {
 export function publicPollStatus(status?: string | null) {
   if (status === "Configured") return "Waiting for review";
   if (status === "Open") return "Voting open";
-  if (status === "Closed") return "Counting votes";
+  if (status === "Closed") return "Voting closed";
   if (status === "ResultPublished") return "Results posted";
   if (status === "NotCreated") return "No voting yet";
   return status ? splitCamel(status) : "No voting yet";

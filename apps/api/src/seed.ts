@@ -170,6 +170,9 @@ const BC_MUNICIPALITIES = [
 ];
 
 export async function ensureSeedData() {
+  // The proposal bond is the last seed record. Restarting cannot reopen a closed poll
+  // or silently restore membership a participant left during a rehearsal.
+  if (await prisma.bond.findUnique({ where: { id: "bond-demo-proposal" }, select: { id: true } })) return;
   const body = {
     title: "Should Vancouver pilot car-free Sundays on Commercial Drive?",
     body: "A city resident advisory poll on whether to pilot car-free Sundays on Commercial Drive for one summer season."
@@ -184,12 +187,12 @@ export async function ensureSeedData() {
   await prisma.artifact.upsert({
     where: { hash: bodyArtifact.hash },
     update: {},
-    create: { hash: bodyArtifact.hash, path: bodyArtifact.path, kind: "question-body" }
+    create: { hash: bodyArtifact.hash, path: bodyArtifact.path, kind: "question-body", privacyLevel: "CommunityGated" }
   });
   await prisma.artifact.upsert({
     where: { hash: sponsorArtifact.hash },
     update: {},
-    create: { hash: sponsorArtifact.hash, path: sponsorArtifact.path, kind: "sponsor-disclosure" }
+    create: { hash: sponsorArtifact.hash, path: sponsorArtifact.path, kind: "sponsor-disclosure", privacyLevel: "CommunityGated" }
   });
 
   const demoUsers = [
@@ -385,7 +388,6 @@ export async function ensureSeedData() {
       }
     });
     await ensureMembershipSource(membership.communityId, membership.userId, "DirectJoin", `direct:${membership.communityId}`, membership.communityId);
-    await propagateSeedMembershipToAncestors(membership.communityId, membership.userId);
   }
 
   await prisma.credentialIssuer.upsert({
@@ -552,28 +554,9 @@ export async function ensureSeedData() {
     });
   }
 
-  await prisma.question.update({
-    where: { id: "question-transit-demo" },
-    data: { proposalBondId: "bond-demo-proposal", status: "Submitted" }
-  });
-  await prisma.poll.updateMany({
-    where: { questionId: "question-transit-demo" },
-    data: { status: "Configured" }
-  });
   await prisma.bond.upsert({
     where: { id: "bond-demo-proposal" },
-    update: {
-      owner: "demo-proposer",
-      questionId: "question-transit-demo",
-      amountPc: 100,
-      bondType: "Proposal",
-      status: "Escrowed",
-      slashedPc: 0,
-      refundedPc: 0,
-      rewardPc: 0,
-      treasuryPc: 0,
-      settledAt: null
-    },
+    update: {},
     create: {
       id: "bond-demo-proposal",
       owner: "demo-proposer",
@@ -700,29 +683,6 @@ async function ensureMembershipSource(
       status: "Active"
     }
   });
-}
-
-async function propagateSeedMembershipToAncestors(joinedCommunityId: string, userId: string) {
-  const seen = new Set<string>();
-  let current = await prisma.community.findUnique({ where: { id: joinedCommunityId }, select: { parentId: true } });
-  while (current?.parentId && !seen.has(current.parentId)) {
-    seen.add(current.parentId);
-    const parent = await prisma.community.findUnique({ where: { id: current.parentId }, select: { id: true, parentId: true } });
-    if (!parent) break;
-    await prisma.communityMember.upsert({
-      where: { communityId_userId: { communityId: parent.id, userId } },
-      update: { status: "Active" },
-      create: {
-        id: `member-${parent.id}-${userId}`,
-        communityId: parent.id,
-        userId,
-        role: "Member",
-        status: "Active"
-      }
-    });
-    await ensureMembershipSource(parent.id, userId, "ChildCommunity", `child:${joinedCommunityId}`, joinedCommunityId);
-    current = parent;
-  }
 }
 
 async function ensureProfileCommunityForUser(userId: string, username: string, displayName: string, bio?: string | null) {

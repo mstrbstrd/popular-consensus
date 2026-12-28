@@ -137,6 +137,7 @@ import {
   verifyCredentialMembershipProof,
   verifyDemoCredential,
   type AnonymousBallotProof,
+  type BallotEncryptionContext,
   type EncryptedBallotPayload
 } from "@pc/privacy";
 import {
@@ -268,15 +269,8 @@ const PUBLIC_ARTIFACT_KINDS = new Set<string>([
   "tally-committee-activation",
   "tally-committee-failure",
   "tally-key-setup",
-  "tally-decryption-share",
-  "tally-publication-proof",
-  "production-slice-eligibility-proof",
   "user-profile",
-  "social-follow",
   "reputation-export",
-  "result-artifact",
-  "result-artifact-correction",
-  "question-archive",
   "community-fork",
   "community-frontend-config",
   "governance-parameter-proposal",
@@ -288,12 +282,19 @@ const PUBLIC_ARTIFACT_KINDS = new Set<string>([
   "adoption-policy-suspension",
   "data-union-policy",
   "data-union-policy-activation",
-  "data-union-product",
-  "data-union-buyer-approval",
-  "data-union-settlement",
-  "data-union-access-grant"
+  "data-union-buyer-approval"
 ]);
 const COMMUNITY_GATED_ARTIFACT_KINDS = new Set<string>([
+  "tally-decryption-share",
+  "tally-publication-proof",
+  "production-slice-eligibility-proof",
+  "social-follow",
+  "result-artifact",
+  "result-artifact-correction",
+  "question-archive",
+  "data-union-product",
+  "data-union-settlement",
+  "data-union-access-grant",
   "question-body",
   "sponsor-disclosure",
   "question-challenge-evidence",
@@ -388,9 +389,20 @@ for (const protocolModule of CanonicalProtocolBoundary.modules) {
 
 export function buildServer() {
   assertProductionPrivacyConfig();
-  const app = Fastify({ logger: config.devMode });
+  const app = Fastify({ logger: config.devMode, disableRequestLogging: true });
+  // Poll and key setup records can also appear nested inside questions or exports.
+  app.setReplySerializer((payload) =>
+    JSON.stringify(payload, (key, value) => (key === "tallyPrivateKeyPem" || key === "demoPrivateKeyPem" ? undefined : value))
+  );
   const artifactStore = createFileArtifactStorage(config.artifactDir);
   void app.register(cors, { origin: config.corsOrigin, credentials: true });
+  // Cross-origin form posts can still reach local reset and demo actor routes without a preflight.
+  app.addHook("onRequest", async (request, reply) => {
+    const origin = request.headers.origin;
+    if (config.demoMode && origin && !config.authOrigins.includes(origin) && !["GET", "HEAD", "OPTIONS"].includes(request.method)) {
+      return reply.code(403).send({ error: "This website cannot change the local demo" });
+    }
+  });
 
   app.get("/health", async () => ({ ok: true, devMode: config.devMode, demoMode: config.demoMode }));
 
@@ -1254,7 +1266,8 @@ export function buildServer() {
   });
 
   app.get("/communities", async (request) => {
-    const { userId, visibility, credentialSchemaId, authorityLevel, slug, query, kind, includeProfiles, parentId, includePending } = request.query as {
+    const userId = await effectiveViewerId(request);
+    const { visibility, credentialSchemaId, authorityLevel, slug, query, kind, includeProfiles, parentId, includePending } = request.query as {
       userId?: string;
       visibility?: string;
       credentialSchemaId?: string;
@@ -1291,14 +1304,18 @@ export function buildServer() {
         orderBy: [{ depth: "asc" }, { visibility: "asc" }, { createdAt: "asc" }],
         skip: page.offset,
         take: page.limit,
-        include: { memberships: true, _count: { select: { questions: true, memberships: true } } }
+        include: {
+          memberships: true,
+          membershipSources: directSourceSelection,
+          _count: { select: { questions: { where: readableQuestionWhere(userId) } } }
+        }
       }),
       prisma.community.count({ where })
     ]);
     const pageInfo = buildPageInfo(page, total);
-    const communitySummaries = communities.map((community) => ({
+    const communitySummaries = communities.map(withDirectMembers).map((community) => ({
       ...community,
-      memberCount: community._count.memberships,
+      memberCount: community.memberships.length,
       questionCount: community._count.questions,
       isMember: userId ? community.memberships.some((member) => member.userId === userId && member.status === "Active") : false,
       activeUserRole: userId
@@ -1322,7 +1339,7 @@ export function buildServer() {
     const parent = input.parentId
       ? await prisma.community.findUnique({
           where: { id: input.parentId },
-          include: { memberships: true, registryPolicy: true }
+          include: { memberships: { where: directMemberWhere(input.creatorId) }, registryPolicy: true }
         })
       : null;
     if (input.parentId && !parent) return reply.code(404).send({ error: "Parent community not found" });
@@ -1411,7 +1428,6 @@ export function buildServer() {
               resolvedAt: parentCurator ? new Date() : null
             }
           });
-          if (parentCurator) await propagateChildMembershipsToAncestors(tx, created.id);
         }
         for (const protocolEvent of protocolEvents) await recordProtocolCommitments(protocolEvent, tx);
         return created;
@@ -1448,7 +1464,6 @@ export function buildServer() {
         sourceKey: `direct:${communityId}`,
         sourceCommunityId: communityId
       });
-      await propagateMembershipToAncestors(tx, communityId, input.userId);
       await recordProtocolCommitments(protocolEvent, tx);
       return upserted;
     });
@@ -1502,7 +1517,7 @@ export function buildServer() {
         activityType: community.kind === "Profile" ? "ProfileFollowed" : "CommunityFollowed",
         communityId,
         targetCommunityId: communityId,
-        audience: "Public",
+        audience: community.visibility === "Private" ? "Members" : "Public",
         shellText:
           community.kind === "Profile"
             ? `${user.displayName} followed @${community.slug.replace(/^user-/, "")}.`
@@ -1617,7 +1632,8 @@ export function buildServer() {
 
   app.get("/communities/:communityId/children", async (request, reply) => {
     const { communityId } = request.params as { communityId: string };
-    const { userId, includePending } = request.query as { userId?: string; includePending?: string };
+    const userId = await effectiveViewerId(request);
+    const { includePending } = request.query as { userId?: string; includePending?: string };
     const parent = await prisma.community.findUnique({ where: { id: communityId } });
     if (!parent) return reply.code(404).send({ error: "Community not found" });
     if (!(await canReadCommunity(communityId, userId))) return reply.code(403).send({ error: "Join this private community to view child communities" });
@@ -1627,13 +1643,18 @@ export function buildServer() {
         ...(includePending === "true" ? {} : { registryStatus: "Active" })
       },
       orderBy: [{ registryStatus: "asc" }, { name: "asc" }],
-      include: { memberships: true, follows: true, _count: { select: { questions: true, memberships: true } } }
+      include: {
+        memberships: true,
+        membershipSources: directSourceSelection,
+        follows: true,
+        _count: { select: { questions: { where: readableQuestionWhere(userId) } } }
+      }
     });
     return {
       parent,
-      children: children.map((community) => ({
+      children: children.map(withDirectMembers).map((community) => ({
         ...community,
-        memberCount: community._count.memberships,
+        memberCount: community.memberships.length,
         questionCount: community._count.questions,
         followerCount: community.follows.length,
         isMember: userId ? community.memberships.some((member) => member.userId === userId && member.status === "Active") : false,
@@ -1649,7 +1670,7 @@ export function buildServer() {
 
   app.get("/communities/:communityId/registry-policy", async (request, reply) => {
     const { communityId } = request.params as { communityId: string };
-    const { userId } = request.query as { userId?: string };
+    const userId = await effectiveViewerId(request);
     if (!(await canReadCommunity(communityId, userId))) return reply.code(403).send({ error: "Join this private community to view registry policy" });
     const community = await prisma.community.findUnique({ where: { id: communityId }, include: { registryPolicy: true } });
     if (!community) return reply.code(404).send({ error: "Community not found" });
@@ -1703,7 +1724,8 @@ export function buildServer() {
 
   app.get("/communities/:communityId/child-proposals", async (request, reply) => {
     const { communityId } = request.params as { communityId: string };
-    const { userId, status } = request.query as { userId?: string; status?: string };
+    const userId = await effectiveViewerId(request);
+    const { status } = request.query as { userId?: string; status?: string };
     if (!(await canReadCommunity(communityId, userId))) return reply.code(403).send({ error: "Join this private community to view child proposals" });
     const proposals = await prisma.communityChildProposal.findMany({
       where: { parentId: communityId, ...(status ? { status } : {}) },
@@ -1716,14 +1738,13 @@ export function buildServer() {
       ? await prisma.community.findMany({ where: { id: { in: proposals.map((proposal) => proposal.proposedCommunityId) } } })
       : [];
     const communitiesById = new Map(proposedCommunities.map((community) => [community.id, community]));
+    const electorate = await childProposalElectorate(prisma, communityId);
     return {
-      proposals: await Promise.all(
-        proposals.map(async (proposal) => ({
-          ...proposal,
-          proposedCommunity: communitiesById.get(proposal.proposedCommunityId) ?? null,
-          tally: await childProposalTally(proposal)
-        }))
-      )
+      proposals: proposals.map((proposal) => ({
+        ...childProposalView(proposal, electorate, userId),
+        proposedCommunity: communitiesById.get(proposal.proposedCommunityId) ?? null,
+        tally: childProposalTally(proposal, electorate)
+      }))
     };
   });
 
@@ -1732,10 +1753,7 @@ export function buildServer() {
     const input = ResolveCommunityChildProposalRequestSchema.parse(request.body ?? {});
     const curatorCheck = await requireCommunityCurator(communityId, input.curator, reply, request);
     if (!curatorCheck) return;
-    const proposal = await prisma.communityChildProposal.findUnique({ where: { id: proposalId } });
-    if (!proposal || proposal.parentId !== communityId) return reply.code(404).send({ error: "Child proposal not found" });
-    const approved = await approveChildProposal(proposal.id, input.curator, "Approved", input.reason);
-    return approved;
+    return resolveChildProposal(communityId, proposalId, input.curator, "Approved", input.reason, reply);
   });
 
   app.post("/communities/:communityId/child-proposals/:proposalId/reject", async (request, reply) => {
@@ -1743,65 +1761,67 @@ export function buildServer() {
     const input = ResolveCommunityChildProposalRequestSchema.parse(request.body ?? {});
     const curatorCheck = await requireCommunityCurator(communityId, input.curator, reply, request);
     if (!curatorCheck) return;
-    const proposal = await prisma.communityChildProposal.findUnique({ where: { id: proposalId } });
-    if (!proposal || proposal.parentId !== communityId) return reply.code(404).send({ error: "Child proposal not found" });
-    if (proposal.status !== "Pending") return reply.code(409).send({ error: "Child proposal is already resolved" });
-    const resolutionHash = hashJson({ proposalId, ruling: "Rejected", reason: input.reason });
-    const rejected = await prisma.$transaction(async (tx) => {
-      await tx.community.update({ where: { id: proposal.proposedCommunityId }, data: { registryStatus: "Rejected" } });
-      return tx.communityChildProposal.update({
-        where: { id: proposal.id },
-        data: { status: "Rejected", rejectedBy: input.curator, resolutionHash, resolvedAt: new Date() },
-        include: { votes: true }
-      });
-    });
-    return { proposal: rejected, tally: await childProposalTally(rejected) };
+    return resolveChildProposal(communityId, proposalId, input.curator, "Rejected", input.reason, reply);
   });
 
   app.post("/communities/:communityId/child-proposals/:proposalId/votes", async (request, reply) => {
     const { communityId, proposalId } = request.params as { communityId: string; proposalId: string };
     const input = VoteCommunityChildProposalRequestSchema.parse(request.body ?? {});
     if (!(await requireAuthenticatedActor(request, reply, input.voterId))) return;
-    const proposal = await prisma.communityChildProposal.findUnique({ where: { id: proposalId }, include: { votes: true } });
-    if (!proposal || proposal.parentId !== communityId) return reply.code(404).send({ error: "Child proposal not found" });
-    if (proposal.status !== "Pending") return reply.code(409).send({ error: "Child proposal is already resolved" });
-    const membership = await prisma.communityMember.findUnique({ where: { communityId_userId: { communityId, userId: input.voterId } } });
-    if (membership?.status !== "Active") return reply.code(403).send({ error: "Join the parent community before voting on child proposals" });
-    const voteHash = hashJson({ protocol: "pc-child-proposal-vote-v0", proposalId, voterId: input.voterId, vote: input.vote });
-    const vote = await prisma.communityChildProposalVote.upsert({
-      where: { proposalId_voterId: { proposalId, voterId: input.voterId } },
-      update: { vote: input.vote, voteHash },
-      create: { id: `child-proposal-vote-${nanoid(10)}`, proposalId, voterId: input.voterId, vote: input.vote, voteHash }
+    const result = await prisma.$transaction(async (tx) => {
+      const proposal = await lockChildProposal(tx, communityId, proposalId);
+      if (!proposal) return { error: "Child proposal not found", code: 404 };
+      if (proposal.status !== "Pending") return { error: "Child proposal is already resolved", code: 409 };
+      const electorate = await childProposalElectorate(tx, communityId);
+      const joinedAt = electorate.get(input.voterId);
+      if (!joinedAt) {
+        return { error: "Join the parent community before voting on child proposals", code: 403 };
+      }
+
+      const voteHash = hashJson({ protocol: "pc-child-proposal-vote-v0", proposalId, voterId: input.voterId, vote: input.vote });
+      // An explicit new vote can replace a legacy vote that predates joining.
+      const previous = await tx.communityChildProposalVote.findUnique({
+        where: { proposalId_voterId: { proposalId, voterId: input.voterId } }
+      });
+      const vote = await tx.communityChildProposalVote.upsert({
+        where: { proposalId_voterId: { proposalId, voterId: input.voterId } },
+        update: { vote: input.vote, voteHash, ...(previous && previous.createdAt < joinedAt ? { createdAt: new Date() } : {}) },
+        create: { id: `child-proposal-vote-${nanoid(10)}`, proposalId, voterId: input.voterId, vote: input.vote, voteHash }
+      });
+      const refreshed = await tx.communityChildProposal.findUniqueOrThrow({ where: { id: proposalId }, include: { votes: true } });
+      const tally = childProposalTally(refreshed, electorate);
+      const resolved = tally.quorumMet && tally.thresholdMet
+        ? await finishChildProposal(tx, proposal, null, "ApprovedByMembers", "Approved by parent community member vote.")
+        : refreshed;
+      return { vote, proposal: childProposalView(resolved, electorate, input.voterId), tally };
     });
-    const refreshed = await prisma.communityChildProposal.findUnique({ where: { id: proposalId }, include: { votes: true } });
-    if (!refreshed) return reply.code(404).send({ error: "Child proposal not found" });
-    const tally = await childProposalTally(refreshed);
-    if (tally.quorumMet && tally.thresholdMet) {
-      const approved = await approveChildProposal(refreshed.id, input.voterId, "ApprovedByMembers", "Approved by parent community member vote.");
-      return { vote, ...approved };
-    }
-    return { vote, proposal: refreshed, tally };
+    if (result.code) return reply.code(result.code).send({ error: result.error });
+    return result;
   });
 
   app.get("/discovery", async (request) => {
-    const { userId } = request.query as { userId?: string };
+    const userId = await effectiveViewerId(request);
     const communities = await prisma.community.findMany({
       where: { registryStatus: "Active" },
       orderBy: [{ depth: "asc" }, { visibility: "asc" }, { createdAt: "asc" }],
       include: {
         memberships: true,
+        membershipSources: directSourceSelection,
         follows: true,
-        _count: { select: { questions: true, memberships: true } }
+        _count: { select: { questions: { where: readableQuestionWhere(userId) } } }
       }
     });
-    const visibleCommunities = communities.filter(
+    const visibleCommunities = communities.map(withDirectMembers).filter(
       (community) =>
         community.visibility === "Public" ||
         Boolean(userId && community.memberships.some((member) => member.userId === userId && member.status === "Active"))
     );
     const visibleCommunityIds = visibleCommunities.map((community) => community.id);
     const [questions, communityFollows, topicFollows, allTopicFollows] = await Promise.all([
-      prisma.question.findMany({ where: { communityId: { in: visibleCommunityIds } }, select: { topicIds: true, communityId: true } }),
+      prisma.question.findMany({
+        where: { AND: [readableQuestionWhere(userId), { communityId: { in: visibleCommunityIds } }] },
+        select: { topicIds: true, communityId: true }
+      }),
       userId
         ? prisma.communityFollow.findMany({ where: { userId, communityId: { in: visibleCommunityIds } }, orderBy: { createdAt: "asc" } })
         : Promise.resolve([]),
@@ -1819,7 +1839,7 @@ export function buildServer() {
       registryStatus: community.registryStatus,
       profileUserId: community.profileUserId,
       visibility: community.visibility,
-      memberCount: community._count.memberships,
+      memberCount: community.memberships.length,
       questionCount: community._count.questions,
       followerCount: community.follows.length,
       followedByActiveUser: Boolean(userId && community.follows.some((follow) => follow.userId === userId))
@@ -1838,7 +1858,8 @@ export function buildServer() {
   });
 
   app.get("/questions", async (request, reply) => {
-    const { communityId, userId } = request.query as { communityId?: string; userId?: string };
+    const userId = await effectiveViewerId(request);
+    const { communityId } = request.query as { communityId?: string };
     const where = await questionFeedWhere(communityId, userId, reply);
     if (!where) return;
     const questions = await prisma.question.findMany({
@@ -1851,7 +1872,7 @@ export function buildServer() {
 
   app.get("/feed", async (request, reply) => {
     const query = FeedQuerySchema.parse(request.query ?? {});
-    const viewerId = query.userId;
+    const viewerId = await effectiveViewerId(request);
     const followedCommunities = viewerId
       ? await prisma.communityFollow.findMany({ where: { userId: viewerId }, include: { community: true } })
       : [];
@@ -1859,15 +1880,12 @@ export function buildServer() {
     const followedProfileUserIds = compactHashArray(followedCommunities.map((follow) => follow.community.profileUserId));
     const followedTopics = viewerId ? await prisma.topicFollow.findMany({ where: { userId: viewerId } }) : [];
     const followedTopicIds = followedTopics.map((follow) => follow.topicId);
-    const baseReadableWhere = readableQuestionWhere(viewerId);
+    // The global feed is identical for all viewers, even members of a private group.
+    const feedViewerId = query.mode === "global" ? undefined : viewerId;
+    const baseReadableWhere = readableQuestionWhere(feedViewerId);
 
-    let questionWhere: Prisma.QuestionWhereInput = baseReadableWhere;
+    let questionWhere: Prisma.QuestionWhereInput = {};
     let activityWhere: Prisma.ActivityFeedItemWhereInput = { audience: "Public" };
-
-    if (query.mode === "global") {
-      questionWhere = { audience: "Public" };
-      activityWhere = { audience: "Public" };
-    }
 
     if (query.mode === "following") {
       if (!viewerId) {
@@ -1878,7 +1896,7 @@ export function buildServer() {
         if (followedCommunityIds.length) followingQuestionScopes.push({ communityId: { in: followedCommunityIds } });
         if (followedTopicIds.length) followingQuestionScopes.push({ topicIds: { hasSome: followedTopicIds } });
         if (followedProfileUserIds.length) followingQuestionScopes.push({ proposer: { in: followedProfileUserIds } });
-        questionWhere = followingQuestionScopes.length ? { AND: [baseReadableWhere, { OR: followingQuestionScopes }] } : { id: "__none__" };
+        questionWhere = followingQuestionScopes.length ? { OR: followingQuestionScopes } : { id: "__none__" };
         activityWhere =
           followedCommunityIds.length || followedProfileUserIds.length
             ? {
@@ -1902,7 +1920,7 @@ export function buildServer() {
         if (followedCommunityIds.length) recommendedScopes.push({ communityId: { in: followedCommunityIds } });
         if (followedTopicIds.length) recommendedScopes.push({ topicIds: { hasSome: followedTopicIds } });
         if (followedProfileUserIds.length) recommendedScopes.push({ proposer: { in: followedProfileUserIds } });
-        questionWhere = { AND: [baseReadableWhere, { OR: recommendedScopes }] };
+        questionWhere = { OR: recommendedScopes };
         activityWhere = {
           OR: [
             { audience: "Public" },
@@ -1926,24 +1944,22 @@ export function buildServer() {
 
     if (query.mode === "community") {
       if (!query.communityId) return reply.code(400).send({ error: "communityId is required for community feeds" });
-      const community = await prisma.community.findUnique({ where: { id: query.communityId }, include: { memberships: true } });
+      const community = await prisma.community.findUnique({ where: { id: query.communityId }, select: { id: true } });
       if (!community) return reply.code(404).send({ error: "Community not found" });
-      const memberCanSeeCommunity = community.visibility === "Public" || community.memberships.some((member) => member.userId === viewerId && member.status === "Active");
-      questionWhere = memberCanSeeCommunity ? { communityId: community.id } : { communityId: community.id, audience: "Public" };
-      activityWhere = memberCanSeeCommunity
-        ? { OR: [{ communityId: community.id }, { targetCommunityId: community.id }] }
-        : { OR: [{ communityId: community.id, audience: "Public" }, { targetCommunityId: community.id, audience: "Public" }] };
+      questionWhere = { communityId: community.id };
+      activityWhere = { OR: [{ communityId: community.id }, { targetCommunityId: community.id }] };
     }
 
     const [questions, activities] = await Promise.all([
       prisma.question.findMany({
-        where: questionWhere,
+        where: { AND: [baseReadableWhere, questionWhere] },
         orderBy: { createdAt: "desc" },
         take: query.limit,
         include: { challenges: true, poll: { include: { result: true, resultChallenges: true } }, community: true }
       }),
       prisma.activityFeedItem.findMany({
-        where: { AND: [activityWhere, { activityType: { not: "PollPosted" } }] },
+        // Exclude historical participation records before paging. Voting never opts someone into a public badge.
+        where: { AND: [activityWhere, { activityType: { in: ["CommunityFollowed", "ProfileFollowed", "DiscussionPosted"] } }] },
         orderBy: { createdAt: "desc" },
         take: query.limit
       })
@@ -1952,14 +1968,14 @@ export function buildServer() {
     const activityQuestionIds = compactHashArray(activities.map((activity) => activity.questionId));
     const activityQuestions = activityQuestionIds.length
       ? await prisma.question.findMany({
-          where: { id: { in: activityQuestionIds } },
+          where: { AND: [baseReadableWhere, { id: { in: activityQuestionIds } }] },
           include: { challenges: true, poll: { include: { result: true, resultChallenges: true } }, community: true }
         })
       : [];
     const questionsById = new Map(activityQuestions.map((question) => [question.id, question]));
-    const questionItems = await Promise.all(questions.map((question) => toQuestionFeedItem(question, viewerId)));
+    const questionItems = questions.map((question) => toQuestionFeedItem(question));
     const activityItems = (
-      await Promise.all(activities.map((activity) => toActivityFeedItem(activity, questionsById.get(activity.questionId ?? ""), viewerId)))
+      await Promise.all(activities.map((activity) => toActivityFeedItem(activity, questionsById.get(activity.questionId ?? ""), feedViewerId)))
     ).filter((item): item is NonNullable<typeof item> => Boolean(item));
     const items = [...questionItems, ...activityItems]
       .sort((left, right) => new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime())
@@ -1981,7 +1997,7 @@ export function buildServer() {
 
   app.get("/questions/:questionId", async (request, reply) => {
     const { questionId } = request.params as { questionId: string };
-    const { userId } = request.query as { userId?: string };
+    const userId = await effectiveViewerId(request);
     const question = await prisma.question.findUnique({
       where: { id: questionId },
       include: { challenges: true, poll: { include: { result: true, resultChallenges: true, ballots: false } }, community: true }
@@ -2000,12 +2016,12 @@ export function buildServer() {
     if (!proposer) return reply.code(404).send({ error: "Proposer account not found" });
     const community = await prisma.community.findUnique({
       where: { id: input.communityId },
-      include: { memberships: true }
+      include: { memberships: { where: directMemberWhere(input.proposer) } }
     });
     if (!community) return reply.code(404).send({ error: "Community not found" });
     const answerSchema = safeAnswerSchema(input.answerSchemaId);
     if (!answerSchema) return reply.code(400).send({ error: "Unknown answer schema" });
-    const audience = normalizeQuestionAudience(input.audience);
+    const audience = community.visibility === "Private" ? "Members" : normalizeQuestionAudience(input.audience);
     const resultMode = normalizePollResultMode(input.resultMode);
     const proposerMembership = community.memberships.find((member) => member.userId === input.proposer && member.status === "Active");
     if (community.kind === "Profile" && community.profileUserId !== input.proposer) {
@@ -2054,6 +2070,8 @@ export function buildServer() {
     });
 
     const question = await prisma.$transaction(async (tx) => {
+      await storeArtifact(bodyArtifact, "question-body", tx);
+      await storeArtifact(sponsorArtifact, "sponsor-disclosure", tx);
       const protocolEvents = [
         await ingestProtocolEvent(tx, questionSubmittedEvent),
         await ingestProtocolEvent(tx, proposalBondEscrowedEvent)
@@ -2209,6 +2227,9 @@ export function buildServer() {
     if (!(await ensureCommunityProtocolWritable(question.communityId, reply))) return;
     if (!["Submitted", "Accepted"].includes(question.status)) {
       return reply.code(409).send({ error: "Question is not ready for acceptance" });
+    }
+    if (Date.now() > question.closesAt.getTime()) {
+      return reply.code(409).send({ error: "The voting deadline has passed" });
     }
     if (question.challenges.some((challenge) => challenge.ruling === "Pending")) {
       return reply.code(409).send({ error: "Resolve pending challenges before opening the poll" });
@@ -2387,7 +2408,7 @@ export function buildServer() {
 
   app.get("/questions/:questionId/challenge-appeals", async (request, reply) => {
     const { questionId } = request.params as { questionId: string };
-    const { userId } = request.query as { userId?: string };
+    const userId = await effectiveViewerId(request);
     const question = await prisma.question.findUnique({ where: { id: questionId }, select: { id: true, communityId: true, proposer: true, audience: true } });
     if (!question) return reply.code(404).send({ error: "Question not found" });
     if (!(await canReadQuestion(question, userId))) {
@@ -2399,7 +2420,7 @@ export function buildServer() {
 
   app.get("/questions/:questionId/juror-assignments", async (request, reply) => {
     const { questionId } = request.params as { questionId: string };
-    const { userId } = request.query as { userId?: string };
+    const userId = await effectiveViewerId(request);
     const question = await prisma.question.findUnique({ where: { id: questionId }, select: { id: true, communityId: true, proposer: true, audience: true } });
     if (!question) return reply.code(404).send({ error: "Question not found" });
     if (!(await canReadQuestion(question, userId))) {
@@ -2553,6 +2574,7 @@ export function buildServer() {
       })
     );
     const updated = await prisma.$transaction(async (tx) => {
+      await storeArtifact(bodyArtifact, "question-body", tx);
       const protocolEvents = [await ingestProtocolEvent(tx, questionAmendedEvent)];
       for (const settledChallengeBondEvent of settledChallengeBondEvents) {
         protocolEvents.push(await ingestProtocolEvent(tx, settledChallengeBondEvent));
@@ -2583,7 +2605,7 @@ export function buildServer() {
 
   app.get("/questions/:questionId/history", async (request, reply) => {
     const { questionId } = request.params as { questionId: string };
-    const { userId } = request.query as { userId?: string };
+    const userId = await effectiveViewerId(request);
     const question = await prisma.question.findUnique({ where: { id: questionId }, select: { id: true, communityId: true, proposer: true, audience: true } });
     if (!question) return reply.code(404).send({ error: "Question not found" });
     if (!(await canReadQuestion(question, userId))) {
@@ -2596,7 +2618,7 @@ export function buildServer() {
 
   app.get("/questions/:questionId/discussion", async (request, reply) => {
     const { questionId } = request.params as { questionId: string };
-    const { userId } = request.query as { userId?: string };
+    const userId = await effectiveViewerId(request);
     const question = await prisma.question.findUnique({ where: { id: questionId }, select: { id: true, communityId: true, proposer: true, audience: true } });
     if (!question) return reply.code(404).send({ error: "Question not found" });
     if (!(await canReadQuestion(question, userId))) {
@@ -2668,7 +2690,7 @@ export function buildServer() {
 
   app.get("/questions/:questionId/moderation", async (request, reply) => {
     const { questionId } = request.params as { questionId: string };
-    const { userId } = request.query as { userId?: string };
+    const userId = await effectiveViewerId(request);
     const question = await prisma.question.findUnique({ where: { id: questionId }, select: { id: true, communityId: true, proposer: true, audience: true } });
     if (!question) return reply.code(404).send({ error: "Question not found" });
     if (!(await canReadQuestion(question, userId))) {
@@ -3044,13 +3066,14 @@ export function buildServer() {
   });
 
   app.post("/polls/:pollId/signup", async (request, reply) => {
+    const receivedAt = Date.now();
     if (!config.demoMode) return reply.code(404).send({ error: "Demo poll signup is disabled outside demo mode" });
     const { pollId } = request.params as { pollId: string };
     const input = CredentialProofRequestSchema.parse(request.body ?? {});
     const poll = await prisma.poll.findUnique({ where: { id: pollId }, include: { question: true } });
     const credential = await prisma.credential.findUnique({ where: { id: input.credentialId } });
     if (!poll || !credential) return reply.code(404).send({ error: "Vote or voting pass not found" });
-    if (poll.status !== "Open" || poll.question.status !== "Open") return reply.code(409).send({ error: "Voting is not open" });
+    if (!votingOpenAt(poll, receivedAt)) return reply.code(409).send({ error: "Voting is not open" });
     if (credential.schemaId !== poll.credentialSchemaId) {
       return reply.code(403).send({ error: "This voting pass is not for this vote" });
     }
@@ -3073,12 +3096,13 @@ export function buildServer() {
   });
 
   app.post("/polls/:pollId/vote", async (request, reply) => {
+    const receivedAt = Date.now();
     const { pollId } = request.params as { pollId: string };
     const input = VoteRequestSchema.parse(request.body ?? {});
     if ("proofMode" in input && input.proofMode === "AnonymousZk") {
       const poll = await prisma.poll.findUnique({ where: { id: pollId }, include: { question: true } });
       if (!poll) return reply.code(404).send({ error: "Poll not found" });
-      if (poll.status !== "Open" || poll.question.status !== "Open") return reply.code(409).send({ error: "Poll is not open" });
+      if (!votingOpenAt(poll, receivedAt)) return reply.code(409).send({ error: "Poll is not open" });
       if (!(await ensureCommunityProtocolWritable(poll.question.communityId, reply))) return;
 
       const group = await prisma.anonymousEligibilityGroup.findUnique({ where: { id: input.anonymousProof.groupId } });
@@ -3086,6 +3110,8 @@ export function buildServer() {
       if (group.credentialSchemaId !== poll.credentialSchemaId) return reply.code(403).send({ error: "Anonymous proof schema mismatch" });
       if (group.groupRoot !== input.anonymousProof.groupRoot) return reply.code(403).send({ error: "Anonymous eligibility root mismatch" });
 
+      const affiliation = affiliationError(normalizePollResultMode(poll.question.resultMode), input.representedCommunityId);
+      if (affiliation) return reply.code(400).send({ error: affiliation });
       const representedCommunity = input.representedCommunityId
         ? await prisma.community.findUnique({ where: { id: input.representedCommunityId } })
         : null;
@@ -3095,6 +3121,11 @@ export function buildServer() {
         return reply.code(403).send({ error: "Anonymous eligibility group is not scoped to this poll community" });
       }
       if (representedCommunity) {
+        // The proof only covers the named child. It cannot establish access
+        // to a restricted parent question as well.
+        if (!(await canReadQuestion(poll.question, undefined))) {
+          return reply.code(403).send({ error: "A child group pass cannot establish access to this parent poll" });
+        }
         if (representedCommunity.registryStatus !== "Active") return reply.code(409).send({ error: "Represented community is not active" });
         if (!poll.question.communityId || representedCommunity.parentId !== poll.question.communityId) {
           return reply.code(403).send({ error: "Represented community must be a direct child of this poll community" });
@@ -3142,6 +3173,7 @@ export function buildServer() {
 
       try {
         const ballot = await prisma.$transaction(async (tx) => {
+          if (!(await lockOpenPoll(tx, pollId))) return null;
           const protocolEvent = await ingestProtocolEvent(tx, ballotAcceptedEvent);
           const accepted = await tx.ballot.create({
             data: {
@@ -3172,6 +3204,7 @@ export function buildServer() {
           await recordProtocolCommitments(protocolEvent, tx);
           return accepted;
         });
+        if (!ballot) return reply.code(409).send({ error: "Voting closed before this ballot could be accepted" });
         return {
           ballot: {
             pollId: ballot.pollId,
@@ -3204,7 +3237,7 @@ export function buildServer() {
     const poll = await prisma.poll.findUnique({ where: { id: pollId }, include: { question: true } });
     const credential = await prisma.credential.findUnique({ where: { id: demoInput.credentialId } });
     if (!poll || !credential) return reply.code(404).send({ error: "Vote or voting pass not found" });
-    if (poll.status !== "Open" || poll.question.status !== "Open") return reply.code(409).send({ error: "Voting is not open" });
+    if (!votingOpenAt(poll, receivedAt)) return reply.code(409).send({ error: "Voting is not open" });
     const registryError = await credentialRegistryError(credential);
     if (registryError) return reply.code(403).send({ error: registryError });
     const trustError = await communityCredentialTrustError(poll.question.communityId, credential);
@@ -3221,6 +3254,8 @@ export function buildServer() {
     }
     const membershipProof = resolveCredentialMembershipProof(demoInput.membershipProof, credential, demoInput.credentialSecret, pollId);
     if (!membershipProof) return reply.code(403).send({ error: "Voting pass proof could not be verified" });
+    const affiliation = affiliationError(normalizePollResultMode(poll.question.resultMode), demoInput.representedCommunityId);
+    if (affiliation) return reply.code(400).send({ error: affiliation });
     const representedCommunity = demoInput.representedCommunityId
       ? await prisma.community.findUnique({ where: { id: demoInput.representedCommunityId } })
       : null;
@@ -3230,17 +3265,13 @@ export function buildServer() {
       if (!poll.question.communityId || representedCommunity.parentId !== poll.question.communityId) {
         return reply.code(403).send({ error: "Represented community must be a direct child of this poll community" });
       }
-      const representedMembership = await prisma.communityMember.findUnique({
-        where: { communityId_userId: { communityId: representedCommunity.id, userId: credential.holderAlias } },
+      const representedMembership = await prisma.communityMember.findFirst({
+        where: { communityId: representedCommunity.id, ...directMemberWhere(credential.holderAlias) },
         select: { status: true }
       });
       if (representedMembership?.status !== "Active") {
         return reply.code(403).send({ error: "Join the represented child community before casting its block signal" });
       }
-    }
-    const resultMode = normalizePollResultMode(poll.question.resultMode);
-    if (resultMode === "CommunitiesSignal" && !representedCommunity) {
-      return reply.code(400).send({ error: "Choose one represented child community for this community-signal poll" });
     }
 
     const answerSchema = getAnswerSchema(poll.question.answerSchemaId);
@@ -3265,13 +3296,14 @@ export function buildServer() {
     const ballotAcceptedEvent = prepareProtocolEvent({
       eventType: "BallotAccepted",
       subjectId: poll.questionId,
-      actor: credential.holderAlias,
+      actor: "anonymous-voter",
       previousHash: null,
       newHash: commitment
     });
 
     try {
       const ballot = await prisma.$transaction(async (tx) => {
+        if (!(await lockOpenPoll(tx, pollId))) return null;
         const protocolEvent = await ingestProtocolEvent(tx, ballotAcceptedEvent);
         const accepted = await tx.ballot.create({
           data: {
@@ -3289,17 +3321,9 @@ export function buildServer() {
           }
         });
         await recordProtocolCommitments(protocolEvent, tx);
-        await recordActivity(tx, {
-          actorId: credential.holderAlias,
-          activityType: "PollParticipated",
-          questionId: poll.questionId,
-          communityId: poll.question.communityId,
-          targetCommunityId: profileCommunityIdForUser(credential.holderAlias),
-          audience: "Public",
-          shellText: `${credential.holderAlias} cast a private vote.`
-        });
         return accepted;
       });
+      if (!ballot) return reply.code(409).send({ error: "Voting closed before this ballot could be accepted" });
       return {
         ballot: {
           pollId: ballot.pollId,
@@ -3357,11 +3381,19 @@ export function buildServer() {
 
   app.post("/polls/:pollId/close", async (request, reply) => {
     const { pollId } = request.params as { pollId: string };
-    if (config.requireAuth) {
-      return reply.code(501).send({ error: "Demo coordinator poll close is disabled when authentication is required" });
+    if (!config.demoMode || config.requireAuth) {
+      return reply.code(501).send({ error: "Demo coordinator poll close is disabled outside the local demo" });
     }
     const poll = await prisma.poll.findUnique({ where: { id: pollId }, include: { question: true } });
     if (!poll) return reply.code(404).send({ error: "Poll not found" });
+    const body = isRecord(request.body) ? request.body : {};
+    if (!poll.question.communityId || typeof body.curator !== "string" || !body.curator.trim()) {
+      return reply.code(403).send({ error: "Choose a guide for this community" });
+    }
+    if (!(await requireCommunityCurator(poll.question.communityId, body.curator, reply, request))) return;
+    if (Date.now() <= poll.question.closesAt.getTime() && body.simulateDeadline !== true) {
+      return reply.code(409).send({ error: "Voting is still open. Only a demo can simulate the deadline." });
+    }
     if (poll.status !== "Open") return reply.code(409).send({ error: "Poll is not open" });
     if (!(await ensureCommunityProtocolWritable(poll.question.communityId, reply))) return;
     const pollClosedEvent = prepareProtocolEvent({
@@ -3372,18 +3404,20 @@ export function buildServer() {
       newHash: hashJson({ pollId, status: "Closed" })
     });
     const updated = await prisma.$transaction(async (tx) => {
+      const closed = await tx.poll.updateMany({ where: { id: pollId, status: "Open" }, data: { status: "Closed" } });
+      if (closed.count !== 1) return null;
       const protocolEvent = await ingestProtocolEvent(tx, pollClosedEvent);
-      const closed = await tx.poll.update({ where: { id: pollId }, data: { status: "Closed" } });
       await tx.question.update({ where: { id: poll.questionId }, data: { status: "Closed" } });
       await recordProtocolCommitments(protocolEvent, tx);
-      return closed;
+      return tx.poll.findUniqueOrThrow({ where: { id: pollId } });
     });
+    if (!updated) return reply.code(409).send({ error: "Poll is not open" });
     return { poll: updated };
   });
 
   app.get("/polls/:pollId/decryption-shares", async (request, reply) => {
     const { pollId } = request.params as { pollId: string };
-    const { userId } = request.query as { userId?: string };
+    const userId = await effectiveViewerId(request);
     const poll = await prisma.poll.findUnique({
       where: { id: pollId },
       include: {
@@ -3587,6 +3621,11 @@ export function buildServer() {
       }
     });
     if (!poll) return reply.code(404).send({ error: "Poll not found" });
+    const body = isRecord(request.body) ? request.body : {};
+    if (!poll.question.communityId || typeof body.curator !== "string" || !body.curator.trim()) {
+      return reply.code(403).send({ error: "Choose a guide for this community" });
+    }
+    if (!(await requireCommunityCurator(poll.question.communityId, body.curator, reply, request))) return;
     if (poll.status !== "Closed") return reply.code(409).send({ error: "Poll must be closed before tallying" });
     if (!(await ensureCommunityProtocolWritable(poll.question.communityId, reply))) return;
     const payloads = poll.ballots.map((ballot) => JSON.parse(ballot.encryptedPayloadJson) as EncryptedBallotPayload);
@@ -3610,6 +3649,11 @@ export function buildServer() {
       tallyPublicKeyId: poll.tallyPublicKeyId
     });
     const tally = tallyEncryptedBallots(payloads, poll.tallyPrivateKeyPem, answerSchema, ballotEncryptionContext);
+    // Never emit even a result hash for an incomplete or undersized tally.
+    if (poll.privacyThreshold < 1 || tally.turnout < poll.privacyThreshold ||
+        tally.invalidBallots !== 0 || tally.turnout !== poll.ballots.length) {
+      return reply.code(409).send({ error: "Results are on hold. No totals were published." });
+    }
     const aggregateCountsHash = hashJson(tally.counts);
     const individualResult = {
       resultMode: normalizePollResultMode(poll.question.resultMode),
@@ -3624,9 +3668,13 @@ export function buildServer() {
       resultMode: normalizePollResultMode(poll.question.resultMode),
       ballots: poll.ballots,
       answerSchema,
+      ballotEncryptionContext,
       tallyPrivateKeyPem: poll.tallyPrivateKeyPem,
       privacyThreshold: poll.privacyThreshold
     });
+    if (!communityBlockResult) {
+      return reply.code(409).send({ error: "Results are on hold. No totals were published." });
+    }
     const communityBlockResultHash = hashJson(communityBlockResult);
     const ballotCommitmentRoot = hashJson(poll.ballots.map((ballot) => ballot.ballotCommitment).sort());
     const shareArtifactChecks = await Promise.all(
@@ -3685,7 +3733,6 @@ export function buildServer() {
       privacyThreshold: poll.privacyThreshold,
       passes: tally.turnout >= poll.privacyThreshold,
       communityBlockSignalsPublished: communityBlockResult.publishedSignalCount,
-      communityBlockSignalsHidden: communityBlockResult.hiddenSignalCount,
       note: tallyKeySetup
         ? "Ballots were encrypted to a published threshold tally public key and enough decryption share records were submitted; local MVP tally still uses a coordinator fallback until share proof validation is implemented."
         : activeCommittee
@@ -3781,6 +3828,8 @@ export function buildServer() {
       newHash: resultArtifact.hash
     });
     const result = await prisma.$transaction(async (tx) => {
+      const publishing = await tx.poll.updateMany({ where: { id: pollId, status: "Closed" }, data: { status: "ResultPublished" } });
+      if (publishing.count !== 1) return null;
       const protocolEvent = await ingestProtocolEvent(tx, resultPublishedEvent);
       const published = await tx.result.upsert({
         where: { pollId },
@@ -3811,22 +3860,18 @@ export function buildServer() {
           finalStatus: "Published"
         }
       });
-      await tx.poll.update({ where: { id: pollId }, data: { status: "ResultPublished" } });
       await tx.question.update({ where: { id: poll.questionId }, data: { status: "ResultPublished" } });
-      await tx.artifact.upsert({
-        where: { hash: resultArtifact.hash },
-        update: {},
-        create: { hash: resultArtifact.hash, path: resultArtifact.path, kind: "result-artifact" }
-      });
+      await storeArtifact(resultArtifact, "result-artifact", tx);
       await recordProtocolCommitments(protocolEvent, tx);
       return published;
     });
+    if (!result) return reply.code(409).send({ error: "This poll is no longer awaiting a tally" });
     return { result, artifact: resultArtifact.value, tallyPublicationProofArtifact };
   });
 
   app.get("/polls/:pollId/results", async (request, reply) => {
     const { pollId } = request.params as { pollId: string };
-    const { userId } = request.query as { userId?: string };
+    const userId = await effectiveViewerId(request);
     const poll = await prisma.poll.findUnique({ where: { id: pollId }, include: { result: true, question: true } });
     if (!poll?.result) return reply.code(404).send({ error: "Result not found" });
     if (!(await canReadQuestion(poll.question, userId))) {
@@ -4512,7 +4557,7 @@ export function buildServer() {
 
   app.get("/questions/:questionId/archive", async (request, reply) => {
     const { questionId } = request.params as { questionId: string };
-    const { userId } = request.query as { userId?: string };
+    const userId = await effectiveViewerId(request);
     const question = await prisma.question.findUnique({ where: { id: questionId }, select: { id: true, communityId: true, proposer: true, audience: true } });
     if (!question) return reply.code(404).send({ error: "Question not found" });
     if (!(await canReadQuestion(question, userId))) {
@@ -4526,7 +4571,7 @@ export function buildServer() {
 
   app.get("/questions/:questionId/archive/export", async (request, reply) => {
     const { questionId } = request.params as { questionId: string };
-    const { userId } = request.query as { userId?: string };
+    const userId = await effectiveViewerId(request);
     const question = await prisma.question.findUnique({ where: { id: questionId }, select: { id: true, communityId: true, proposer: true, audience: true } });
     if (!question) return reply.code(404).send({ error: "Question not found" });
     if (!(await canReadQuestion(question, userId))) {
@@ -4548,7 +4593,7 @@ export function buildServer() {
 
   app.get("/questions/:questionId/production-slice/export", async (request, reply) => {
     const { questionId } = request.params as { questionId: string };
-    const { userId } = request.query as { userId?: string };
+    const userId = await effectiveViewerId(request);
     const question = await prisma.question.findUnique({ where: { id: questionId }, select: { id: true, communityId: true, proposer: true, audience: true } });
     if (!question) return reply.code(404).send({ error: "Question not found" });
     if (!(await canReadQuestion(question, userId))) {
@@ -4580,11 +4625,11 @@ export function buildServer() {
 
   app.get("/communities/:communityId/export", async (request, reply) => {
     const { communityId } = request.params as { communityId: string };
-    const { userId } = request.query as { userId?: string };
+    const userId = await effectiveViewerId(request);
     const community = await prisma.community.findUnique({
       where: { id: communityId },
-      include: { memberships: { orderBy: { createdAt: "asc" } }, frontendConfig: true }
-    });
+      include: { memberships: { orderBy: { createdAt: "asc" } }, membershipSources: directSourceSelection, frontendConfig: true }
+    }).then((record) => record && withDirectMembers(record));
     if (!community) return reply.code(404).send({ error: "Community not found" });
     if (!(await canReadCommunity(communityId, userId))) {
       return reply.code(403).send({ error: "Join this private community to export its records" });
@@ -4889,7 +4934,7 @@ export function buildServer() {
 
   app.get("/communities/:communityId/forks", async (request, reply) => {
     const { communityId } = request.params as { communityId: string };
-    const { userId } = request.query as { userId?: string };
+    const userId = await effectiveViewerId(request);
     const community = await prisma.community.findUnique({ where: { id: communityId } });
     if (!community) return reply.code(404).send({ error: "Community not found" });
     if (!(await canReadCommunity(communityId, userId))) {
@@ -4969,7 +5014,7 @@ export function buildServer() {
 
   app.get("/communities/:communityId/frontend-config", async (request, reply) => {
     const { communityId } = request.params as { communityId: string };
-    const { userId } = request.query as { userId?: string };
+    const userId = await effectiveViewerId(request);
     const community = await prisma.community.findUnique({ where: { id: communityId }, include: { frontendConfig: true } });
     if (!community) return reply.code(404).send({ error: "Community not found" });
     if (!(await canReadCommunity(communityId, userId))) {
@@ -5030,7 +5075,7 @@ export function buildServer() {
 
   app.get("/communities/:communityId/credential-trust-policies", async (request, reply) => {
     const { communityId } = request.params as { communityId: string };
-    const { userId } = request.query as { userId?: string };
+    const userId = await effectiveViewerId(request);
     const community = await prisma.community.findUnique({ where: { id: communityId } });
     if (!community) return reply.code(404).send({ error: "Community not found" });
     if (!(await canReadCommunity(communityId, userId))) {
@@ -5109,7 +5154,7 @@ export function buildServer() {
 
   app.get("/communities/:communityId/tally-committees", async (request, reply) => {
     const { communityId } = request.params as { communityId: string };
-    const { userId } = request.query as { userId?: string };
+    const userId = await effectiveViewerId(request);
     const community = await prisma.community.findUnique({ where: { id: communityId } });
     if (!community) return reply.code(404).send({ error: "Community not found" });
     if (!(await canReadCommunity(communityId, userId))) {
@@ -5273,7 +5318,7 @@ export function buildServer() {
 
   app.get("/communities/:communityId/tally-key-setups", async (request, reply) => {
     const { communityId } = request.params as { communityId: string };
-    const { userId } = request.query as { userId?: string };
+    const userId = await effectiveViewerId(request);
     const community = await prisma.community.findUnique({ where: { id: communityId } });
     if (!community) return reply.code(404).send({ error: "Community not found" });
     if (!(await canReadCommunity(communityId, userId))) {
@@ -5398,7 +5443,7 @@ export function buildServer() {
 
   app.get("/communities/:communityId/governance/parameters", async (request, reply) => {
     const { communityId } = request.params as { communityId: string };
-    const { userId } = request.query as { userId?: string };
+    const userId = await effectiveViewerId(request);
     const community = await prisma.community.findUnique({ where: { id: communityId } });
     if (!community) return reply.code(404).send({ error: "Community not found" });
     if (!(await canReadCommunity(communityId, userId))) {
@@ -5419,10 +5464,11 @@ export function buildServer() {
 
   app.get("/communities/:communityId/governance/upgrade-safety", async (request, reply) => {
     const { communityId } = request.params as { communityId: string };
-    const { userId } = request.query as { userId?: string };
+    const userId = await effectiveViewerId(request);
     const community = await prisma.community.findUnique({
       where: { id: communityId },
       include: {
+        membershipSources: directSourceSelection,
         memberships: {
           where: { status: "Active", role: { in: [...CURATOR_ROLES] } },
           orderBy: [{ role: "asc" }, { createdAt: "asc" }],
@@ -5441,7 +5487,7 @@ export function buildServer() {
     });
     const activeParameterSet = activeGovernanceParameterSet(parameterSets);
     const activeEmergencySuspension = community.emergencySuspensions.find((suspension) => suspension.status === "Active") ?? null;
-    const activeStewards = community.memberships.map((member) => ({
+    const activeStewards = withDirectMembers(community).memberships.map((member) => ({
       userId: member.userId,
       role: normalizeStewardRole(member.role),
       status: member.status,
@@ -5558,7 +5604,7 @@ export function buildServer() {
 
   app.get("/communities/:communityId/data-union", async (request, reply) => {
     const { communityId } = request.params as { communityId: string };
-    const { userId } = request.query as { userId?: string };
+    const userId = await effectiveViewerId(request);
     const community = await prisma.community.findUnique({ where: { id: communityId } });
     if (!community) return reply.code(404).send({ error: "Community not found" });
     if (!(await canReadCommunity(communityId, userId))) {
@@ -5713,7 +5759,7 @@ export function buildServer() {
     const [community, user, membership] = await Promise.all([
       prisma.community.findUnique({ where: { id: communityId } }),
       prisma.userAccount.findUnique({ where: { id: input.userId } }),
-      prisma.communityMember.findUnique({ where: { communityId_userId: { communityId, userId: input.userId } } })
+      prisma.communityMember.findFirst({ where: { communityId, ...directMemberWhere(input.userId) } })
     ]);
     if (!community || !user) return reply.code(404).send({ error: "Community or account not found" });
     if (!membership || membership.status !== "Active") return reply.code(403).send({ error: "Join this community before opting in to its data union" });
@@ -6307,7 +6353,8 @@ export function buildServer() {
 
   app.get("/communities/:communityId/treasury/ledger", async (request, reply) => {
     const { communityId } = request.params as { communityId: string };
-    const { userId, questionId, accountId } = request.query as { userId?: string; questionId?: string; accountId?: string };
+    const userId = await effectiveViewerId(request);
+    const { questionId, accountId } = request.query as { userId?: string; questionId?: string; accountId?: string };
     const community = await prisma.community.findUnique({ where: { id: communityId } });
     if (!community) return reply.code(404).send({ error: "Community not found" });
     if (!(await canReadCommunity(communityId, userId))) {
@@ -6368,10 +6415,11 @@ export function buildServer() {
 
   app.get("/communities/:communityId/steward-powers", async (request, reply) => {
     const { communityId } = request.params as { communityId: string };
-    const { userId } = request.query as { userId?: string };
+    const userId = await effectiveViewerId(request);
     const community = await prisma.community.findUnique({
       where: { id: communityId },
       include: {
+        membershipSources: directSourceSelection,
         memberships: {
           where: { status: "Active", role: { in: [...CURATOR_ROLES] } },
           orderBy: [{ role: "asc" }, { createdAt: "asc" }],
@@ -6386,7 +6434,7 @@ export function buildServer() {
     }
     const emergencySuspensions = community.emergencySuspensions;
     const activeEmergencySuspension = emergencySuspensions.find((suspension) => suspension.status === "Active") ?? null;
-    const activeStewards = community.memberships.map((member) => ({
+    const activeStewards = withDirectMembers(community).memberships.map((member) => ({
       userId: member.userId,
       role: normalizeStewardRole(member.role),
       status: member.status,
@@ -6581,7 +6629,11 @@ export function buildServer() {
   app.get("/registry/events", async (request) => {
     const { subjectId, eventType, actor } = request.query as { subjectId?: string; eventType?: string; actor?: string };
     const page = parsePageQuery(request.query);
+    const viewerId = await effectiveViewerId(request);
+    const hiddenIds = await hiddenRegistrySubjectIds(viewerId);
     const where: Prisma.RegistryEventWhereInput = {
+      AND: [{ subjectId: { notIn: hiddenIds } }],
+      NOT: { eventType: "BallotAccepted", actor: { not: "anonymous-voter" } },
       ...(subjectId ? { subjectId } : {}),
       ...(eventType ? { eventType } : {}),
       ...(actor ? { actor } : {})
@@ -6595,7 +6647,6 @@ export function buildServer() {
       }),
       prisma.registryEvent.count({ where })
     ]);
-    const viewerId = await effectiveViewerId(request);
     const visibleEvents = config.demoMode ? events : await redactRegistryEventsForViewer(events, viewerId);
     const eventIds = visibleEvents.map((event) => event.id);
     const commitments = eventIds.length
@@ -6611,10 +6662,15 @@ export function buildServer() {
   });
 
   app.get("/registry/protocol-transactions/replay", async (request) => {
+    const viewerId = await effectiveViewerId(request);
+    const hiddenIds = await hiddenRegistrySubjectIds(viewerId);
     const records = await prisma.protocolTransactionResult.findMany({
+      where: {
+        subjectId: { notIn: hiddenIds },
+        NOT: { eventType: "BallotAccepted", actor: { not: "anonymous-voter" } }
+      },
       orderBy: [{ createdAt: "asc" }, { id: "asc" }]
     });
-    const viewerId = await effectiveViewerId(request);
     const transactions = config.demoMode ? records.map(toProtocolTransactionView) : await redactProtocolTransactionsForViewer(records.map(toProtocolTransactionView), viewerId);
     const replay = buildProtocolIndexerReplay(transactions);
     return {
@@ -6636,7 +6692,11 @@ export function buildServer() {
       actor?: string;
     };
     const page = parsePageQuery(request.query);
+    const viewerId = await effectiveViewerId(request);
+    const hiddenIds = await hiddenRegistrySubjectIds(viewerId);
     const where: Prisma.ProtocolTransactionResultWhereInput = {
+      AND: [{ subjectId: { notIn: hiddenIds } }],
+      NOT: { eventType: "BallotAccepted", actor: { not: "anonymous-voter" } },
       ...(sourceModule ? { sourceModule } : {}),
       ...(eventType ? { eventType } : {}),
       ...(subjectId ? { subjectId } : {}),
@@ -6651,7 +6711,6 @@ export function buildServer() {
       }),
       prisma.protocolTransactionResult.count({ where })
     ]);
-    const viewerId = await effectiveViewerId(request);
     const transactions = config.demoMode ? records.map(toProtocolTransactionView) : await redactProtocolTransactionsForViewer(records.map(toProtocolTransactionView), viewerId);
     const pageInfo = buildPageInfo(page, config.demoMode ? total : transactions.length);
     return {
@@ -6669,7 +6728,10 @@ export function buildServer() {
       contractModule?: string;
     };
     const page = parsePageQuery(request.query);
+    const viewerId = await effectiveViewerId(request);
+    const hiddenIds = await hiddenRegistrySubjectIds(viewerId);
     const where: Prisma.ProtocolCommitmentRecordWhereInput = {
+      AND: [{ subjectId: { notIn: hiddenIds } }],
       ...(kind ? { kind } : {}),
       ...(subjectId ? { subjectId } : {}),
       ...(eventType ? { eventType } : {}),
@@ -6684,14 +6746,14 @@ export function buildServer() {
       }),
       prisma.protocolCommitmentRecord.count({ where })
     ]);
-    const viewerId = await effectiveViewerId(request);
     const commitments = config.demoMode ? records.map(toCommitmentView) : await redactCommitmentsForViewer(records.map(toCommitmentView), viewerId);
     const pageInfo = buildPageInfo(page, config.demoMode ? total : commitments.length);
     return { protocol: buildCommitmentsProtocol(commitments, pageInfo), page: pageInfo, commitments };
   });
 
   app.get("/archives", async (request) => {
-    const { userId, communityId, questionId, archivedBy } = request.query as {
+    const userId = await effectiveViewerId(request);
+    const { communityId, questionId, archivedBy } = request.query as {
       userId?: string;
       communityId?: string;
       questionId?: string;
@@ -6733,7 +6795,8 @@ export function buildServer() {
   });
 
   app.get("/results/artifacts", async (request) => {
-    const { userId, communityId, questionId, pollId, finalStatus, authorityLevel } = request.query as {
+    const userId = await effectiveViewerId(request);
+    const { communityId, questionId, pollId, finalStatus, authorityLevel } = request.query as {
       userId?: string;
       communityId?: string;
       questionId?: string;
@@ -6783,8 +6846,9 @@ export function buildServer() {
     return { protocol: buildResultArtifactsProtocol(results, pageInfo), page: pageInfo, resultArtifacts: results.map(toResultArtifactSummary) };
   });
 
-  app.get("/registry/bonds", async () => {
-    const bonds = await prisma.bond.findMany({ orderBy: { createdAt: "asc" } });
+  app.get("/registry/bonds", async (request) => {
+    const hiddenIds = await hiddenRegistrySubjectIds(await effectiveViewerId(request));
+    const bonds = await prisma.bond.findMany({ where: { id: { notIn: hiddenIds } }, orderBy: { createdAt: "asc" } });
     return { bonds };
   });
 
@@ -6833,7 +6897,7 @@ export function buildServer() {
 
   app.get("/communities/:communityId/adoption", async (request, reply) => {
     const { communityId } = request.params as { communityId: string };
-    const { userId } = request.query as { userId?: string };
+    const userId = await effectiveViewerId(request);
     const community = await prisma.community.findUnique({ where: { id: communityId } });
     if (!community) return reply.code(404).send({ error: "Community not found" });
     if (!(await canReadCommunity(communityId, userId))) {
@@ -6998,14 +7062,9 @@ export function buildServer() {
   app.get("/artifacts/:hash", async (request, reply) => {
     const { hash } = request.params as { hash: string };
     const artifactRecord = await prisma.artifact.findUnique({ where: { hash } });
-    if (!artifactRecord && !config.demoMode) return reply.code(404).send({ error: "Artifact not found" });
-    if (artifactRecord) {
-      const session = await readAuthSession(request);
-      const { userId } = request.query as { userId?: string };
-      const effectiveUserId = session?.userId ?? (!config.requireAuth ? userId : undefined);
-      if (!(await canReadArtifact(artifactRecord.kind, hash, effectiveUserId))) {
-        return reply.code(403).send({ error: "Artifact is not public for this viewer" });
-      }
+    if (!artifactRecord) return reply.code(404).send({ error: "Artifact not found" });
+    if (!(await canReadArtifact(artifactRecord.kind, hash, await effectiveViewerId(request)))) {
+      return reply.code(403).send({ error: "Artifact is not public for this viewer" });
     }
     try {
       const artifact = await artifactStore.read(hash);
@@ -7607,27 +7666,21 @@ function clampIntegerParam(value: unknown, fallback: number, min: number, max: n
 }
 
 function readableQuestionWhere(userId: string | undefined): Prisma.QuestionWhereInput {
-  const publicWhere: Prisma.QuestionWhereInput = { audience: "Public" };
+  // A legacy Public or Followers label never widens the enclosing community's audience.
+  const publicScope: Prisma.QuestionWhereInput = {
+    OR: [{ communityId: null }, { community: { is: { visibility: "Public" } } }]
+  };
+  const publicWhere = { AND: [publicScope, { audience: "Public" }] };
   if (!userId) return publicWhere;
   const activeMemberWhere: Prisma.QuestionWhereInput = {
-    community: { is: { memberships: { some: { userId, status: "Active" } } } }
+    community: { is: { memberships: { some: directMemberWhere(userId) } } }
   };
   return {
     OR: [
       publicWhere,
-      { proposer: userId },
-      { AND: [{ audience: "Members" }, activeMemberWhere] },
-      {
-        AND: [
-          { audience: "Followers" },
-          {
-            OR: [
-              activeMemberWhere,
-              { community: { is: { follows: { some: { userId } } } } }
-            ]
-          }
-        ]
-      }
+      { AND: [activeMemberWhere, { audience: { in: ["Members", "Followers", "Public"] } }] },
+      { AND: [publicScope, { audience: { in: ["Members", "Followers"] }, proposer: userId }] },
+      { AND: [publicScope, { audience: "Followers", community: { is: { follows: { some: { userId } } } } }] }
     ]
   };
 }
@@ -8838,7 +8891,7 @@ function assertProductionPrivacyConfig() {
   if (config.devMode) throw new Error("Refusing to start production API with PC_DEV_MODE enabled");
   if (config.demoMode) throw new Error("Refusing to start production API with PC_DEMO_MODE enabled");
   if (!config.requireAuth) throw new Error("Refusing to start production API without authenticated writes");
-  if (config.corsOrigin === true) throw new Error("Refusing to start production API with reflected CORS origins");
+  if (config.corsOrigin.includes("*")) throw new Error("Refusing to start production API with reflected CORS origins");
 }
 
 function bundleHasArtifactReference(bundle: ArtifactExportBundle, reference: ArtifactReference): boolean {
@@ -11656,8 +11709,12 @@ async function addReputation(account: string, reason: string, weight: number, so
   });
 }
 
-async function storeArtifact(artifact: { hash: string; path: string }, kind: ArtifactKind) {
-  await prisma.artifact.upsert({
+async function storeArtifact(
+  artifact: { hash: string; path: string },
+  kind: ArtifactKind,
+  client: Pick<Prisma.TransactionClient, "artifact"> = prisma
+) {
+  await client.artifact.upsert({
     where: { hash: artifact.hash },
     update: {},
     create: { hash: artifact.hash, path: artifact.path, kind, privacyLevel: artifactPrivacyLevel(kind) }
@@ -11812,9 +11869,7 @@ async function requireCommunitySteward(communityId: string, userId: string, repl
   const [community, user, membership] = await Promise.all([
     prisma.community.findUnique({ where: { id: communityId } }),
     prisma.userAccount.findUnique({ where: { id: userId } }),
-    prisma.communityMember.findUnique({
-      where: { communityId_userId: { communityId, userId } }
-    })
+    prisma.communityMember.findFirst({ where: { communityId, ...directMemberWhere(userId) } })
   ]);
   if (!community) {
     reply.code(404).send({ error: "Community not found" });
@@ -11835,14 +11890,25 @@ async function requireCommunitySteward(communityId: string, userId: string, repl
   return { community, user, membership };
 }
 
+function votingOpenAt(poll: { status: string; question: { status: string; opensAt: Date; closesAt: Date } }, receivedAt: number) {
+  return poll.status === "Open" && poll.question.status === "Open" &&
+    poll.question.opensAt.getTime() <= receivedAt && receivedAt <= poll.question.closesAt.getTime();
+}
+
+// A close must wait for admitted ballots. A vote that loses this race cannot append to a closed set.
+async function lockOpenPoll(tx: Prisma.TransactionClient, pollId: string) {
+  const rows = await tx.$queryRaw<{ id: string }[]>`
+    SELECT "id" FROM "Poll" WHERE "id" = ${pollId} AND "status" = 'Open' FOR SHARE
+  `;
+  return rows.length === 1;
+}
+
 async function requireCommunityCurator(communityId: string | null, userId: string, reply: FastifyReply, request?: FastifyRequest) {
   if (request && !(await requireAuthenticatedActor(request, reply, userId))) return null;
   if (!communityId) return { community: null, membership: null };
   const [community, membership] = await Promise.all([
     prisma.community.findUnique({ where: { id: communityId } }),
-    prisma.communityMember.findUnique({
-      where: { communityId_userId: { communityId, userId } }
-    })
+    prisma.communityMember.findFirst({ where: { communityId, ...directMemberWhere(userId) } })
   ]);
   if (!community) {
     reply.code(404).send({ error: "Community not found" });
@@ -12186,6 +12252,12 @@ function normalizePollResultMode(resultMode: string | null | undefined): PollRes
   return "ShowBoth";
 }
 
+function affiliationError(resultMode: PollResultMode, representedCommunityId: string | undefined) {
+  if (resultMode === "PeopleVote" && representedCommunityId) return "This poll accepts individual responses only";
+  if (resultMode === "CommunitiesSignal" && !representedCommunityId) return "Choose one child group to include with your response";
+  return null;
+}
+
 function buildCommunityPath(parent: { path: string; slug: string } | null | undefined, slug: string) {
   const parentPath = parent?.path || parent?.slug || "";
   return parentPath ? `${parentPath}/${slug}` : slug;
@@ -12201,6 +12273,33 @@ function defaultRegistryPolicyView(community: { id: string; createdBy: string })
     createdAt: new Date(0),
     updatedAt: new Date(0)
   };
+}
+
+// Earlier versions created active rows for every ancestor. A directory link
+// cannot grant a role. Require a live, local source even for existing records.
+const directSourceSelection = {
+  where: { status: "Active", sourceType: { in: ["DirectJoin", "ProposalCreator", "Seed"] } },
+  select: { userId: true, createdAt: true }
+};
+
+function directMemberWhere(userId: string): Prisma.CommunityMemberWhereInput {
+  return {
+    userId,
+    status: "Active",
+    community: { is: { membershipSources: { some: { ...directSourceSelection.where, userId } } } }
+  };
+}
+
+// A person can have several sources, but counts at most once. Never return
+// the source records to the public API or put them in a community export.
+function withDirectMembers<T extends {
+  memberships: Array<{ userId: string; status: string }>;
+  membershipSources: Array<{ userId: string }>;
+}>(record: T): Omit<T, "membershipSources"> {
+  const { membershipSources, ...community } = record;
+  const direct = new Set(membershipSources.map((source) => source.userId));
+  community.memberships = community.memberships.filter((member) => member.status === "Active" && direct.has(member.userId));
+  return community;
 }
 
 function strongerCommunityRole(left: string | null | undefined, right: string) {
@@ -12220,8 +12319,8 @@ async function upsertMembershipWithSource(
     sourceCommunityId?: string | null;
   }
 ) {
-  const existing = await client.communityMember.findUnique({
-    where: { communityId_userId: { communityId: input.communityId, userId: input.userId } }
+  const existing = await client.communityMember.findFirst({
+    where: { communityId: input.communityId, ...directMemberWhere(input.userId) }
   });
   const membership = await client.communityMember.upsert({
     where: { communityId_userId: { communityId: input.communityId, userId: input.userId } },
@@ -12259,95 +12358,126 @@ async function upsertMembershipWithSource(
   return membership;
 }
 
-async function ancestorCommunities(
-  client: Pick<Prisma.TransactionClient, "community"> | typeof prisma,
-  communityId: string
-) {
-  const ancestors: Array<{ id: string; parentId: string | null; path: string; slug: string; depth: number }> = [];
-  const seen = new Set<string>();
-  let current = await client.community.findUnique({
+type ChildProposalWithVotes = Prisma.CommunityChildProposalGetPayload<{ include: { votes: true } }>;
+
+async function childProposalElectorate(client: Prisma.TransactionClient, communityId: string) {
+  const community = await client.community.findUniqueOrThrow({
     where: { id: communityId },
-    select: { parentId: true }
+    select: {
+      memberships: { where: { status: "Active" }, select: { userId: true } },
+      membershipSources: directSourceSelection
+    }
   });
-  while (current?.parentId && !seen.has(current.parentId)) {
-    seen.add(current.parentId);
-    const parent = await client.community.findUnique({
-      where: { id: current.parentId },
-      select: { id: true, parentId: true, path: true, slug: true, depth: true }
-    });
-    if (!parent) break;
-    ancestors.push(parent);
-    current = parent;
+  const active = new Set(community.memberships.map((member) => member.userId));
+  const eligibleSince = new Map<string, Date>();
+  for (const source of community.membershipSources) {
+    if (!active.has(source.userId)) continue;
+    const earliest = eligibleSince.get(source.userId);
+    if (!earliest || source.createdAt < earliest) eligibleSince.set(source.userId, source.createdAt);
   }
-  return ancestors;
+  return eligibleSince;
 }
 
-async function propagateMembershipToAncestors(client: Prisma.TransactionClient, joinedCommunityId: string, userId: string) {
-  const ancestors = await ancestorCommunities(client, joinedCommunityId);
-  for (const ancestor of ancestors) {
-    await upsertMembershipWithSource(client, {
-      communityId: ancestor.id,
-      userId,
-      role: "Member",
-      sourceType: "ChildCommunity",
-      sourceKey: `child:${joinedCommunityId}`,
-      sourceCommunityId: joinedCommunityId
-    });
-  }
+// Joining later must not revive a vote submitted under inherited access.
+function eligibleChildVote(vote: { voterId: string; createdAt: Date }, electorate: Map<string, Date>) {
+  const since = electorate.get(vote.voterId);
+  return since !== undefined && vote.createdAt >= since;
 }
 
-async function propagateChildMembershipsToAncestors(client: Prisma.TransactionClient, childCommunityId: string) {
-  const childMembers = await client.communityMember.findMany({
-    where: { communityId: childCommunityId, status: "Active" },
-    select: { userId: true }
-  });
-  for (const member of childMembers) {
-    await propagateMembershipToAncestors(client, childCommunityId, member.userId);
-  }
+function childProposalView(proposal: ChildProposalWithVotes, electorate: Map<string, Date>, userId?: string) {
+  return {
+    ...proposal,
+    approvedBy: proposal.status === "ApprovedByMembers" ? null : proposal.approvedBy,
+    votes: proposal.votes
+      .filter((vote) => vote.voterId === userId && eligibleChildVote(vote, electorate))
+      .map(({ voterId, vote }) => ({ voterId, vote }))
+  };
 }
 
-async function childProposalTally(proposal: { id?: string; parentId: string; thresholdPercent: number; quorumPercent: number; votes?: Array<{ vote: string }> }) {
-  const [memberCount, votes] = await Promise.all([
-    prisma.communityMember.count({ where: { communityId: proposal.parentId, status: "Active" } }),
-    "votes" in proposal && proposal.votes
-      ? Promise.resolve(proposal.votes)
-      : prisma.communityChildProposalVote.findMany({ where: { proposalId: proposal.id ?? "__none__" } })
-  ]);
+function childProposalTally(proposal: ChildProposalWithVotes, electorate: Map<string, Date>) {
+  const votes = proposal.votes.filter((vote) => eligibleChildVote(vote, electorate));
   const support = votes.filter((vote) => vote.vote === "Support").length;
   const oppose = votes.filter((vote) => vote.vote === "Oppose").length;
+  return childProposalCounts(support, oppose, electorate.size, proposal.thresholdPercent, proposal.quorumPercent);
+}
+
+export function childProposalCounts(
+  support: number,
+  oppose: number,
+  eligibleMembers: number,
+  requiredThresholdPercent: number,
+  requiredQuorumPercent: number
+) {
   const total = support + oppose;
-  const supportPercent = total ? Math.round((support / total) * 100) : 0;
-  const quorumPercent = memberCount ? Math.round((total / memberCount) * 100) : 0;
+  const valid = total > 0 && total <= eligibleMembers;
   return {
     support,
     oppose,
     total,
-    eligibleMembers: memberCount,
-    supportPercent,
-    quorumPercent,
-    requiredThresholdPercent: proposal.thresholdPercent,
-    requiredQuorumPercent: proposal.quorumPercent,
-    thresholdMet: total > 0 && supportPercent >= proposal.thresholdPercent,
-    quorumMet: proposal.quorumPercent === 0 || quorumPercent >= proposal.quorumPercent
+    eligibleMembers,
+    supportPercent: total ? (support * 100) / total : 0,
+    quorumPercent: eligibleMembers ? (total * 100) / eligibleMembers : 0,
+    requiredThresholdPercent,
+    requiredQuorumPercent,
+    // The percentages are for display only. Never round a losing vote into a win.
+    thresholdMet: valid && support * 100 >= total * requiredThresholdPercent,
+    quorumMet: valid && total * 100 >= eligibleMembers * requiredQuorumPercent
   };
 }
 
-async function approveChildProposal(proposalId: string, actorId: string, status: "Approved" | "ApprovedByMembers", reason: string) {
-  const proposal = await prisma.communityChildProposal.findUnique({ where: { id: proposalId } });
-  if (!proposal) throw new Error("Child proposal not found");
-  if (proposal.status !== "Pending" && proposal.status !== "Approved") throw new Error("Child proposal is already resolved");
-  const resolutionHash = hashJson({ proposalId, ruling: status, reason });
-  const approved = await prisma.$transaction(async (tx) => {
-    await tx.community.update({ where: { id: proposal.proposedCommunityId }, data: { registryStatus: "Active" } });
-    const updated = await tx.communityChildProposal.update({
-      where: { id: proposal.id },
-      data: { status, approvedBy: actorId, resolutionHash, resolvedAt: new Date() },
-      include: { votes: true }
-    });
-    await propagateChildMembershipsToAncestors(tx, proposal.proposedCommunityId);
-    return updated;
+// Serialize changes per proposal so two requests cannot approve and reject
+// the same child, or edit the deciding vote after the outcome is final.
+async function lockChildProposal(tx: Prisma.TransactionClient, communityId: string, proposalId: string) {
+  const [proposal] = await tx.$queryRaw<Array<{ id: string; status: string; proposedCommunityId: string }>>`
+    SELECT "id", "status", "proposedCommunityId" FROM "CommunityChildProposal"
+    WHERE "id" = ${proposalId} AND "parentId" = ${communityId} FOR UPDATE
+  `;
+  return proposal;
+}
+
+async function resolveChildProposal(
+  communityId: string,
+  proposalId: string,
+  curator: string,
+  status: "Approved" | "Rejected",
+  reason: string,
+  reply: FastifyReply
+) {
+  const result = await prisma.$transaction(async (tx) => {
+    const proposal = await lockChildProposal(tx, communityId, proposalId);
+    if (!proposal) return { error: "Child proposal not found", code: 404 };
+    if (proposal.status !== "Pending") return { error: "Child proposal is already resolved", code: 409 };
+    const resolved = await finishChildProposal(tx, proposal, curator, status, reason);
+    const electorate = await childProposalElectorate(tx, communityId);
+    return { proposal: childProposalView(resolved, electorate, curator), tally: childProposalTally(resolved, electorate) };
   });
-  return { proposal: approved, tally: await childProposalTally(approved) };
+  if (result.code) return reply.code(result.code).send({ error: result.error });
+  return result;
+}
+
+async function finishChildProposal(
+  tx: Prisma.TransactionClient,
+  proposal: { id: string; proposedCommunityId: string },
+  curator: string | null,
+  status: "Approved" | "ApprovedByMembers" | "Rejected",
+  reason: string
+) {
+  const resolutionHash = hashJson({ proposalId: proposal.id, ruling: status, reason });
+  await tx.community.update({
+    where: { id: proposal.proposedCommunityId },
+    data: { registryStatus: status === "Rejected" ? "Rejected" : "Active" }
+  });
+  return tx.communityChildProposal.update({
+    where: { id: proposal.id },
+    data: {
+      status,
+      approvedBy: status === "Approved" ? curator : null,
+      rejectedBy: status === "Rejected" ? curator : null,
+      resolutionHash,
+      resolvedAt: new Date()
+    },
+    include: { votes: true }
+  });
 }
 
 async function buildCommunityBlockResult(input: {
@@ -12358,10 +12488,11 @@ async function buildCommunityBlockResult(input: {
     encryptedPayloadJson: string;
   }>;
   answerSchema: ReturnType<typeof getAnswerSchema>;
+  ballotEncryptionContext: BallotEncryptionContext;
   tallyPrivateKeyPem: string;
   privacyThreshold: number;
 }) {
-  const directChildren = input.communityId
+  const directChildren = input.communityId && input.resultMode !== "PeopleVote"
     ? await prisma.community.findMany({
         where: { parentId: input.communityId, registryStatus: "Active" },
         orderBy: { name: "asc" },
@@ -12386,22 +12517,18 @@ async function buildCommunityBlockResult(input: {
     aggregate: unknown;
     counts: Record<string, number>;
   }> = [];
-  const hiddenCommunities: Array<{ communityId: string; slug: string; turnout: number; reason: string }> = [];
   const blockCounts: Record<string, number> = {};
 
-  for (const [communityId, payloads] of grouped) {
+  // One ballot can name at most one child. Subtracting all published groups
+  // from the overall total must not isolate a small group or unaffiliated voter.
+  const candidates = [...grouped].filter(([, ballots]) => ballots.length >= input.privacyThreshold);
+  const remainder = input.ballots.length - candidates.reduce((total, [, ballots]) => total + ballots.length, 0);
+  const canPublishGroups = remainder === 0 || remainder >= input.privacyThreshold;
+  for (const [communityId, payloads] of canPublishGroups ? candidates : []) {
     const child = childrenById.get(communityId);
-    if (!child) continue;
-    const tally = tallyEncryptedBallots(payloads, input.tallyPrivateKeyPem, input.answerSchema);
-    if (tally.turnout < input.privacyThreshold) {
-      hiddenCommunities.push({
-        communityId,
-        slug: child.slug,
-        turnout: tally.turnout,
-        reason: "Below privacy threshold"
-      });
-      continue;
-    }
+    if (!child) return null;
+    const tally = tallyEncryptedBallots(payloads, input.tallyPrivateKeyPem, input.answerSchema, input.ballotEncryptionContext);
+    if (tally.invalidBallots || tally.turnout !== payloads.length) return null;
     const primaryChoice = primaryChoiceFromCounts(tally.counts);
     if (primaryChoice) blockCounts[primaryChoice] = (blockCounts[primaryChoice] ?? 0) + 1;
     signals.push({
@@ -12420,25 +12547,24 @@ async function buildCommunityBlockResult(input: {
     schemaVersion: "community-block-result-v0",
     resultMode: input.resultMode,
     parentCommunityId: input.communityId,
-    eligibleDirectChildCommunityIds: directChildren.map((child) => child.id),
-    representedCommunityCount: grouped.size,
+    // Even the names, number or turnout of withheld groups can disclose participation.
     publishedSignalCount: signals.length,
-    hiddenSignalCount: hiddenCommunities.length,
     privacyThreshold: input.privacyThreshold,
     blockCounts,
     signals,
-    hiddenCommunities,
-    rule: "One person casts one ballot per poll and may attribute it to one direct child community they belong to."
+    rule: "People speak for themselves and may name one direct child group they joined. Only a unique leading choice counts as a signal. It does not speak for the group."
   };
 }
 
-function primaryChoiceFromCounts(counts: Record<string, number>) {
+export function primaryChoiceFromCounts(counts: Record<string, number>) {
   let winner: string | null = null;
   let winnerCount = Number.NEGATIVE_INFINITY;
   for (const [choice, count] of Object.entries(counts)) {
     if (count > winnerCount) {
       winner = choice;
       winnerCount = count;
+    } else if (count === winnerCount) {
+      winner = null;
     }
   }
   return winnerCount > 0 ? winner : null;
@@ -12447,20 +12573,14 @@ function primaryChoiceFromCounts(counts: Record<string, number>) {
 async function questionFeedWhere(communityId: string | undefined, userId: string | undefined, reply: FastifyReply) {
   const readableWhere = readableQuestionWhere(userId);
   if (communityId) {
-    const community = await prisma.community.findUnique({
-      where: { id: communityId },
-      include: { memberships: true }
-    });
+    const community = await prisma.community.findUnique({ where: { id: communityId }, select: { id: true } });
     if (!community) {
       reply.code(404).send({ error: "Community not found" });
       return undefined;
     }
-    if (community.visibility === "Private" && !community.memberships.some((member) => member.userId === userId && member.status === "Active")) {
-      const publicQuestionCount = await prisma.question.count({ where: { communityId, audience: "Public" } });
-      if (!publicQuestionCount) {
-        reply.code(403).send({ error: "Join this private community to view its questions" });
-        return undefined;
-      }
+    if (!(await canReadCommunity(communityId, userId))) {
+      reply.code(403).send({ error: "Join this private community to view its questions" });
+      return undefined;
     }
     return { AND: [{ communityId }, readableWhere] };
   }
@@ -12477,16 +12597,46 @@ async function canReadCommunity(communityId: string | null, userId: string | und
   if (!community) return false;
   if (community.visibility === "Public") return true;
   if (!userId) return false;
-  const membership = await prisma.communityMember.findUnique({
-    where: { communityId_userId: { communityId, userId } },
-    select: { status: true }
+  const membership = await prisma.communityMember.findFirst({
+    where: { communityId, ...directMemberWhere(userId) },
+    select: { userId: true }
   });
-  return membership?.status === "Active";
+  return Boolean(membership);
 }
 
 async function canReadArtifact(kind: string, hash: string, userId: string | undefined) {
   if (PUBLIC_ARTIFACT_KINDS.has(kind)) return true;
   if (!COMMUNITY_GATED_ARTIFACT_KINDS.has(kind)) return false;
+
+  if (kind === "social-follow") {
+    const follow = await prisma.communityFollow.findFirst({ where: { followHash: hash }, select: { communityId: true } });
+    if (follow) return canReadCommunity(follow.communityId, userId);
+    return Boolean(await prisma.topicFollow.findFirst({ where: { followHash: hash }, select: { id: true } }));
+  }
+
+  if (kind === "result-artifact" || kind === "result-artifact-correction") {
+    // A correction replaces the current result hash. The original belongs to the same question.
+    const event = await prisma.registryEvent.findFirst({
+      where: { newHash: hash, eventType: { in: ["ResultPublished", "ResultCorrected"] } },
+      select: { subjectId: true }
+    });
+    if (!event) return false;
+    return canReadQuestion({ id: event.subjectId }, userId);
+  }
+
+  if (kind === "data-union-product" || kind === "data-union-settlement" || kind === "data-union-access-grant") {
+    const product = await prisma.dataUnionProduct.findFirst({
+      where: {
+        OR: [
+          { dataProductHash: hash },
+          { accessGrants: { some: { accessHash: hash } } },
+          { accessGrants: { some: { settlements: { some: { settlementHash: hash } } } } }
+        ]
+      },
+      select: { result: { select: { poll: { select: { questionId: true } } } } }
+    });
+    return Boolean(product && (await canReadQuestion({ id: product.result.poll.questionId }, userId)));
+  }
 
   const question = await prisma.question.findFirst({
     where: {
@@ -12494,6 +12644,9 @@ async function canReadArtifact(kind: string, hash: string, userId: string | unde
         { bodyHash: hash },
         { sponsorDisclosureHash: hash },
         { archiveRecord: { is: { archiveHash: hash } } },
+        { poll: { is: { result: { is: { tallyPublicationProofHash: hash } } } } },
+        { poll: { is: { decryptionShares: { some: { artifactHash: hash } } } } },
+        { poll: { is: { ballots: { some: { eligibilityProofArtifactHash: hash } } } } },
         { challenges: { some: { OR: [{ evidenceHash: hash }, { resolutionHash: hash }] } } },
         { challengeAppeals: { some: { OR: [{ appealHash: hash }, { resolutionHash: hash }] } } },
         { discussionPosts: { some: { bodyHash: hash } } },
@@ -12529,6 +12682,54 @@ async function effectiveViewerId(request: FastifyRequest) {
   const session = await readAuthSession(request);
   const { userId } = request.query as { userId?: string };
   return session?.userId ?? (!config.requireAuth ? userId : undefined);
+}
+
+// The registry stores multiple subject types without a foreign key to their question.
+// Filter related subjects together before counting, paging or replaying the original records.
+async function hiddenRegistrySubjectIds(userId: string | undefined): Promise<string[]> {
+  const [questions, communities] = await Promise.all([
+    prisma.question.findMany({ where: { NOT: readableQuestionWhere(userId) }, select: { id: true } }),
+    prisma.community.findMany({
+      where: { visibility: "Private", ...(userId ? { memberships: { none: directMemberWhere(userId) } } : {}) },
+      select: {
+        id: true,
+        anonymousEligibilityGroups: { select: { id: true } },
+        dataUnionPolicies: { select: { id: true } },
+        dataUnionConsents: { select: { id: true } },
+        dataUnionBuyers: { select: { id: true } }
+      }
+    })
+  ]);
+  const questionIds = questions.map((question) => question.id);
+  const hiddenIds = communities.flatMap((community) => [
+    community.id,
+    ...community.anonymousEligibilityGroups.map((group) => group.id),
+    ...community.dataUnionPolicies.map((policy) => policy.id),
+    ...community.dataUnionConsents.map((consent) => consent.id),
+    ...community.dataUnionBuyers.map((buyer) => buyer.id)
+  ]);
+  if (!questionIds.length) return hiddenIds;
+  const [bonds, products] = await Promise.all([
+    prisma.bond.findMany({ where: { questionId: { in: questionIds } }, select: { id: true } }),
+    prisma.dataUnionProduct.findMany({
+      where: { result: { poll: { questionId: { in: questionIds } } } },
+      select: {
+        id: true,
+        claims: { select: { id: true } },
+        accessGrants: { select: { id: true, settlements: { select: { id: true } } } }
+      }
+    })
+  ]);
+  return [
+    ...hiddenIds,
+    ...questionIds,
+    ...bonds.map((bond) => bond.id),
+    ...products.flatMap((product) => [
+      product.id,
+      ...product.claims.map((claim) => claim.id),
+      ...product.accessGrants.flatMap((grant) => [grant.id, ...grant.settlements.map((settlement) => settlement.id)])
+    ])
+  ];
 }
 
 async function redactRegistryEventsForViewer(events: RegistryEventView[], userId: string | undefined) {
@@ -12575,35 +12776,24 @@ async function redactCommitmentsForViewer(commitments: CommitmentView[], userId:
 }
 
 async function isActiveCommunityCurator(communityId: string, userId: string) {
-  const membership = await prisma.communityMember.findUnique({
-    where: { communityId_userId: { communityId, userId } },
+  const membership = await prisma.communityMember.findFirst({
+    where: { communityId, ...directMemberWhere(userId) },
     select: { status: true, role: true }
   });
   return membership?.status === "Active" && CURATOR_ROLES.includes(membership.role);
 }
 
-async function canReadQuestion(question: QuestionAccessRecord, userId: string | undefined) {
-  const audience = normalizeQuestionAudience(question.audience);
-  if (audience === "Public") return true;
-  if (!userId) return false;
-  if (question.proposer === userId) return true;
-  if (!question.communityId) return false;
-  const membership = await prisma.communityMember.findUnique({
-    where: { communityId_userId: { communityId: question.communityId, userId } },
-    select: { status: true }
-  });
-  if (membership?.status === "Active") return true;
-  if (audience !== "Followers") return false;
-  const follow = await prisma.communityFollow.findUnique({
-    where: { communityId_userId: { communityId: question.communityId, userId } },
+async function canReadQuestion(question: Pick<QuestionAccessRecord, "id">, userId: string | undefined) {
+  const readable = await prisma.question.findFirst({
+    where: { AND: [{ id: question.id }, readableQuestionWhere(userId)] },
     select: { id: true }
   });
-  return Boolean(follow);
+  return Boolean(readable);
 }
 
 function normalizeQuestionAudience(audience: string | null | undefined): QuestionAudience {
-  if (audience === "Followers" || audience === "Members") return audience;
-  return "Public";
+  if (audience === "Public" || audience === "Followers") return audience;
+  return "Members";
 }
 
 function audienceLabel(audience: string | null | undefined) {
@@ -12640,19 +12830,17 @@ async function recordActivity(client: Pick<Prisma.TransactionClient, "activityFe
   });
 }
 
-async function toQuestionFeedItem<T extends QuestionAccessRecord & { title: string; answerSchemaId: string; createdAt: Date; community?: { slug: string; kind: string } | null }>(
-  question: T,
-  userId: string | undefined
+function toQuestionFeedItem<T extends QuestionAccessRecord & { title: string; answerSchemaId: string; createdAt: Date; community?: { slug: string; kind: string } | null }>(
+  question: T
 ) {
-  const canRead = await canReadQuestion(question, userId);
   return {
     id: `question:${question.id}`,
     itemType: "question",
-    visibility: canRead ? "full" : "redacted",
+    visibility: "full",
     createdAt: question.createdAt,
-    question: canRead ? enrichQuestion(question) : null,
-    shellText: canRead ? `${targetNameForQuestion(question)} asked: ${question.title}` : `A ${audienceLabel(question.audience)} question is active in ${targetNameForQuestion(question)}.`,
-    lockedReason: canRead ? null : "Follow or join this community to see the full question."
+    question: enrichQuestion(question),
+    shellText: `${targetNameForQuestion(question)} asked: ${question.title}`,
+    lockedReason: null
   };
 }
 
@@ -12671,34 +12859,37 @@ async function toActivityFeedItem<
   },
   TQuestion extends QuestionAccessRecord & { answerSchemaId: string; createdAt: Date } & Record<string, unknown>
 >(activity: TActivity, question: TQuestion | undefined, userId: string | undefined) {
+  // A shell with an actor, time or question ID can also reveal private activity.
+  if (activity.questionId && !question) return null;
   if (!(await canReadActivityShell(activity, userId))) return null;
-  const canReadLinkedQuestion = question ? await canReadQuestion(question, userId) : false;
   return {
     id: `activity:${activity.id}`,
     itemType: "activity",
     activityType: activity.activityType,
-    visibility: canReadLinkedQuestion ? "full" : "shell",
+    visibility: question ? "full" : "shell",
     createdAt: activity.createdAt,
     actorId: activity.actorId,
     shellText: activity.shellText,
     activityHash: activity.activityHash,
-    question: question && canReadLinkedQuestion ? enrichQuestion(question) : null,
-    lockedReason: question && !canReadLinkedQuestion ? "The action is visible, but the question details are private." : null
+    question: question ? enrichQuestion(question) : null,
+    lockedReason: null
   };
 }
 
 async function canReadActivityShell(activity: ActivityRecordInput & { audience?: string | null }, userId: string | undefined) {
+  if (activity.communityId && !(await canReadCommunity(activity.communityId, userId))) return false;
+  if (activity.targetCommunityId && activity.targetCommunityId !== activity.communityId && !(await canReadCommunity(activity.targetCommunityId, userId))) return false;
   const audience = normalizeQuestionAudience(activity.audience);
   if (audience === "Public") return true;
   if (!userId) return false;
   if (activity.actorId === userId) return true;
   const targetCommunityId = activity.targetCommunityId ?? activity.communityId ?? null;
   if (!targetCommunityId) return false;
-  const membership = await prisma.communityMember.findUnique({
-    where: { communityId_userId: { communityId: targetCommunityId, userId } },
-    select: { status: true }
+  const membership = await prisma.communityMember.findFirst({
+    where: { communityId: targetCommunityId, ...directMemberWhere(userId) },
+    select: { userId: true }
   });
-  if (membership?.status === "Active") return true;
+  if (membership) return true;
   if (audience !== "Followers") return false;
   const follow = await prisma.communityFollow.findUnique({
     where: { communityId_userId: { communityId: targetCommunityId, userId } },
@@ -13317,7 +13508,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 }
 
 async function startServer() {
-  await ensureSeedData();
   const app = buildServer();
+  if (config.demoMode && config.devMode) await ensureSeedData();
   await app.listen({ host: config.host, port: config.port });
 }

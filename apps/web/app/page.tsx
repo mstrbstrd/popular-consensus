@@ -15,7 +15,7 @@ export default function Page() {
         <div className="home-copy">
           <p className="eyebrow">Popular Consensus</p>
           <h1>Seek the Wisdom of the Crowd.</h1>
-          <p>Shape the questions that shape our world.</p>
+          <p>From the best picnic snack to the next bus route, what would you ask your neighbours?</p>
           <div className="button-row">
             <Link className="button-link" href="/feed">
               <IconLabel icon={Rss}>Open feed</IconLabel>
@@ -24,6 +24,7 @@ export default function Page() {
               <IconLabel icon={UserPlus}>Create account</IconLabel>
             </Link>
           </div>
+          <small className="home-demo-note">This is a demo. Use made-up details and test accounts. The operator can see votes.</small>
         </div>
       </section>
       <section className="home-grid">
@@ -33,7 +34,7 @@ export default function Page() {
             <IconLabel icon={Rss}>Questions</IconLabel>
           </strong>
           <small>
-            See what communities are asking and vote when it is your turn
+            Find a conversation or start one in your community
           </small>
         </Link>
         <Link className="home-tile" href="/signup">
@@ -41,14 +42,14 @@ export default function Page() {
           <strong>
             <IconLabel icon={UserPlus}>Create account</IconLabel>
           </strong>
-          <small>Join with a passkey or wallet so your vote stays private</small>
+          <small>Try signing in with a test passkey or wallet</small>
         </Link>
         <Link className="home-tile" href="/testing">
           <span>03</span>
           <strong>
             <IconLabel icon={FlaskConical}>Try demo</IconLabel>
           </strong>
-          <small>Walk through asking, voting, counting, and publishing a result</small>
+          <small>Switch roles, try a ballot and see how the count works</small>
         </Link>
       </section>
     </AppFrame>

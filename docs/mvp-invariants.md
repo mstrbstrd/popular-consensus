@@ -2,7 +2,7 @@
 
 This document lists the promises the runnable MVP must keep. These are not feature ideas. They are guardrails: if a change violates one, the MVP is no longer expressing the Popular Consensus mission in `docs/popular_consensus_mission.md`. For mission-level evidence and gaps, see `docs/mission-to-mvp-traceability.md`.
 
-## 1. Civic Purpose, Not Market Mechanics
+## 1. Civic purpose
 
 The application must remain a civic question, deliberation, and polling system.
 
@@ -59,6 +59,8 @@ Communities are first-class scopes for civic discourse.
 - Non-members cannot propose into private communities.
 - Non-members cannot challenge or amend questions in private communities.
 - Joining a community must update the active user's visible feed.
+- Joining a child grants no membership or authority in a parent. Historical inherited rows alone cannot grant access.
+- Choosing a subgroup is deliberate. A tie produces no group winner. A percentage just below a threshold cannot pass through rounding.
 
 Covered by:
 - DB-backed API invariant tests
@@ -79,7 +81,11 @@ Covered by:
 
 ## 6. Ballot Secrecy
 
-Individual vote choices must remain private by default.
+The goal is private choice and private participation by default. A demo operator can read submissions and holds the counting key. Use fictional answers only.
+
+- New ballot events use a common voter label. Voting creates no public activity badge. Old immutable records may still identify a voter.
+- A known hash or registry subject cannot substitute for permission to read a members-only question.
+- Never include coordinator private keys in a reply, including nested replies.
 
 - Ballots are encrypted before storage.
 - API vote responses must not expose raw encrypted payload JSON.
@@ -115,7 +121,10 @@ The UI and API must respect each voting step.
 - New questions start in review with a prepared vote, not an open vote.
 - Voting may open only after the question is accepted and all pending flags are resolved.
 - Rejected questions must not open for voting.
-- Voting is allowed only while voting is open.
+- A complete request reaching the local handler at the exact closing time is on time. Later votes fail even while the stored status still says open.
+- Committing a ballot cannot race past closing. Restarting the demo cannot reopen a closed question.
+- Only a local guide or lead can simulate the deadline. The UI closes voting and posts a count in separate steps.
+- Hold missing, invalid or undersized counts. Omit an entire subgroup breakdown if subtraction would isolate a remainder below the configured minimum.
 - Closed or result-published votes must disable vote controls.
 - Result loading is available only once a result exists.
 - The UI must show clear voting state labels.
@@ -174,7 +183,7 @@ Covered by:
 The MVP may use local shortcuts, but it must label them honestly.
 
 - Local accounts are not production authentication.
-- Private communities are API membership-gated, not voting-pass-encrypted spaces.
+- In the demo, anyone can join a members-only community. Membership checks cannot guarantee confidentiality.
 - The vote-counting coordinator is a demo trust assumption until a multi-party counting committee is implemented.
 
 Covered by:

@@ -4,7 +4,7 @@ This document connects the mission in `docs/popular_consensus_mission.md` to the
 
 ## Status Summary
 
-The repo strongly supports the mission as a local demo. The main unfinished proof point is outside trust: independent public-testnet operators have not yet published evidence that they ran and checked the system.
+The local demo is ready for fictional rehearsals. Review the [remaining safeguards](decentralized-protocol-roadmap.md#current-focus) before using this earlier evidence map to assess readiness. Independent operation, participation privacy, appeals and safe release still need work.
 
 ## Mission Pillar Map
 

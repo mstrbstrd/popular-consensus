@@ -1,8 +1,13 @@
 services:
   postgres:
     image: postgres:16-alpine
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pc -d popular_consensus"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     environment:
       POSTGRES_USER: pc
       POSTGRES_PASSWORD: pc

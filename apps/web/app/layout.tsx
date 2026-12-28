@@ -4,7 +4,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Popular Consensus",
-  description: "Ask clear questions, gather private votes, and share public answers.",
+  description: "Explore a community polling demo, from the first question to the final count.",
   icons: {
     icon: logoMark.src,
     apple: logoMark.src

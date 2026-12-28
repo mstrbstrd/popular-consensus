@@ -28,7 +28,7 @@ const publicNavItems: NavItem[] = [
 ];
 
 const accountNavItem: NavItem = { href: "/account", icon: UserRound, key: "account", label: siteCopy.nav.account };
-const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:4000";
+const apiBase = process.env.NEXT_PUBLIC_API_URL ?? process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:4000";
 
 function hasLocalSession() {
   if (typeof window === "undefined") return false;

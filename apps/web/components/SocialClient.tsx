@@ -1,9 +1,9 @@
 "use client";
 
+import { DemoBallot, DemoVoteNotice, resultActionError, resultActionHint, useDemoDeadline } from "./DemoBallot";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import {
   BuiltInAnswerSchemas,
-  type AnswerSchema,
   type BallotResponse,
   type DataUnionAccessGrant,
   type DataUnionBuyer,
@@ -161,6 +161,7 @@ type Question = {
   answerSchemaId: string;
   topicIds?: string[];
   createdAt?: string;
+  closesAt?: string;
   community?: Community | null;
   poll?: {
     id: string;
@@ -263,16 +264,7 @@ const emptyQuestion = {
   sponsorDisclosure: "",
   answerSchemaId: "answer-binary-support-oppose",
   audience: "Public" as QuestionAudience,
-  resultMode: "ShowBoth" as PollResultMode
-};
-
-const emptyResponseDraft = {
-  choices: [] as string[],
-  ranking: {} as Record<string, number>,
-  scaleValue: 0,
-  allocations: {} as Record<string, number>,
-  text: "",
-  numericValue: 0
+  resultMode: "PeopleVote" as PollResultMode
 };
 
 type AuthPayload = {
@@ -363,7 +355,7 @@ function formatRewardRole(role: string) {
 function formatRewardRecord(value: string) {
   if (value === "ResearchPartner") return "Research partner";
   if (value === "AggregateResearch") return "Research use";
-  if (value === "AggregateResultDataset") return "Anonymous results report";
+  if (value === "AggregateResultDataset") return "Combined results report";
   return splitCamel(value);
 }
 
@@ -412,25 +404,6 @@ function checkStatus(check: Record<string, unknown>) {
   if (typeof check.passed === "boolean") return check.passed ? "Passed" : "Needs review";
   if (typeof check.status === "string") return check.status;
   return "Recorded";
-}
-
-function buildDraftResponse(answerSchema: AnswerSchema, draft: typeof emptyResponseDraft): BallotResponse {
-  if (answerSchema.responseShape === "MultipleChoice") return { type: "multiple_choice", choices: draft.choices };
-  if (answerSchema.responseShape === "RankedChoice") {
-    const ranking = answerSchema.options
-      .map((option) => ({ id: option.id, rank: draft.ranking[option.id] ?? 0 }))
-      .filter((item) => item.rank > 0)
-      .sort((left, right) => left.rank - right.rank)
-      .map((item) => item.id);
-    return { type: "ranked_choice", ranking };
-  }
-  if (answerSchema.responseShape === "Scale") {
-    return { type: "scale", value: draft.scaleValue || answerSchema.validationRules.minValue || 1 };
-  }
-  if (answerSchema.responseShape === "BudgetAllocation") return { type: "budget_allocation", allocations: draft.allocations };
-  if (answerSchema.responseShape === "Numeric") return { type: "numeric", value: draft.numericValue };
-  if (answerSchema.responseShape === "FreeText") return { type: "free_text", text: draft.text };
-  return { type: "single_choice", choice: answerSchema.options[0]?.id ?? "abstain" };
 }
 
 async function apiCall<T>(path: string, init?: RequestInit): Promise<T> {
@@ -513,7 +486,7 @@ async function completePasskeyDeployment(deployment?: PasskeyDeploymentChallenge
   const credential = (await navigator.credentials.get({
     publicKey: decodeRequestOptions(deployment.publicKey)
   })) as PublicKeyCredential | null;
-  if (!credential) throw new Error("Private voting account setup was cancelled.");
+  if (!credential) throw new Error("Demo voting account setup was cancelled.");
   return apiCall<{ ok: true }>("/auth/passkey/deploy/verify", {
     method: "POST",
     body: JSON.stringify({
@@ -657,7 +630,7 @@ function ProfileSummary({ user, role }: { user: UserAccount | null; role?: strin
         </div>
         <div>
           <dt>Account</dt>
-          <dd>{user.smartAccountAddress ? "Private voting" : "Local demo"}</dd>
+          <dd>{user.smartAccountAddress ? "Demo voting" : "Local demo"}</dd>
         </div>
       </dl>
       {user.smartAccountAddress ? <small className="account-address">{user.smartAccountAddress}</small> : null}
@@ -787,7 +760,7 @@ function PostCard({
   href?: string;
   onSelect?: (question: Question) => void;
 }) {
-  const turnout = question.poll?.result?.turnout ?? 0;
+  const turnout = question.poll?.result?.turnout;
   const audience = question.audience === "Members" ? "Members" : question.audience === "Followers" ? "Followers" : "Everyone";
   const content = (
     <>
@@ -809,7 +782,7 @@ function PostCard({
       </span>
       <span className="post-metrics">
         <small>{question.challenges.length} flags</small>
-        <small>{turnout} votes</small>
+        <small>{turnout == null ? "Count pending" : `${turnout} votes`}</small>
         <small>v{question.version}</small>
       </span>
     </>
@@ -883,9 +856,9 @@ function CivicAuditPanel({
   const recentEvents = events.slice(-4).reverse();
 
   return (
-    <section className="audit-panel" aria-label="Proof everyone can check">
+    <section className="audit-panel" aria-label="Review the demo record">
       <div className="rail-heading">
-        <h3>Proof everyone can check</h3>
+        <h3>Review the demo record</h3>
         <small>{loading ? "Loading" : replay?.status ?? "Waiting"}</small>
       </div>
       {message ? <p className="audit-message">{message}</p> : null}
@@ -895,12 +868,12 @@ function CivicAuditPanel({
           <strong>{events.length}</strong>
         </div>
         <div>
-          <span>Proof locks</span>
+          <span>Recorded commitments</span>
           <strong>{commitments.length}</strong>
         </div>
         <div>
           <span>Votes</span>
-          <strong>{record?.result?.turnout ?? 0}</strong>
+          <strong>{record?.result?.turnout ?? "Count pending"}</strong>
         </div>
       </div>
       <dl className="audit-hashes">
@@ -1012,7 +985,7 @@ function DataUnionPanel({
       <p className="muted">
         {activePolicy
           ? activePolicy.title
-          : "When a community agrees, anonymous results can become paid reports. The value goes back to the people and groups who helped create them."}
+          : "Try a community report and see how a demo payment could be shared. Small totals can reveal individual answers."}
       </p>
       <div className="data-union-grid">
         <div>
@@ -1159,7 +1132,7 @@ function AuthorityPolicyPanel({
       <p className="muted">
         {activePolicy
           ? `${publicAuthorityLabel(activePolicy.authorityLevel)} is on for future questions like this.`
-          : "Most answers simply show where the community stands. A community guide can turn on a rule when results should guide a real next step."}
+          : "A guide can try a follow-up rule. This demo does not commit anyone to act."}
       </p>
       <div className="authority-grid">
         <div>
@@ -1262,7 +1235,7 @@ export function LoginPageClient() {
       <div className="auth-copy">
         <p className="eyebrow">Welcome back</p>
         <h1>Log in</h1>
-        <p className="muted">Use a passkey or wallet. Your account is easy to open, and your vote stays private.</p>
+        <p className="muted">Use a test passkey or wallet. The demo operator can see votes.</p>
       </div>
       <form className="panel auth-form" onSubmit={loginWithPasskey}>
         <label className="field-label">
@@ -1315,9 +1288,9 @@ export function SignupPageClient() {
       if (payload.passkeyDeployment) {
         try {
           await completePasskeyDeployment(payload.passkeyDeployment);
-          nextMessage = `Account ready for ${payload.user.displayName}. Private voting account ready.`;
+          nextMessage = `Account ready for ${payload.user.displayName}. Demo voting account ready.`;
         } catch (deploymentError) {
-          nextMessage = `Account ready for ${payload.user.displayName}. Private voting account still needs retry: ${
+          nextMessage = `Account ready for ${payload.user.displayName}. Demo voting account still needs retry: ${
             deploymentError instanceof Error ? deploymentError.message : "deployment failed"
           }`;
         }
@@ -1365,7 +1338,7 @@ export function SignupPageClient() {
       <div className="auth-copy">
         <p className="eyebrow">{siteCopy.actions.joinCrowd}</p>
         <h1>Create your account</h1>
-        <p className="muted">Join communities, ask useful questions, and help turn private votes into answers everyone can trust.</p>
+        <p className="muted">Join a community and ask a question. Use made-up details and a test passkey or wallet for this demo.</p>
       </div>
       <form className="panel auth-form" onSubmit={createPasskeyAccount}>
         <label className="field-label">
@@ -1432,8 +1405,6 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
   const [isComposeOpen, setComposeOpen] = useState(false);
   const [composeCommunityId, setComposeCommunityId] = useState("");
   const [questionDraft, setQuestionDraft] = useState(emptyQuestion);
-  const [representedCommunityId, setRepresentedCommunityId] = useState("");
-  const [responseDraft, setResponseDraft] = useState(emptyResponseDraft);
   const [credential, setCredential] = useState<{ credentialId: string; credentialSecret: string } | null>(null);
   const [civicRecord, setCivicRecord] = useState<CivicRecord | null>(null);
   const [replayCheck, setReplayCheck] = useState<ReplayCheck | null>(null);
@@ -1484,32 +1455,21 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
     () => BuiltInAnswerSchemas.find((schema) => schema.answerSchemaId === selectedQuestion?.answerSchemaId) ?? BuiltInAnswerSchemas[0],
     [selectedQuestion?.answerSchemaId]
   );
-  const composeCommunity =
-    composeTargets.find((community) => community.id === composeCommunityId) ??
-    profileTarget ??
-    data.communities.find((community) => community.id === "community-vancouver") ??
-    data.communities[0] ??
-    null;
-  const selectedQuestionCommunity = selectedQuestion?.community ?? data.selectedCommunity;
-  const selectedQuestionCommunityId = selectedQuestionCommunity?.id ?? selectedQuestion?.communityId ?? "";
-  const representedCommunityOptions = useMemo(
-    () =>
-      data.communities.filter(
-        (community) =>
-          community.kind !== "Profile" &&
-          community.registryStatus !== "Pending" &&
-          community.parentId === selectedQuestionCommunityId &&
-          community.isMember
-      ),
-    [data.communities, selectedQuestionCommunityId]
-  );
+  const composeCommunity = composeTargets.find((community) => community.id === composeCommunityId);
+  const membersOnly = composeCommunity?.visibility === "Private";
+  const selectedQuestionCommunityId = selectedQuestion?.communityId ?? selectedQuestion?.community?.id ?? "";
+  const selectedQuestionCommunity = data.communities.find((community) => community.id === selectedQuestionCommunityId)
+    ?? selectedQuestion?.community;
   const pollStatus = selectedQuestion?.poll?.status ?? "Configured";
   const pendingChallenge = selectedQuestion?.challenges.find((challenge) => challenge.ruling === "Pending") ?? null;
   const pendingResultChallenge = selectedQuestion?.poll?.resultChallenges?.find((challenge) => challenge.ruling === "Pending") ?? null;
+  const deadlinePassed = useDemoDeadline(selectedQuestion?.closesAt);
   const isPollOpen = pollStatus === "Open";
   const isActiveUserProposer = Boolean(selectedQuestion && data.activeUser?.id === selectedQuestion.proposer);
   const isActiveUserChallenger = Boolean(pendingChallenge && data.activeUser?.id === pendingChallenge.challenger);
   const canCurateSelectedQuestion = ["Owner", "Moderator"].includes(selectedQuestionCommunity?.activeUserRole ?? "");
+  const canClosePoll = Boolean(selectedQuestion?.poll && data.activeUser && canCurateSelectedQuestion && isPollOpen);
+  const canPostResult = Boolean(selectedQuestion?.poll && data.activeUser && canCurateSelectedQuestion && pollStatus === "Closed");
   const canChallengeQuestion = Boolean(
     selectedQuestion && data.activeUser && !isActiveUserProposer && ["Submitted", "Challenged", "Accepted"].includes(selectedQuestion.status)
   );
@@ -1525,7 +1485,6 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
       ["Submitted", "Accepted"].includes(selectedQuestion.status) &&
       !pendingChallenge
   );
-  const canCloseAndTally = Boolean(selectedQuestion?.poll && isPollOpen);
   const canChallengeResult = Boolean(selectedQuestion?.poll?.result && data.activeUser && !pendingResultChallenge);
   const canRuleResultChallenge = Boolean(pendingResultChallenge && data.activeUser && canCurateSelectedQuestion);
   const canFinalizeAndArchive = Boolean(
@@ -1536,14 +1495,18 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
   );
   const ballotDisabledReason = selectedQuestion?.poll
     ? !isPollOpen
-      ? pollStatus === "Configured"
+      ? pollStatus === "Closed"
+        ? "Voting has ended. No result has been posted."
+        : pollStatus === "Configured"
         ? "Voting opens after a community guide checks the question."
         : `Voting is disabled while this vote is ${publicPollStatus(pollStatus)}.`
       : !data.activeUser
-      ? "Log in to get a voting pass and cast a private vote."
+      ? "Log in to get a demo voting pass."
+      : deadlinePassed
+      ? "The deadline has passed on your device. The server checks when votes arrive."
       : credential
       ? ""
-      : "Get a voting pass before submitting a private vote."
+      : "Get a voting pass to try this ballot."
     : "Voting has not been set up for this question yet.";
   const proposedDataUnionPolicy = (dataUnion?.policies ?? []).find((policy) => policy.status === "Proposed") ?? null;
   const activeDataUnionPolicy = dataUnion?.activePolicy ?? null;
@@ -1577,7 +1540,7 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
       (composeCommunity.kind === "Profile"
         ? composeCommunity.profileUserId === data.activeUser.id
         : composeCommunity.visibility === "Public" || composeCommunity.isMember) &&
-      (questionDraft.audience !== "Members" || composeCommunity.isMember)
+      (questionDraft.audience !== "Members" || (composeCommunity.kind !== "Profile" && composeCommunity.isMember))
   );
 
   const filteredFeedItems = useMemo(() => {
@@ -1630,18 +1593,11 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
     return () => {
       active = false;
     };
-  }, [data.activeUser?.id, questionId]);
+  }, [data.activeUser?.id, questionId, feedRefreshNonce]);
 
   useEffect(() => {
-    if (composeCommunity?.kind === "Profile" && questionDraft.audience === "Members") {
-      setQuestionDraft((current) => ({ ...current, audience: "Followers" }));
-    }
-  }, [composeCommunity?.kind, questionDraft.audience]);
-
-  useEffect(() => {
-    if (representedCommunityOptions.some((community) => community.id === representedCommunityId)) return;
-    setRepresentedCommunityId(representedCommunityOptions[0]?.id ?? "");
-  }, [representedCommunityId, representedCommunityOptions]);
+    setCredential(null);
+  }, [data.activeUser?.id, selectedQuestion?.id, selectedQuestion?.version, selectedQuestion?.poll?.id]);
 
   useEffect(() => {
     let active = true;
@@ -1873,11 +1829,12 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
 
   async function submitQuestion(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!data.activeUser || !composeCommunity) return;
+    if (!data.activeUser || !composeCommunity || !canPost) return;
     setPending(true);
     try {
       const payload = {
         ...questionDraft,
+        audience: membersOnly ? "Members" : questionDraft.audience,
         proposer: data.activeUser.id,
         communityId: composeCommunity.id,
         topicIds: [composeCommunity.kind === "Profile" ? "profile" : "community", composeCommunity.slug.replace(/^user-/, "")],
@@ -1978,7 +1935,7 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
   }
 
   async function issueCredential() {
-    if (!data.activeUser) return;
+    if (!data.activeUser || !isPollOpen || deadlinePassed) return;
     const payload = await apiCall<{ credential: { credentialId: string; secret: string } }>("/credentials/demo-resident", {
       method: "POST",
       body: JSON.stringify({
@@ -1990,32 +1947,41 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
     data.setMessage("Voting pass issued.");
   }
 
-  async function vote(response: BallotResponse, label: string) {
-    if (!selectedQuestion?.poll || !credential) return;
-    const resultMode = selectedQuestion.resultMode ?? "ShowBoth";
-    const representedCommunity =
-      resultMode !== "PeopleVote" && representedCommunityId
-        ? { representedCommunityId }
-        : {};
+  async function vote(response: BallotResponse, representedCommunityId?: string) {
+    if (!selectedQuestion?.poll || !credential || ballotDisabledReason) return;
+    if (selectedQuestion.resultMode === "CommunitiesSignal" && !representedCommunityId) return;
     await apiCall(`/polls/${selectedQuestion.poll.id}/vote`, {
       method: "POST",
-      body: JSON.stringify({ ...credential, response, ...representedCommunity })
+      body: JSON.stringify({ ...credential, response, representedCommunityId })
     });
-    setResponseDraft(emptyResponseDraft);
-    data.setMessage(`Private ${label} vote accepted.`);
+    data.setMessage("Demo vote accepted. The count comes later.");
     await refreshSelectedQuestion();
   }
 
-  async function submitDraftResponse() {
-    await vote(buildDraftResponse(activeAnswerSchema, responseDraft), activeAnswerSchema.label.toLowerCase());
+  async function closeVoting() {
+    if (!selectedQuestion?.poll || !data.activeUser || !canClosePoll) return;
+    await apiCall(`/polls/${selectedQuestion.poll.id}/close`, {
+      method: "POST",
+      body: JSON.stringify({ curator: data.activeUser.id, simulateDeadline: !deadlinePassed })
+    });
+    setCredential(null);
+    data.setMessage("Voting closed. No totals were posted.");
+    await refreshSelectedQuestion();
   }
 
-  async function closeAndTally() {
-    if (!selectedQuestion?.poll) return;
-    await apiCall(`/polls/${selectedQuestion.poll.id}/close`, { method: "POST", body: "{}" });
-    await apiCall(`/polls/${selectedQuestion.poll.id}/tally`, { method: "POST", body: "{}" });
-    data.setMessage("Votes counted. The public result receipt is posted.");
-    await refreshSelectedQuestion();
+  async function countAndPost() {
+    if (!selectedQuestion?.poll || !data.activeUser || !canPostResult) return;
+    try {
+      await apiCall(`/polls/${selectedQuestion.poll.id}/tally`, {
+        method: "POST",
+        body: JSON.stringify({ curator: data.activeUser.id })
+      });
+      data.setMessage("Votes counted. The demo result is posted for review.");
+    } catch (error) {
+      throw resultActionError(error);
+    } finally {
+      await refreshSelectedQuestion();
+    }
   }
 
   async function challengeResult() {
@@ -2064,7 +2030,7 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
       body: JSON.stringify({
         steward: data.activeUser.id,
         title: `${selectedQuestionCommunity.name} reward rules`.slice(0, 140),
-        purpose: "Allow people to opt in to privacy-safe reports, with clear community approval and rewards.",
+        purpose: "Allow people to opt in to demo reports under these community rules.",
         minimumCohortSize: 1,
         revenueSplit: { communityTreasuryPercent: 55, participantPoolPercent: 25, pollAuthorRoyaltyPercent: 10, operatorPoolPercent: 10 }
       })
@@ -2094,7 +2060,7 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
         userId: data.activeUser.id,
         policyId: activeDataUnionPolicy.id,
         scope: "AggregateAnalytics",
-        consentStatement: "I opt in to privacy-safe community reports under these reward rules."
+        consentStatement: "I opt in to demo community reports under these reward rules."
       })
     });
     data.setMessage("Rewards opt-in recorded.");
@@ -2110,7 +2076,7 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
         buyerId: "public-interest-research-lab",
         buyerType: "ResearchPartner",
         allowedProductTypes: ["AggregateResultDataset"],
-        approvedPurpose: "Study the community answer without identifying individual voters.",
+        approvedPurpose: "Study combined demo answers and avoid trying to identify voters.",
         eligibilityEvidence: "Demo community guide approval for a public-interest research customer.",
         licenseTemplate: "AggregateResearch",
         licenseTerms: "Use only the combined results. Do not identify or rebuild individual responses."
@@ -2130,7 +2096,7 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
         resultId: selectedResultId,
         productType: "AggregateResultDataset",
         title: `${selectedQuestion.title} combined answer`.slice(0, 140),
-        description: "Anonymous result totals, method notes, and proof links for approved customers.",
+        description: "Combined demo totals, method notes, and proof links for approved customers.",
         methodology: "Built only from the public result receipt and proof record.",
         pricePc: 1000
       })
@@ -2147,7 +2113,7 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
         steward: data.activeUser.id,
         buyerId: firstApprovedDataUnionBuyer.buyerId,
         buyerType: firstApprovedDataUnionBuyer.buyerType,
-        accessPurpose: "Study the community answer without identifying individual voters.",
+        accessPurpose: "Study combined demo answers and avoid trying to identify voters.",
         licenseTemplate: "AggregateResearch",
         paymentPc: firstPublishedDataProduct.pricePc
       })
@@ -2231,91 +2197,6 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
     await refreshAdoption();
   }
 
-  function renderBallotControls() {
-    const disabled = Boolean(ballotDisabledReason) || pending;
-    if (!selectedQuestion?.poll) return null;
-    if (activeAnswerSchema.responseShape === "SingleChoice") {
-      return (
-        <>
-          {activeAnswerSchema.options.map((option) => (
-            <button
-              key={option.id}
-              type="button"
-              onClick={() => void runCivicAction(() => vote({ type: "single_choice", choice: option.id }, option.label.toLowerCase()))}
-              disabled={disabled}
-              title={ballotDisabledReason || undefined}
-            >
-              Vote {option.label.toLowerCase()}
-            </button>
-          ))}
-          {activeAnswerSchema.allowsAbstain ? (
-            <button
-              type="button"
-              onClick={() => void runCivicAction(() => vote({ type: "single_choice", choice: "abstain" }, "abstain"))}
-              disabled={disabled}
-              title={ballotDisabledReason || undefined}
-            >
-              Vote abstain
-            </button>
-          ) : null}
-        </>
-      );
-    }
-    if (activeAnswerSchema.responseShape === "MultipleChoice") {
-      return (
-        <div className="ballot-control">
-          {activeAnswerSchema.options.map((option) => (
-            <label key={option.id}>
-              <input
-                type="checkbox"
-                checked={responseDraft.choices.includes(option.id)}
-                onChange={(event) =>
-                  setResponseDraft((current) => ({
-                    ...current,
-                    choices: event.target.checked ? [...current.choices, option.id] : current.choices.filter((choice) => choice !== option.id)
-                  }))
-                }
-                disabled={disabled}
-              />
-              {option.label}
-            </label>
-          ))}
-          <button type="button" onClick={() => void runCivicAction(submitDraftResponse)} disabled={disabled}>
-            Submit response
-          </button>
-        </div>
-      );
-    }
-    if (activeAnswerSchema.responseShape === "Scale") {
-      const min = activeAnswerSchema.validationRules.minValue ?? 1;
-      const max = activeAnswerSchema.validationRules.maxValue ?? 5;
-      const values = Array.from({ length: max - min + 1 }, (_, index) => min + index);
-      return (
-        <>
-          {values.map((value) => (
-            <button
-              key={value}
-              type="button"
-              onClick={() => void runCivicAction(() => vote({ type: "scale", value }, String(value)))}
-              disabled={disabled}
-              title={ballotDisabledReason || undefined}
-            >
-              {value}
-            </button>
-          ))}
-        </>
-      );
-    }
-    return (
-      <div className="ballot-control compact">
-        <small>{activeAnswerSchema.label}</small>
-        <button type="button" onClick={() => void runCivicAction(submitDraftResponse)} disabled={disabled} title={ballotDisabledReason || undefined}>
-          Submit default response
-        </button>
-      </div>
-    );
-  }
-
   function renderComposeDialog() {
     if (!isComposeOpen) return null;
 
@@ -2335,7 +2216,7 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
           {!data.activeUser ? (
             <div className="empty-state">
               <h3>Log in to ask a question</h3>
-              <p>Your account lets communities review questions, vote privately, and share results with the right people.</p>
+              <p>Ask a community to weigh in. Keep questions and answers fictional in this demo.</p>
               <div className="button-row">
                 <Link className="button-link" href="/login">
                   <IconLabel icon={LogIn}>Log in</IconLabel>
@@ -2349,7 +2230,15 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
             <form className="compose-form" onSubmit={submitQuestion}>
               <label className="field-label">
                 Post to
-                <select aria-label="Post destination" value={composeCommunity?.id ?? ""} onChange={(event) => setComposeCommunityId(event.target.value)}>
+                <select
+                  aria-label="Post destination"
+                  value={composeCommunity?.id ?? ""}
+                  onChange={(event) => {
+                    setComposeCommunityId(event.target.value);
+                    setQuestionDraft((current) => ({ ...current, audience: "Members" }));
+                  }}
+                >
+                  {!composeCommunity ? <option value="" disabled>Choose a destination</option> : null}
                   {composeTargets.map((community) => (
                     <option key={community.id} value={community.id}>
                       {community.kind === "Profile" ? "My profile" : communityPathLabel(community)}
@@ -2361,11 +2250,15 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
                 Who can see it?
                 <select
                   aria-label="Question audience"
-                  value={questionDraft.audience}
+                  disabled={membersOnly}
+                  value={membersOnly ? "Members" : questionDraft.audience}
                   onChange={(event) => setQuestionDraft((current) => ({ ...current, audience: event.target.value as QuestionAudience }))}
                 >
-                  <option value="Public">Everyone</option>
-                  <option value="Followers">Followers</option>
+                  {composeCommunity?.kind === "Profile" && questionDraft.audience === "Members" ? (
+                    <option value="Members" disabled>Choose an audience</option>
+                  ) : null}
+                  {!membersOnly ? <option value="Public">Everyone</option> : null}
+                  {!membersOnly ? <option value="Followers">Followers</option> : null}
                   {composeCommunity?.kind !== "Profile" ? <option value="Members">Members</option> : null}
                 </select>
               </label>
@@ -2418,7 +2311,7 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
                   onChange={(event) => setQuestionDraft((current) => ({ ...current, sponsorDisclosure: event.target.value }))}
                 />
               </details>
-              <button className="wide-action" disabled={!canPost || pending} title={canPost ? undefined : "Join this private community before asking."}>
+              <button className="wide-action" disabled={!canPost || pending} title={canPost ? undefined : "Check your membership, destination and audience before asking."}>
                 <IconLabel icon={Send}>Ask question</IconLabel>
               </button>
             </form>
@@ -2452,7 +2345,7 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
         <section className="panel question-primary">
           <div className="statusline">
             <span>{publicQuestionStatus(selectedQuestion.status)}</span>
-            <span>{selectedQuestion.poll ? publicPollStatus(selectedQuestion.poll.status) : "No voting yet"}</span>
+            <span>{isPollOpen && deadlinePassed ? "Deadline passed" : selectedQuestion.poll ? publicPollStatus(selectedQuestion.poll.status) : "No voting yet"}</span>
             <span>{publicAuthorityLabel(selectedQuestion.authorityLevel)}</span>
             <span>{publicResultModeLabel(selectedQuestion.resultMode)}</span>
           </div>
@@ -2473,7 +2366,7 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
             </div>
             <div>
               <dt>Votes</dt>
-              <dd>{selectedQuestion.poll?.result?.turnout ?? 0}</dd>
+              <dd>{selectedQuestion.poll?.result?.turnout ?? "Count pending"}</dd>
             </div>
             <div>
               <dt>Draft</dt>
@@ -2485,34 +2378,30 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
         <section className="panel vote-panel">
           <div className="group-heading">
             <h2>Vote</h2>
-            <p>{credential ? `Voting pass ready: ${credential.credentialId}` : "Get a voting pass, then cast one private vote."}</p>
+            {credential ? <p>Voting pass ready</p> : null}
           </div>
+          <DemoVoteNotice closesAt={selectedQuestion.closesAt} />
           {data.activeUser ? (
             <>
-              {(selectedQuestion?.resultMode ?? "ShowBoth") !== "PeopleVote" && representedCommunityOptions.length ? (
-                <label className="field-label compact-field">
-                  Representing
-                  <select aria-label="Represented community" value={representedCommunityId} onChange={(event) => setRepresentedCommunityId(event.target.value)}>
-                    {representedCommunityOptions.map((community) => (
-                      <option key={community.id} value={community.id}>
-                        {communityPathLabel(community)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ) : null}
-              <div className="actions ballot-actions">
-                <button type="button" onClick={() => void runCivicAction(issueCredential)} disabled={!isPollOpen || pending}>
+              <div className="actions">
+                <button type="button" onClick={() => void runCivicAction(issueCredential)} disabled={!isPollOpen || deadlinePassed || pending || Boolean(credential)}>
                   <IconLabel icon={BadgeCheck}>Get voting pass</IconLabel>
                 </button>
-                {renderBallotControls()}
               </div>
-              {ballotDisabledReason ? <small className="action-hint">{ballotDisabledReason}</small> : null}
+              <DemoBallot
+                key={`${data.activeUser.id}:${selectedQuestion.id}:${selectedQuestion.version}:${selectedQuestion.poll?.id}`}
+                question={selectedQuestion}
+                communities={data.communities}
+                activeAnswerSchema={activeAnswerSchema}
+                disabledReason={ballotDisabledReason}
+                actionPending={pending}
+                onVote={(response, group) => runCivicAction(() => vote(response, group))}
+              />
             </>
           ) : (
             <AuthRequiredCallout
               title="Log in to vote"
-              body="Create or open your account before getting a voting pass or casting a private vote."
+              body="Open your demo account to get a voting pass."
               actionLabel="Log in to vote"
             />
           )}
@@ -2585,11 +2474,14 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
               <section className="action-group">
                 <div className="group-heading">
                   <h3>Results</h3>
-                  <p>Close voting, count private votes, and publish the public receipt.</p>
+                  <p>{resultActionHint(pollStatus)}</p>
                 </div>
                 <div className="actions">
-                  <button type="button" onClick={() => void runCivicAction(closeAndTally)} disabled={!canCloseAndTally || pending}>
-                    <IconLabel icon={BarChart3}>Count votes</IconLabel>
+                  <button type="button" onClick={() => void runCivicAction(closeVoting)} disabled={!canClosePoll || pending}>
+                    <IconLabel icon={BarChart3}>{isPollOpen && deadlinePassed ? "Close voting" : "Simulate deadline"}</IconLabel>
+                  </button>
+                  <button type="button" onClick={() => void runCivicAction(countAndPost)} disabled={!canPostResult || pending}>
+                    <IconLabel icon={BarChart3}>Count and post demo result</IconLabel>
                   </button>
                   <button type="button" onClick={() => void runCivicAction(challengeResult)} disabled={!canChallengeResult || pending}>
                     <IconLabel icon={Flag}>Flag result</IconLabel>
@@ -2611,8 +2503,8 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
 
         <details className="panel advanced-panel">
           <summary>
-            <span>Proof everyone can check</span>
-            <small>Public receipt and step-by-step check</small>
+            <span>Review the demo record</span>
+            <small>Receipt and recorded steps</small>
           </summary>
           <CivicAuditPanel record={civicRecord} replay={replayCheck} loading={auditLoading} message={auditMessage} />
         </details>
@@ -2813,7 +2705,7 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
           <div>
             <p className="eyebrow">Community questions</p>
             <h1>{siteCopy.nav.feed}</h1>
-            <p className="muted">Find questions from your communities, cast a private vote, and see the public answer.</p>
+            <p className="muted">Ask something silly or weigh in on a local issue. Use made-up details in this demo.</p>
           </div>
           <div className="network-stats">
             <span>{data.communities.length} communities</span>
@@ -3131,7 +3023,7 @@ export function PublicProfilePageClient({ username }: { username: string }) {
                 </div>
                 <div>
                   <dt>Votes</dt>
-                  <dd>{selectedQuestion.poll?.result?.turnout ?? 0}</dd>
+                  <dd>{selectedQuestion.poll?.result?.turnout ?? "Count pending"}</dd>
                 </div>
                 <div>
                   <dt>Result receipt</dt>
@@ -3330,7 +3222,7 @@ export function AccountPageClient() {
         <section className="panel account-session-panel">
           {data.activeUser ? (
             <div className="account-row">
-              <strong>{data.activeUser.smartAccountAddress ? "Private voting account" : "Local account"}</strong>
+              <strong>{data.activeUser.smartAccountAddress ? "Demo voting account" : "Local account"}</strong>
               <span>Ready</span>
               <small>{data.activeUser.smartAccountAddress ?? "Local account only"}</small>
             </div>
@@ -3387,6 +3279,7 @@ export function AccountPageClient() {
                 </option>
               ))}
             </select>
+            <small>Joining a subgroup does not join you to the parent community. Each has its own membership.</small>
           </label>
           <label className="field-label">
             Description
@@ -3430,8 +3323,12 @@ export function AccountPageClient() {
                 <strong>{proposal.title}</strong>
                 <span>{proposal.status}</span>
                 <small>
-                  Under {compactCommunityLabel(parentById.get(proposal.parentId))} · Needs {proposal.thresholdPercent}% support ·{" "}
-                  {proposal.tally?.support ?? 0} support · {proposal.tally?.oppose ?? 0} oppose
+                  Under {compactCommunityLabel(parentById.get(proposal.parentId))} · Member approval needs at least{" "}
+                  {proposal.thresholdPercent}% support among votes cast and {proposal.quorumPercent}% turnout among eligible members.
+                </small>
+                <small>
+                  {proposal.tally ? `${proposal.tally.support} support · ${proposal.tally.oppose} oppose` : "Count unavailable"}.
+                  {" "}The demo operator can see your vote. Small counts can reveal it to others.
                 </small>
                 <div className="proposal-actions">
                   <button

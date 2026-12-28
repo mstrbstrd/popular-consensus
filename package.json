@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "pnpm --parallel --filter @pc/api --filter @pc/web dev",
     "dev:chain": "anvil --host 127.0.0.1 --port 8545",
+    "demo:local": "bash scripts/demo-local.sh",
     "db:generate": "DATABASE_URL=${DATABASE_URL:-postgresql://pc:pc@localhost:5432/popular_consensus} prisma generate --schema packages/db/prisma/schema.prisma",
     "db:migrate": "DATABASE_URL=${DATABASE_URL:-postgresql://pc:pc@localhost:5432/popular_consensus} prisma db push --schema packages/db/prisma/schema.prisma",
     "contracts:build": "pnpm --filter @pc/contracts build",

@@ -125,10 +125,10 @@ async function createArchivedQuestion(app: GrantApiServer) {
   }
   steps.push("duplicate-nullifier-rejected");
 
-  await post(app, `/polls/${pollId}/close`, {});
+  await post(app, `/polls/${pollId}/close`, { curator: "demo-curator", simulateDeadline: true });
   steps.push("poll-closed");
 
-  const tally = await post(app, `/polls/${pollId}/tally`, {});
+  const tally = await post(app, `/polls/${pollId}/tally`, { curator: "demo-curator" });
   const resultArtifactHash = stringAt(tally, "result.resultArtifactHash");
   steps.push("result-tallied");
 

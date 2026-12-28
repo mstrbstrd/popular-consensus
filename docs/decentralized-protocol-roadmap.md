@@ -125,8 +125,20 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 
 ## Current Focus
 
-Items 1, 2, 3, 4, 5, 6, 7, 8, and 10 are complete for the current milestone. Section 9 is almost complete: the app has a canonical appchain boundary, public action flows, Solidity modules for core flows, and a replayable public transaction feed.
+The checklist above records the earlier local milestone. Its checkmarks cover demonstrations. They do not establish that people can safely make a consequential decision here. Before recruiting participants, rehearse with fictional data using the [local launcher](../README.md#local-run).
 
-In plain terms, the MVP can now ask questions, gather private votes, publish result receipts, export community records, support forks, moderate discussion, track public review decisions, manage community rules, protect voting eligibility, publish rewards reports, and let independent readers replay public state.
+| Promise | What the local app now exercises | What remains open |
+| --- | --- | --- |
+| People choose where they belong | A subgroup can sit inside a larger group. Joining it grants no parent membership. A person explicitly selects at most one eligible subgroup per ballot. | Snapshot eligibility and terms, model revocable delegation and settle conflicting instructions with a fair appeal window. |
+| An answer and the fact of answering have different audiences | New votes stay off social feeds. The server restricts question records and strips counting keys from replies. | The server can still link people to answers. Audit old exports, logs, metadata, enrollment and all alternative read paths. |
+| A vote has a deadline | The API includes the closing instant. A guide can simulate time passing in the demo. Closing ends admission and leaves totals unavailable. | Establish independent evidence for on-time delivery, missing returns, clock disagreement and outages. |
+| Receiving, counting and publishing are different events | A second action posts a practice count. An incomplete or undersized count stays on hold. A group breakdown is suppressed if subtraction would isolate too few answers. | The same operator still counts and posts. Require independent review, a separate release decision for each audience and checks across overlapping releases. A threshold of one is only for fictional rehearsals. |
+| A result has limits | An advisory result can be challenged. Group proposals use exact thresholds and a tie has no winner. | Provide a free, private way to challenge exclusion or mistakes. Legacy demo stakes and immediate proposal decisions do not meet that bar. |
+| Communities can check the record | A local reader can replay published events. Access filters can leave some records out of a view. | Independent operators must show a common history or clearly report disagreement. A filtered view cannot certify completeness. |
+| People can ask ordinary questions and opt out of reuse | The feed, testing hub, discussion and separate rewards screens remain. | Test comprehension with people in a low-stakes setting. Validate separate consent, withdrawal and derived reports before considering paid access. |
 
-The final checkbox remains open until independent operators actually run the public testnet, publish evidence, and a maintainer records the launch summary. That launch package is documented in `docs/public-testnet-operator-runbook.md`, exposed at `GET /public/protocol/testnet-readiness`, and verified with `pnpm testnet:verify-attestations`.
+### Evidence for the next review
+
+Run `pnpm typecheck`, `pnpm test` and `pnpm e2e`. In an isolated database, also run `pnpm test:api:db` and `pnpm grant:api-replay`. The local account test uses `pnpm test:aa:local-chain` after deployment. `pnpm grant:chain-replay` uses an ephemeral chain.
+
+Keep [public testnet sign-off](public-testnet-maintainer-checklist.md) open until independent operators publish their own evidence. A successful local run cannot supply it.
