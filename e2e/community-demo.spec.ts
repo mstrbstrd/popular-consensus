@@ -98,12 +98,16 @@ async function switchAccount(page: Page, label: string) {
   await page.getByLabel("Test as").selectOption({ label });
 }
 
-test("shows the transit advisory poll demo", async ({ page, request }) => {
+test("shows fictional neighbourhood polls without the transit starter", async ({ page, request }) => {
   await resetPracticeData(request);
   await page.goto("/testing");
   const detail = page.locator(".detail");
   await expect(page.getByRole("heading", { name: "Try demo" })).toBeVisible();
-  await expect(page.locator(".sidebar").getByRole("button", { name: /p\/vancouver-transit/ })).toBeVisible();
+  await expect(page.locator(".sidebar").getByRole("button", { name: /p\/neighbourhood-square/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Should the geese have their own seat/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /What should we bring to the neighbourhood picnic/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Should our fictional co-op get quotes/ })).toBeVisible();
+  await expect(page.getByText(/car-free Sundays|Vancouver Transit/)).toHaveCount(0);
   await expect(page.locator(".community-hero .statusline").getByText("Community signal", { exact: true })).toBeVisible();
   await expect(detail.getByText("Waiting for review", { exact: true })).toBeVisible();
   await expect(detail.locator(".workflow-summary").getByRole("heading", { name: "Question check" })).toBeVisible();
@@ -111,7 +115,7 @@ test("shows the transit advisory poll demo", async ({ page, request }) => {
   await expect(page.getByText("This is a community signal: it shows where the community is leaning, without forcing an outside decision.")).toBeVisible();
 });
 
-test("runs the transit poll flow and handles duplicate voting in the UI", async ({ page, request }) => {
+test("runs the goose poll flow and handles duplicate voting in the UI", async ({ page, request }) => {
   await resetPracticeData(request);
   await page.goto("/testing");
   const detail = page.locator(".detail");
@@ -261,7 +265,7 @@ test("routes the social client pages around the testing hub", async ({ page, req
   await resetPracticeData(request);
 
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Seek the Wisdom of the Crowd." })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "What’s on your mind?" })).toBeVisible();
   await expect(page.locator(".site-nav").getByRole("link", { name: "My profile" })).toHaveCount(0);
   await expect(page.getByText(/This is a demo. Use made-up details/)).toBeVisible();
   await page.getByRole("link", { name: "Open feed" }).click();
@@ -270,9 +274,9 @@ test("routes the social client pages around the testing hub", async ({ page, req
   await page.getByRole("button", { name: "Ask a question" }).click();
   await expect(page.getByRole("heading", { name: "Log in to ask a question" })).toBeVisible();
   await page.getByRole("button", { name: "Close compose" }).click();
-  await page.getByRole("link", { name: /Should Vancouver pilot car-free Sundays/ }).click();
+  await page.getByRole("link", { name: /Should the geese have their own seat/ }).click();
   await expect(page).toHaveURL(/\/q\/question-/);
-  await expect(page.getByRole("heading", { name: /Should Vancouver pilot car-free Sundays/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /Should the geese have their own seat/ })).toBeVisible();
   await expect(page.locator("details").filter({ hasText: "Actions" }).locator("summary")).toBeVisible();
   await expect(page.locator("details").filter({ hasText: "Review the demo record" }).locator("summary")).toBeVisible();
   await expect(page.locator("details").filter({ hasText: "Rewards" }).locator("summary")).toBeVisible();
@@ -293,7 +297,7 @@ test("routes the social client pages around the testing hub", async ({ page, req
   await expect(page.getByRole("heading", { name: "Demo Proposer", exact: true })).toBeVisible();
   await expect(page.getByText("@demo_proposer")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Demo Proposer's questions" })).toBeVisible();
-  await expect(page.getByRole("button", { name: /Should Vancouver pilot car-free Sundays/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Should the geese have their own seat/ })).toBeVisible();
   await expect(page.getByRole("link", { name: "Log in to follow" })).toBeVisible();
 
   await page.goto("/login");
@@ -364,11 +368,12 @@ for (const resultMode of ["ShowBoth", "CommunitiesSignal"]) {
     const question = {
       id: "practice", communityId: "park", title: "Should we have a picnic?", authorityLevel: "Advisory",
       status: "Accepted", version: 1, challenges: [], answerSchemaId: "answer-binary-support-oppose",
-      poll: { id: "picnic", status: "Open" }, resultMode
+      poll: { id: "picnic", status: "Open" }, resultMode,
+      roundGroups: { status: "Announced", communityIds: ["bike"] }
     };
     const mocks: Record<string, unknown> = {
       "/auth/session": { user: { id: "member", displayName: "Member", username: "member" } },
-      "/communities": { communities: [child, { ...child, id: "other", isMember: false }, { ...child, id: "pending", registryStatus: "Pending" }] },
+      "/communities": { communities: [child, { ...child, id: "other", isMember: false }, { ...child, id: "pending", registryStatus: "Pending" }, { ...child, id: "late", name: "Late joiners" }] },
       "/discovery": { communities: [], topics: [], profiles: [], communityFollows: [], topicFollows: [] },
       "/questions": { questions: [question] },
       "/questions/practice": { question },
@@ -400,6 +405,37 @@ for (const resultMode of ["ShowBoth", "CommunitiesSignal"]) {
     const body = (await sent).postDataJSON();
     if (resultMode === "CommunitiesSignal") expect(body.representedCommunityId).toBe("bike");
     else expect(body).not.toHaveProperty("representedCommunityId");
+  });
+}
+
+for (const resultMode of ["PeopleVote", "ShowBoth"]) {
+  test(`holds the ${resultMode} ballot when announced round rules are unavailable`, async ({ page }) => {
+    const question = {
+      id: "held-practice", communityId: "park", title: "Should we plan a picnic?", authorityLevel: "Advisory",
+      status: "Accepted", version: 1, challenges: [], answerSchemaId: "answer-binary-support-oppose",
+      poll: { id: "held-picnic", status: "Open" }, resultMode,
+      roundGroups: { status: "Unavailable", communityIds: [] }
+    };
+    const mocks: Record<string, unknown> = {
+      "/auth/session": { user: { id: "member", displayName: "Member", username: "member" } },
+      "/communities": { communities: [] },
+      "/discovery": { communities: [], topics: [], profiles: [], communityFollows: [], topicFollows: [] },
+      "/questions": { questions: [question] },
+      "/questions/held-practice": { question }
+    };
+    await page.route("http://127.0.0.1:4001/**", async (route) => {
+      await route.fulfill({ json: mocks[new URL(route.request().url()).pathname] ?? {}, headers: {
+        "access-control-allow-origin": new URL(page.url()).origin,
+        "access-control-allow-credentials": "true",
+        "access-control-allow-methods": "GET,POST,OPTIONS",
+        "access-control-allow-headers": "content-type,authorization"
+      } });
+    });
+    await page.goto("/q/held-practice");
+    await expect(page.getByText("Voting is on hold while the announced rules are checked. Please try again later.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Vote support" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Vote oppose" })).toBeDisabled();
+    if (resultMode === "ShowBoth") await expect(page.getByLabel("Represented community")).toHaveCount(0);
   });
 }
 

@@ -1,57 +1,46 @@
-import Image from "next/image";
 import Link from "next/link";
-import { FlaskConical, Rss, UserPlus } from "lucide-react";
+import { ArrowUpRight, Rss, Sparkles, UsersRound, House } from "lucide-react";
 import { AppFrame } from "../components/AppFrame";
 import { IconLabel } from "../components/IconLabel";
-import logoMark from "../src/logo2026_nobackground.png";
 
 export default function Page() {
   return (
     <AppFrame active="home">
-      <section className="home-hero">
-        <div className="home-brand-signal">
-          <Image src={logoMark} alt="" priority />
-        </div>
-        <div className="home-copy">
-          <p className="eyebrow">Popular Consensus</p>
-          <h1>Seek the Wisdom of the Crowd.</h1>
-          <p>From the best picnic snack to the next bus route, what would you ask your neighbours?</p>
-          <div className="button-row">
-            <Link className="button-link" href="/feed">
-              <IconLabel icon={Rss}>Open feed</IconLabel>
+      <div className="home-page">
+        <section className="home-intro" aria-labelledby="home-title">
+          <p className="eyebrow">A town square for questions</p>
+          <h1 id="home-title">What’s on your mind?</h1>
+          <p className="home-description">Ask something playful, share an idea or find out where your community stands.</p>
+          <Link className="button-link home-primary" href="/feed">
+            <IconLabel icon={Rss}>Open feed</IconLabel>
+          </Link>
+          <small className="home-demo-note">This is a demo. Use made-up details and test accounts. The operator can see votes.</small>
+        </section>
+
+        <section className="home-examples" aria-labelledby="example-title">
+          <div className="home-examples-heading">
+            <h2 id="example-title">Start with a little curiosity</h2>
+            <p>Fictional polls to explore</p>
+          </div>
+          <div className="home-example-grid">
+            <Link className="home-example" href="/q/question-geese-demo">
+              <span className="home-example-kind"><IconLabel icon={Sparkles}>Just for fun</IconLabel></span>
+              <h3>Should the geese have their own seat at the neighbourhood picnic?</h3>
+              <span className="home-example-link">View question <ArrowUpRight aria-hidden="true" className="ui-icon" /></span>
             </Link>
-            <Link className="button-link secondary" href="/signup">
-              <IconLabel icon={UserPlus}>Create account</IconLabel>
+            <Link className="home-example" href="/q/question-picnic-demo">
+              <span className="home-example-kind"><IconLabel icon={UsersRound}>Make a plan</IconLabel></span>
+              <h3>What should we bring to the neighbourhood picnic?</h3>
+              <span className="home-example-link">View question <ArrowUpRight aria-hidden="true" className="ui-icon" /></span>
+            </Link>
+            <Link className="home-example" href="/q/question-repairs-demo">
+              <span className="home-example-kind"><IconLabel icon={House}>Life together</IconLabel></span>
+              <h3>Should our fictional co-op get quotes for roof repairs in stages?</h3>
+              <span className="home-example-link">View question <ArrowUpRight aria-hidden="true" className="ui-icon" /></span>
             </Link>
           </div>
-          <small className="home-demo-note">This is a demo. Use made-up details and test accounts. The operator can see votes.</small>
-        </div>
-      </section>
-      <section className="home-grid">
-        <Link className="home-tile" href="/feed">
-          <span>01</span>
-          <strong>
-            <IconLabel icon={Rss}>Questions</IconLabel>
-          </strong>
-          <small>
-            Find a conversation or start one in your community
-          </small>
-        </Link>
-        <Link className="home-tile" href="/signup">
-          <span>02</span>
-          <strong>
-            <IconLabel icon={UserPlus}>Create account</IconLabel>
-          </strong>
-          <small>Try signing in with a test passkey or wallet</small>
-        </Link>
-        <Link className="home-tile" href="/testing">
-          <span>03</span>
-          <strong>
-            <IconLabel icon={FlaskConical}>Try demo</IconLabel>
-          </strong>
-          <small>Switch roles, try a ballot and see how the count works</small>
-        </Link>
-      </section>
+        </section>
+      </div>
     </AppFrame>
   );
 }

@@ -108,6 +108,7 @@ A respondent must prove local demo eligibility before voting, and each vote must
 - Demo voting-pass issuance must allow only one active pass per holder, type, and issuer.
 - Private community votes require the voting-pass holder alias to be an active member.
 - A vote-specific duplicate blocker must prevent a second valid ballot from the same voting pass.
+- New rounds retain their announced terms and subgroup arrangement. New subgroups cannot join the advertised arrangement mid-round; reorganizing the directory cannot change an earlier subgroup signal. This is not an exact snapshot of eligible people or voting rights.
 
 Covered by:
 - privacy package tests
@@ -128,6 +129,8 @@ The UI and API must respect each voting step.
 - Closed or result-published votes must disable vote controls.
 - Result loading is available only once a result exists.
 - The UI must show clear voting state labels.
+- A changed, unsupported or missing round snapshot holds new ballot collection and result publication. A legacy round must not acquire invented opening terms.
+- A round with earlier answers cannot be reopened through a stale amendment or repeated acceptance.
 
 Covered by:
 - e2e poll lifecycle tests

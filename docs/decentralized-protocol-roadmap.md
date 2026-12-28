@@ -125,17 +125,37 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 
 ## Current Focus
 
+### 28 December · Protocol and first-visit review
+
+The [current review](mvp-protocol-review-2026-12-28.md) compares the MVP baseline `43ff134` with protocol draft `44a2ea2` on `spec/first-principles`. The draft remains unratified. This batch implements local safeguards and a clearer first visit; it does not adopt a decision mechanism or establish independent privacy.
+
+- `[x]` Simplify the homepage to one main action and three fictional example polls. Keep the full community directory and advanced discovery available on demand.
+- `[x]` Replace the transit starter with goose, picnic and staged-repair examples. Supersede only an untouched legacy fixture, preserve its records, and leave any used history unchanged.
+- `[x]` Freeze each newly opened round's question version, sponsorship, audience, effect, deadline, privacy threshold and subgroup arrangement. Hold changed/unverifiable terms; do not invent snapshots for legacy open rounds.
+- `[x]` Prevent a stale amendment or second acceptance from reopening a round and carrying earlier answers onto changed terms. Recheck the round when admitting a ballot and publishing its count.
+- `[x]` Restrict ballot subgroup choices to the announced arrangement and current membership. Directory changes cannot rewrite an already cast subgroup signal.
+- `[x]` Hold new derived reports and buyer grants until permission for every included contribution can be established. Matching turnout and opt-in counts cannot grant permission. Withdrawal leaves existing earned claims available.
+- `[ ]` Establish the exact eligible voting-right set and replacement/revocation rules for a round, without exposing a roster or creating a cross-context identity index.
+- `[ ]` Add authorized read-only submission checks and request-scoped retries, distinguishing local acceptance from independently verified inclusion.
+- `[ ]` Provide a free, confidential review route with independently assigned reviewers and preserved filing times.
+- `[ ]` Establish independent reception coverage, outage recovery and continued operation across separately controlled providers.
+- `[ ]` Establish contribution-specific use authorization and joint disclosure review before enabling report sharing. Review legacy delivery paths, benefit entitlement, retention and overlapping releases separately.
+
+The independent-operator and first-time-reader gates remain open. No north-star change is needed for these local corrections. Any proposal to weaken a promised right, charge for appeal or turn a sample into a mandate must return to the project owner.
+
+### Earlier milestone and remaining evidence
+
 The checklist above records the earlier local milestone. Its checkmarks cover demonstrations. They do not establish that people can safely make a consequential decision here. Before recruiting participants, rehearse with fictional data using the [local launcher](../README.md#local-run).
 
 | Promise | What the local app now exercises | What remains open |
 | --- | --- | --- |
-| People choose where they belong | A subgroup can sit inside a larger group. Joining it grants no parent membership. A person explicitly selects at most one eligible subgroup per ballot. | Snapshot eligibility and terms, model revocable delegation and settle conflicting instructions with a fair appeal window. |
+| People choose where they belong | Joining a subgroup grants no parent membership. A person explicitly selects at most one announced eligible subgroup per ballot. The round's terms and subgroup arrangement are fixed at opening. | Establish exact voting-right eligibility and recovery, model revocable delegation and settle conflicting instructions with a fair appeal window. |
 | An answer and the fact of answering have different audiences | New votes stay off social feeds. The server restricts question records and strips counting keys from replies. | The server can still link people to answers. Audit old exports, logs, metadata, enrollment and all alternative read paths. |
 | A vote has a deadline | The API includes the closing instant. A guide can simulate time passing in the demo. Closing ends admission and leaves totals unavailable. | Establish independent evidence for on-time delivery, missing returns, clock disagreement and outages. |
 | Receiving, counting and publishing are different events | A second action posts a practice count. An incomplete or undersized count stays on hold. A group breakdown is suppressed if subtraction would isolate too few answers. | The same operator still counts and posts. Require independent review, a separate release decision for each audience and checks across overlapping releases. A threshold of one is only for fictional rehearsals. |
 | A result has limits | An advisory result can be challenged. Group proposals use exact thresholds and a tie has no winner. | Provide a free, private way to challenge exclusion or mistakes. Legacy demo stakes and immediate proposal decisions do not meet that bar. |
 | Communities can check the record | A local reader can replay published events. Access filters can leave some records out of a view. | Independent operators must show a common history or clearly report disagreement. A filtered view cannot certify completeness. |
-| People can ask ordinary questions and opt out of reuse | The feed, testing hub, discussion and separate rewards screens remain. | Test comprehension with people in a low-stakes setting. Validate separate consent, withdrawal and derived reports before considering paid access. |
+| People can ask ordinary questions and opt out of reuse | A simpler homepage and feed introduce three fictional polls. Consent and withdrawal remain separate. New report sharing is held; withdrawal does not cancel already created earned claims. | Test comprehension with first-time readers. Establish permission coverage, separate disclosure review and historical benefit entitlement before considering paid access. |
 
 ### Evidence for the next review
 

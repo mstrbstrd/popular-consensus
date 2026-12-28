@@ -88,6 +88,7 @@ export function AppFrame({ active = "home", children }: AppFrameProps) {
             {navItems.map((item) => (
               <Link
                 key={item.href}
+                aria-current={active === item.key ? "page" : undefined}
                 className={active === item.key ? "active" : ""}
                 href={item.href}
                 onClick={() => setIsMenuOpen(false)}

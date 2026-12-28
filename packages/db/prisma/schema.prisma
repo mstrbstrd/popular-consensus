@@ -516,6 +516,8 @@ model Poll {
   credentialSchemaId    String
   privacyThreshold      Int      @default(1)
   resultChallengeEndsAt DateTime
+  roundSnapshotJson     String?
+  roundSnapshotHash     String?
   createdAt             DateTime @default(now())
   question              Question @relation(fields: [questionId], references: [id])
   tallyKeySetup         TallyKeySetup? @relation(fields: [tallyKeySetupId], references: [id])

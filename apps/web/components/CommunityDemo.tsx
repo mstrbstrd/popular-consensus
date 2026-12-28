@@ -139,6 +139,7 @@ type Question = {
   topicIds?: string[];
   createdAt?: string;
   closesAt?: string;
+  roundGroups?: { status: "Announced" | "Unavailable"; communityIds: string[] };
   community?: Community | null;
   poll?: {
     id: string;
@@ -272,13 +273,13 @@ async function fetchCommunities(userId: string): Promise<Community[]> {
   return communities;
 }
 
-export function TransitDemo() {
+export function CommunityDemo() {
   const [users, setUsers] = useState<UserAccount[]>([]);
   const [activeUserId, setActiveUserId] = useState("");
   const [communities, setCommunities] = useState<Community[]>([]);
   const [selectedCommunityId, setSelectedCommunityId] = useState("community-vancouver");
   const [questions, setQuestions] = useState<Question[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>("question-geese-demo");
   const [credential, setCredential] = useState<{ credentialId: string; credentialSecret: string } | null>(null);
   const [result, setResult] = useState<unknown>(null);
   const [message, setMessage] = useState("Choose a community or ask a question.");
@@ -670,7 +671,7 @@ export function TransitDemo() {
     await refreshQuestions(community.id, activeUser?.id ?? "");
     setMessage(
       community.visibility === "Private"
-        ? `${community.name} is private. Only active members can see and ask questions.`
+        ? `${community.name} is shown to member accounts in this demo. Anyone here can join or switch accounts; use fictional details.`
         : `${community.name} questions loaded.`
     );
   }
@@ -1177,12 +1178,16 @@ export function TransitDemo() {
             />
             <select
               aria-label="Community visibility"
+              aria-describedby={newCommunity.visibility === "Private" ? "demo-community-privacy" : undefined}
               value={newCommunity.visibility}
               onChange={(event) => setNewCommunity((current) => ({ ...current, visibility: event.target.value as "Public" | "Private" }))}
             >
               <option value="Public">Public</option>
               <option value="Private">Private</option>
             </select>
+            {newCommunity.visibility === "Private" ? (
+              <small className="action-hint" id="demo-community-privacy">Demo privacy is limited: anyone here can join or switch accounts. Use fictional details even in a private community.</small>
+            ) : null}
             <button type="submit" disabled={!activeUser || actionPending} title={!activeUser ? "Choose or create an account first." : undefined}>
               <IconLabel icon={UsersRound}>Start community</IconLabel>
             </button>

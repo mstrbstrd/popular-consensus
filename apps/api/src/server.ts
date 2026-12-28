@@ -1,5 +1,7 @@
 import cors from "@fastify/cors";
 import { pathToFileURL } from "node:url";
+import { assessContributionUse } from "./contribution-use";
+import { createPollRoundSnapshot, readPollRoundSnapshot, type PollRoundSnapshot } from "./poll-round";
 import { getAddress, verifyMessage, type Hex } from "viem";
 import {
   buildArtifactManifest,
@@ -392,7 +394,7 @@ export function buildServer() {
   const app = Fastify({ logger: config.devMode, disableRequestLogging: true });
   // Poll and key setup records can also appear nested inside questions or exports.
   app.setReplySerializer((payload) =>
-    JSON.stringify(payload, (key, value) => (key === "tallyPrivateKeyPem" || key === "demoPrivateKeyPem" ? undefined : value))
+    JSON.stringify(payload, (key, value) => (["tallyPrivateKeyPem", "demoPrivateKeyPem", "roundSnapshotJson"].includes(key) ? undefined : value))
   );
   const artifactStore = createFileArtifactStorage(config.artifactDir);
   void app.register(cors, { origin: config.corsOrigin, credentials: true });
@@ -1307,7 +1309,7 @@ export function buildServer() {
         include: {
           memberships: true,
           membershipSources: directSourceSelection,
-          _count: { select: { questions: { where: readableQuestionWhere(userId) } } }
+          _count: { select: { questions: { where: { AND: [readableQuestionWhere(userId), { status: { not: "Superseded" } }] } } } }
         }
       }),
       prisma.community.count({ where })
@@ -1647,7 +1649,7 @@ export function buildServer() {
         memberships: true,
         membershipSources: directSourceSelection,
         follows: true,
-        _count: { select: { questions: { where: readableQuestionWhere(userId) } } }
+        _count: { select: { questions: { where: { AND: [readableQuestionWhere(userId), { status: { not: "Superseded" } }] } } } }
       }
     });
     return {
@@ -1808,7 +1810,7 @@ export function buildServer() {
         memberships: true,
         membershipSources: directSourceSelection,
         follows: true,
-        _count: { select: { questions: { where: readableQuestionWhere(userId) } } }
+        _count: { select: { questions: { where: { AND: [readableQuestionWhere(userId), { status: { not: "Superseded" } }] } } } }
       }
     });
     const visibleCommunities = communities.map(withDirectMembers).filter(
@@ -1819,7 +1821,7 @@ export function buildServer() {
     const visibleCommunityIds = visibleCommunities.map((community) => community.id);
     const [questions, communityFollows, topicFollows, allTopicFollows] = await Promise.all([
       prisma.question.findMany({
-        where: { AND: [readableQuestionWhere(userId), { communityId: { in: visibleCommunityIds } }] },
+        where: { AND: [readableQuestionWhere(userId), { status: { not: "Superseded" } }, { communityId: { in: visibleCommunityIds } }] },
         select: { topicIds: true, communityId: true }
       }),
       userId
@@ -1882,7 +1884,9 @@ export function buildServer() {
     const followedTopicIds = followedTopics.map((follow) => follow.topicId);
     // The global feed is identical for all viewers, even members of a private group.
     const feedViewerId = query.mode === "global" ? undefined : viewerId;
-    const baseReadableWhere = readableQuestionWhere(feedViewerId);
+    const baseReadableWhere: Prisma.QuestionWhereInput = {
+      AND: [readableQuestionWhere(feedViewerId), { status: { not: "Superseded" } }]
+    };
 
     let questionWhere: Prisma.QuestionWhereInput = {};
     let activityWhere: Prisma.ActivityFeedItemWhereInput = { audience: "Public" };
@@ -2245,13 +2249,6 @@ export function buildServer() {
       previousHash: question.bodyHash,
       newHash: hashJson({ questionId, status: "Open" })
     });
-    const pollOpenedEvent = prepareProtocolEvent({
-      eventType: "PollOpened",
-      subjectId: questionId,
-      actor: input.curator,
-      previousHash: null,
-      newHash: hashJson({ questionId, pollId: question.poll.id })
-    });
     const proposalBondSettledEvent = prepareProtocolEvent({
       eventType: "BondSettled",
       subjectId: question.proposalBondId,
@@ -2261,12 +2258,36 @@ export function buildServer() {
     });
 
     const updated = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "Question" WHERE "id" = ${questionId} FOR UPDATE`;
+      const current = await tx.question.findUniqueOrThrow({
+        where: { id: questionId }, include: { poll: true, challenges: true, challengeAppeals: true }
+      });
+      if (!current.poll || current.poll.status !== "Configured" || current.poll.roundSnapshotHash ||
+          !["Submitted", "Accepted"].includes(current.status) || current.version !== question.version ||
+          Date.now() > current.closesAt.getTime() ||
+          current.challenges.some((challenge) => challenge.ruling === "Pending") ||
+          current.challengeAppeals.some((appeal) => appeal.status === "Pending") ||
+          await tx.ballot.count({ where: { pollId: current.poll.id } }) > 0) return null;
+      const children = current.communityId && normalizePollResultMode(current.resultMode) !== "PeopleVote"
+        ? await tx.community.findMany({
+            where: { parentId: current.communityId, registryStatus: "Active" },
+            select: { id: true, slug: true, name: true, path: true }
+          })
+        : [];
+      const round = createPollRoundSnapshot(current, current.poll.privacyThreshold, children);
+      const pollOpenedEvent = prepareProtocolEvent({
+        eventType: "PollOpened", subjectId: questionId, actor: input.curator, previousHash: null,
+        newHash: round.hash
+      });
       const protocolEvents = [
         await ingestProtocolEvent(tx, questionAcceptedEvent),
         await ingestProtocolEvent(tx, pollOpenedEvent),
         await ingestProtocolEvent(tx, proposalBondSettledEvent)
       ];
-      await tx.poll.update({ where: { id: question.poll!.id }, data: { status: "Open" } });
+      await tx.poll.update({
+        where: { id: current.poll.id },
+        data: { status: "Open", roundSnapshotJson: round.json, roundSnapshotHash: round.hash }
+      });
       await tx.bond.updateMany({
         where: { id: question.proposalBondId, status: "Escrowed" },
         data: {
@@ -2283,6 +2304,7 @@ export function buildServer() {
       for (const protocolEvent of protocolEvents) await recordProtocolCommitments(protocolEvent, tx);
       return accepted;
     });
+    if (!updated) return reply.code(409).send({ error: "Question is no longer ready for acceptance" });
     await addReputation(input.curator, "JurorService", governance.jurorRewardWeight, questionId);
     return { question: enrichQuestion(updated), poll: updated.poll };
   });
@@ -2574,6 +2596,14 @@ export function buildServer() {
       })
     );
     const updated = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "Question" WHERE "id" = ${questionId} FOR UPDATE`;
+      const current = await tx.question.findUniqueOrThrow({ where: { id: questionId }, include: { poll: true, challenges: true } });
+      if (!["Submitted", "Challenged", "Amendment"].includes(current.status) ||
+          current.version !== question.version || current.bodyHash !== previousHash ||
+          !current.poll || current.poll.status !== "Configured" || current.poll.roundSnapshotHash ||
+          await tx.ballot.count({ where: { pollId: current.poll.id } }) > 0 ||
+          hashJson(current.challenges.filter((challenge) => challenge.ruling === "Pending").map((challenge) => challenge.id).sort()) !==
+            hashJson(pendingChallenges.map((challenge) => challenge.id).sort())) return null;
       await storeArtifact(bodyArtifact, "question-body", tx);
       const protocolEvents = [await ingestProtocolEvent(tx, questionAmendedEvent)];
       for (const settledChallengeBondEvent of settledChallengeBondEvents) {
@@ -2599,6 +2629,7 @@ export function buildServer() {
       for (const protocolEvent of protocolEvents) await recordProtocolCommitments(protocolEvent, tx);
       return amended;
     });
+    if (!updated) return reply.code(409).send({ error: "The question changed or voting opened. Start a newly reviewed question before changing its terms." });
     await addReputation(input.proposer, "AcceptedAmendment", governance.acceptedAmendmentReputation, questionId);
     return { question: updated, bodyArtifact };
   });
@@ -3103,6 +3134,8 @@ export function buildServer() {
       const poll = await prisma.poll.findUnique({ where: { id: pollId }, include: { question: true } });
       if (!poll) return reply.code(404).send({ error: "Poll not found" });
       if (!votingOpenAt(poll, receivedAt)) return reply.code(409).send({ error: "Poll is not open" });
+      const round = readPollRoundSnapshot(poll);
+      if (!round) return reply.code(409).send({ error: "The announced rules for this round could not be verified. Voting is on hold." });
       if (!(await ensureCommunityProtocolWritable(poll.question.communityId, reply))) return;
 
       const group = await prisma.anonymousEligibilityGroup.findUnique({ where: { id: input.anonymousProof.groupId } });
@@ -3121,6 +3154,9 @@ export function buildServer() {
         return reply.code(403).send({ error: "Anonymous eligibility group is not scoped to this poll community" });
       }
       if (representedCommunity) {
+        if (!round.children.some((child) => child.id === representedCommunity.id)) {
+          return reply.code(409).send({ error: "This subgroup was not part of the announced round. Choose an eligible subgroup or speak only for yourself." });
+        }
         // The proof only covers the named child. It cannot establish access
         // to a restricted parent question as well.
         if (!(await canReadQuestion(poll.question, undefined))) {
@@ -3238,6 +3274,8 @@ export function buildServer() {
     const credential = await prisma.credential.findUnique({ where: { id: demoInput.credentialId } });
     if (!poll || !credential) return reply.code(404).send({ error: "Vote or voting pass not found" });
     if (!votingOpenAt(poll, receivedAt)) return reply.code(409).send({ error: "Voting is not open" });
+    const round = readPollRoundSnapshot(poll);
+    if (!round) return reply.code(409).send({ error: "The announced rules for this round could not be verified. Voting is on hold." });
     const registryError = await credentialRegistryError(credential);
     if (registryError) return reply.code(403).send({ error: registryError });
     const trustError = await communityCredentialTrustError(poll.question.communityId, credential);
@@ -3261,6 +3299,9 @@ export function buildServer() {
       : null;
     if (demoInput.representedCommunityId && !representedCommunity) return reply.code(404).send({ error: "Represented community not found" });
     if (representedCommunity) {
+      if (!round.children.some((child) => child.id === representedCommunity.id)) {
+        return reply.code(409).send({ error: "This subgroup was not part of the announced round. Choose an eligible subgroup or speak only for yourself." });
+      }
       if (representedCommunity.registryStatus !== "Active") return reply.code(409).send({ error: "Represented community is not active" });
       if (!poll.question.communityId || representedCommunity.parentId !== poll.question.communityId) {
         return reply.code(403).send({ error: "Represented community must be a direct child of this poll community" });
@@ -3627,6 +3668,8 @@ export function buildServer() {
     }
     if (!(await requireCommunityCurator(poll.question.communityId, body.curator, reply, request))) return;
     if (poll.status !== "Closed") return reply.code(409).send({ error: "Poll must be closed before tallying" });
+    const round = readPollRoundSnapshot(poll);
+    if (!round) return reply.code(409).send({ error: "The announced rules for this round could not be verified. Results are on hold." });
     if (!(await ensureCommunityProtocolWritable(poll.question.communityId, reply))) return;
     const payloads = poll.ballots.map((ballot) => JSON.parse(ballot.encryptedPayloadJson) as EncryptedBallotPayload);
     const answerSchema = getAnswerSchema(poll.question.answerSchemaId);
@@ -3665,6 +3708,7 @@ export function buildServer() {
     const individualResultHash = hashJson(individualResult);
     const communityBlockResult = await buildCommunityBlockResult({
       communityId: poll.question.communityId,
+      directChildren: round.children,
       resultMode: normalizePollResultMode(poll.question.resultMode),
       ballots: poll.ballots,
       answerSchema,
@@ -3757,6 +3801,7 @@ export function buildServer() {
         pollId,
         questionId: poll.questionId,
         ...productionSlicePublication?.artifactFields,
+        roundSnapshotHash: poll.roundSnapshotHash,
         authorityLevel: poll.question.authorityLevel,
         adoptionPolicyId: poll.question.adoptionPolicyId,
         answerSchema,
@@ -3828,6 +3873,10 @@ export function buildServer() {
       newHash: resultArtifact.hash
     });
     const result = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "Question" WHERE "id" = ${poll.questionId} FOR UPDATE`;
+      const current = await tx.poll.findUnique({ where: { id: pollId }, include: { question: true } });
+      if (!current || current.question.status !== "Closed" || current.roundSnapshotHash !== poll.roundSnapshotHash ||
+          !readPollRoundSnapshot(current) || await tx.ballot.count({ where: { pollId } }) !== poll.ballots.length) return null;
       const publishing = await tx.poll.updateMany({ where: { id: pollId, status: "Closed" }, data: { status: "ResultPublished" } });
       if (publishing.count !== 1) return null;
       const protocolEvent = await ingestProtocolEvent(tx, resultPublishedEvent);
@@ -5629,6 +5678,7 @@ export function buildServer() {
     const claimViews = claims.map(toDataUnionClaimResponse);
     const activePolicy = activeDataUnionPolicy(policyViews);
     return {
+      reuseStatus: assessContributionUse({ operation: "CreateDerivedReport" }),
       protocol: buildDataUnionProtocol(communityId, activePolicy, policyViews, consentViews, productViews, accessGrantViews, buyerViews, settlementViews, claimViews),
       communityId,
       activePolicy,
@@ -5895,102 +5945,7 @@ export function buildServer() {
     if (!["Published", "Finalized", "Corrected"].includes(result.finalStatus)) {
       return reply.code(409).send({ error: "Only published or finalized aggregate results can become data-union products" });
     }
-    const activeConsentCount = await prisma.dataUnionConsent.count({
-      where: { communityId, policyId: policy.id, status: "Active", scope: "AggregateAnalytics" }
-    });
-    const cohortSize = Math.min(result.turnout, activeConsentCount);
-    if (cohortSize < policy.minimumCohortSize) {
-      return reply.code(409).send({
-        error: "Data-union product does not meet the policy cohort threshold",
-        cohortSize,
-        minimumCohortSize: policy.minimumCohortSize,
-        resultTurnout: result.turnout,
-        activeConsentCount
-      });
-    }
-
-    const productId = `data-union-product-${nanoid(10)}`;
-    const descriptionHash = hashJson({ description: input.description });
-    const methodologyHash = hashJson({ methodology: input.methodology });
-    const privacyReport = {
-      productId,
-      communityId,
-      policyId: policy.id,
-      resultId: result.id,
-      productType: input.productType,
-      minimumCohortSize: policy.minimumCohortSize,
-      cohortSize,
-      resultTurnout: result.turnout,
-      activeConsentCount,
-      sourceResultPrivacyReportHash: result.privacyReportHash,
-      rawBallotsIncluded: false,
-      identifiableResponsesIncluded: false,
-      notes: input.privacyNotes
-    };
-    const privacyReportHash = hashJson(privacyReport);
-    const dataProductArtifact = await artifactStore.write(
-      withArtifactSchema("data-union-product", {
-        productId,
-        communityId,
-        policyId: policy.id,
-        resultId: result.id,
-        pollId: result.pollId,
-        questionId: result.poll.questionId,
-        productType: input.productType,
-        title: input.title,
-        description: input.description,
-        descriptionHash,
-        methodology: input.methodology,
-        methodologyHash,
-        aggregateResultReferences: {
-          resultArtifactHash: result.resultArtifactHash,
-          aggregateCountsHash: result.aggregateCountsHash,
-          tallyProofHash: result.tallyProofHash,
-          tallyPublicationProofHash: result.tallyPublicationProofHash,
-          privacyReportHash: result.privacyReportHash
-        },
-        privacyReport,
-        privacyReportHash,
-        cohortSize,
-        minimumCohortSize: policy.minimumCohortSize,
-        revenueSplit: parseDataUnionRevenueSplit(policy.revenueSplitJson),
-        pricePc: input.pricePc,
-        publishedBy: input.steward
-      })
-    );
-    await storeArtifact(dataProductArtifact, "data-union-product");
-    const productPublishedEvent = prepareProtocolEvent({
-      eventType: "DataUnionProductPublished",
-      subjectId: productId,
-      actor: input.steward,
-      previousHash: result.resultArtifactHash,
-      newHash: dataProductArtifact.hash
-    });
-    const product = await prisma.$transaction(async (tx) => {
-      const protocolEvent = await ingestProtocolEvent(tx, productPublishedEvent);
-      const created = await tx.dataUnionProduct.create({
-        data: {
-          id: productId,
-          communityId,
-          policyId: policy.id,
-          resultId: result.id,
-          productType: input.productType,
-          title: input.title,
-          descriptionHash,
-          dataProductHash: dataProductArtifact.hash,
-          privacyReportHash,
-          methodologyHash,
-          minimumCohortSize: policy.minimumCohortSize,
-          cohortSize,
-          pricePc: input.pricePc,
-          status: "Published",
-          createdBy: input.steward
-        }
-      });
-      await recordProtocolCommitments(protocolEvent, tx);
-      return created;
-    });
-    return { product: toDataUnionProductResponse(product), productArtifact: dataProductArtifact };
+    return reply.code(409).send(assessContributionUse({ operation: "CreateDerivedReport" }));
   });
 
   app.post("/communities/:communityId/data-union/buyers", async (request, reply) => {
@@ -6081,67 +6036,7 @@ export function buildServer() {
     if (buyer.buyerType !== input.buyerType) return reply.code(409).send({ error: "Data-union buyer type does not match the approved buyer record" });
     if (!buyer.allowedProductTypes.includes(product.productType)) return reply.code(409).send({ error: "Approved buyer is not eligible for this product type" });
     if (buyer.licenseTemplate !== input.licenseTemplate) return reply.code(409).send({ error: "Access grant license template does not match the approved buyer license" });
-    const paymentPc = input.paymentPc ?? product.pricePc;
-    const split = splitDataUnionPayment(paymentPc, parseDataUnionRevenueSplit(product.policy.revenueSplitJson));
-    const grantId = `data-union-access-${nanoid(10)}`;
-    const purposeHash = hashJson({ accessPurpose: input.accessPurpose });
-    const licenseHash = hashJson({ license: input.license });
-    const accessArtifact = await artifactStore.write(
-      withArtifactSchema("data-union-access-grant", {
-        grantId,
-        communityId,
-        productId,
-        buyerId: input.buyerId,
-        buyerType: input.buyerType,
-        accessPurpose: input.accessPurpose,
-        purposeHash,
-        licenseTemplate: input.licenseTemplate,
-        license: input.license,
-        licenseHash,
-        paymentPc,
-        revenueSplit: parseDataUnionRevenueSplit(product.policy.revenueSplitJson),
-        treasuryPc: split.treasuryPc,
-        participantPoolPc: split.participantPoolPc,
-        pollAuthorRoyaltyPc: split.pollAuthorRoyaltyPc,
-        operatorPoolPc: split.operatorPoolPc,
-        productHash: product.dataProductHash,
-        grantedBy: input.steward
-      })
-    );
-    await storeArtifact(accessArtifact, "data-union-access-grant");
-    const accessGrantedEvent = prepareProtocolEvent({
-      eventType: "DataUnionAccessGranted",
-      subjectId: grantId,
-      actor: input.steward,
-      previousHash: product.dataProductHash,
-      newHash: accessArtifact.hash
-    });
-    const grant = await prisma.$transaction(async (tx) => {
-      const protocolEvent = await ingestProtocolEvent(tx, accessGrantedEvent);
-      const created = await tx.dataUnionAccessGrant.create({
-        data: {
-          id: grantId,
-          communityId,
-          productId,
-          buyerId: input.buyerId,
-          buyerType: input.buyerType,
-          purposeHash,
-          licenseTemplate: input.licenseTemplate,
-          licenseHash,
-          paymentPc,
-          treasuryPc: split.treasuryPc,
-          participantPoolPc: split.participantPoolPc,
-          pollAuthorRoyaltyPc: split.pollAuthorRoyaltyPc,
-          operatorPoolPc: split.operatorPoolPc,
-          accessHash: accessArtifact.hash,
-          status: "Active",
-          grantedBy: input.steward
-        }
-      });
-      await recordProtocolCommitments(protocolEvent, tx);
-      return created;
-    });
-    return { accessGrant: toDataUnionAccessGrantResponse(grant), accessArtifact };
+    return reply.code(409).send(assessContributionUse({ operation: "GrantDerivedReportAccess" }));
   });
 
   app.post("/communities/:communityId/data-union/access-grants/:grantId/settlements", async (request, reply) => {
@@ -11898,9 +11793,12 @@ function votingOpenAt(poll: { status: string; question: { status: string; opensA
 // A close must wait for admitted ballots. A vote that loses this race cannot append to a closed set.
 async function lockOpenPoll(tx: Prisma.TransactionClient, pollId: string) {
   const rows = await tx.$queryRaw<{ id: string }[]>`
-    SELECT "id" FROM "Poll" WHERE "id" = ${pollId} AND "status" = 'Open' FOR SHARE
+    SELECT p."id" FROM "Poll" p JOIN "Question" q ON q."id" = p."questionId"
+    WHERE p."id" = ${pollId} AND p."status" = 'Open' FOR SHARE OF p, q
   `;
-  return rows.length === 1;
+  if (rows.length !== 1) return false;
+  const current = await tx.poll.findUnique({ where: { id: pollId }, include: { question: true } });
+  return Boolean(current && current.question.status === "Open" && readPollRoundSnapshot(current));
 }
 
 async function requireCommunityCurator(communityId: string | null, userId: string, reply: FastifyReply, request?: FastifyRequest) {
@@ -12482,6 +12380,7 @@ async function finishChildProposal(
 
 async function buildCommunityBlockResult(input: {
   communityId: string | null;
+  directChildren: PollRoundSnapshot["children"];
   resultMode: PollResultMode;
   ballots: Array<{
     representedCommunityId: string | null;
@@ -12492,13 +12391,7 @@ async function buildCommunityBlockResult(input: {
   tallyPrivateKeyPem: string;
   privacyThreshold: number;
 }) {
-  const directChildren = input.communityId && input.resultMode !== "PeopleVote"
-    ? await prisma.community.findMany({
-        where: { parentId: input.communityId, registryStatus: "Active" },
-        orderBy: { name: "asc" },
-        select: { id: true, slug: true, name: true, path: true }
-      })
-    : [];
+  const directChildren = input.resultMode !== "PeopleVote" ? input.directChildren : [];
   const childrenById = new Map(directChildren.map((child) => [child.id, child]));
   const grouped = new Map<string, EncryptedBallotPayload[]>();
   for (const ballot of input.ballots) {
@@ -12571,7 +12464,9 @@ export function primaryChoiceFromCounts(counts: Record<string, number>) {
 }
 
 async function questionFeedWhere(communityId: string | undefined, userId: string | undefined, reply: FastifyReply) {
-  const readableWhere = readableQuestionWhere(userId);
+  const readableWhere: Prisma.QuestionWhereInput = {
+    AND: [readableQuestionWhere(userId), { status: { not: "Superseded" } }]
+  };
   if (communityId) {
     const community = await prisma.community.findUnique({ where: { id: communityId }, select: { id: true } });
     if (!community) {
@@ -13426,8 +13321,18 @@ function timeMs(value: Date | string | number): number {
   return value instanceof Date ? value.getTime() : new Date(value).getTime();
 }
 
-function enrichQuestion<T extends { answerSchemaId: string }>(question: T): T & { answerSchema: ReturnType<typeof getAnswerSchema> } {
-  return { ...question, answerSchema: getAnswerSchema(question.answerSchemaId) };
+function enrichQuestion<T extends { answerSchemaId: string }>(question: T) {
+  const row = question as T & { poll?: Omit<Parameters<typeof readPollRoundSnapshot>[0], "question"> | null };
+  const round = row.poll
+    ? readPollRoundSnapshot({ ...row.poll, question: question as unknown as Parameters<typeof readPollRoundSnapshot>[0]["question"] })
+    : null;
+  return {
+    ...question, answerSchema: getAnswerSchema(question.answerSchemaId),
+    roundGroups: {
+      status: round ? "Announced" as const : "Unavailable" as const,
+      communityIds: round?.children.map((child) => child.id) ?? []
+    }
+  };
 }
 
 function safeAnswerSchema(answerSchemaId: string) {

@@ -1,9 +1,40 @@
-import { prisma } from "@pc/db";
+import { prisma, type Prisma } from "@pc/db";
 import { createFileArtifactStorage, hashJson, withArtifactSchema } from "@pc/artifacts";
 import { createCoordinatorKeypair } from "@pc/privacy";
 import { config } from "./config";
 
 const artifactStore = createFileArtifactStorage(config.artifactDir);
+
+const legacyTransitBody = {
+  title: "Should Vancouver pilot car-free Sundays on Commercial Drive?",
+  body: "A city resident advisory poll on whether to pilot car-free Sundays on Commercial Drive for one summer season."
+};
+const gooseBody = {
+  title: "Should the geese have their own seat at the neighbourhood picnic?",
+  body: "An entirely fictional picnic committee is considering a ceremonial seat for the local geese. Would you support the idea? This playful practice poll makes no real decision."
+};
+const demoSponsor = {
+  sponsor: "Popular Consensus fictional neighbourhood demo",
+  disclosure: "Made-up examples for local practice. No real sponsor, payment or decision-making authority."
+};
+const additionalExamples = [
+  {
+    id: "question-picnic-demo",
+    pollId: "poll-picnic-demo",
+    title: "What should we bring to the neighbourhood picnic?",
+    body: "Suggest one snack, game or small comfort for a fictional neighbourhood picnic. Use made-up answers; this demo does not organize a real event. Written answers are counted, not automatically published as a list.",
+    answerSchemaId: "answer-short-text",
+    topicIds: ["picnic", "community-life"]
+  },
+  {
+    id: "question-repairs-demo",
+    pollId: "poll-repairs-demo",
+    title: "Should our fictional co-op get quotes for roof repairs in stages?",
+    body: "A fictional housing co-op is exploring whether to compare quotes for repairing its roof in stages. This public practice question asks for opinions only; it cannot authorize work, increase rent or speak for real residents.",
+    answerSchemaId: "answer-yes-no",
+    topicIds: ["housing", "community-life"]
+  }
+];
 
 const BC_MUNICIPALITIES = [
   { id: "community-bc-100-mile-house", slug: "100-mile-house", name: "100 Mile House", type: "District" },
@@ -172,15 +203,12 @@ const BC_MUNICIPALITIES = [
 export async function ensureSeedData() {
   // The proposal bond is the last seed record. Restarting cannot reopen a closed poll
   // or silently restore membership a participant left during a rehearsal.
-  if (await prisma.bond.findUnique({ where: { id: "bond-demo-proposal" }, select: { id: true } })) return;
-  const body = {
-    title: "Should Vancouver pilot car-free Sundays on Commercial Drive?",
-    body: "A city resident advisory poll on whether to pilot car-free Sundays on Commercial Drive for one summer season."
-  };
-  const sponsor = {
-    sponsor: "Popular Consensus local transit demo fund",
-    disclosure: "Demo-only sponsor disclosure. No real-world authority is implied."
-  };
+  if (await prisma.bond.findUnique({ where: { id: "bond-demo-proposal" }, select: { id: true } })) {
+    await refreshDemoExamples();
+    return;
+  }
+  const body = { ...gooseBody, answerSchemaId: "answer-binary-support-oppose", audience: "Public", resultMode: "PeopleVote" };
+  const sponsor = demoSponsor;
   const bodyArtifact = await artifactStore.write(withArtifactSchema("question-body", body));
   const sponsorArtifact = await artifactStore.write(withArtifactSchema("sponsor-disclosure", sponsor));
 
@@ -319,18 +347,21 @@ export async function ensureSeedData() {
   await prisma.community.upsert({
     where: { id: "community-vancouver" },
     update: {
+      slug: "neighbourhood-square",
+      name: "Neighbourhood Square",
+      description: "Fictional questions about play, shared spaces and everyday community life.",
       parentId: "community-vancouver-city",
-      path: "world/canada/british-columbia/vancouver/vancouver-transit",
+      path: "world/canada/british-columbia/vancouver/neighbourhood-square",
       depth: 4,
       registryStatus: "Active"
     },
     create: {
       id: "community-vancouver",
-      slug: "vancouver-transit",
-      name: "Vancouver Transit",
-      description: "Public civic questions about transit, streets, and public space.",
+      slug: "neighbourhood-square",
+      name: "Neighbourhood Square",
+      description: "Fictional questions about play, shared spaces and everyday community life.",
       parentId: "community-vancouver-city",
-      path: "world/canada/british-columbia/vancouver/vancouver-transit",
+      path: "world/canada/british-columbia/vancouver/neighbourhood-square",
       depth: 4,
       registryStatus: "Active",
       visibility: "Public",
@@ -425,7 +456,7 @@ export async function ensureSeedData() {
     withArtifactSchema("adoption-policy-proposal", {
       communityId: "community-vancouver",
       authorityLevel: "Advisory",
-      eligibleQuestionTypes: ["transit"],
+      eligibleQuestionTypes: ["play", "picnic", "housing"],
       credentialSchemaIds: ["credential-vancouver-resident"],
       rule: "Seeded demo advisory policy"
     })
@@ -458,7 +489,7 @@ export async function ensureSeedData() {
     where: { id: "policy-vancouver-advisory" },
     update: {
       authorityLevel: "Advisory",
-      eligibleQuestionTypes: ["transit"],
+      eligibleQuestionTypes: ["play", "picnic", "housing"],
       credentialSchemaIds: ["credential-vancouver-resident"],
       ...advisoryPolicyRuleHashes,
       proposalHash: advisoryPolicyProposalArtifact.hash,
@@ -471,7 +502,7 @@ export async function ensureSeedData() {
       id: "policy-vancouver-advisory",
       communityId: "community-vancouver",
       authorityLevel: "Advisory",
-      eligibleQuestionTypes: ["transit"],
+      eligibleQuestionTypes: ["play", "picnic", "housing"],
       credentialSchemaIds: ["credential-vancouver-resident"],
       ...advisoryPolicyRuleHashes,
       proposalHash: advisoryPolicyProposalArtifact.hash,
@@ -482,22 +513,24 @@ export async function ensureSeedData() {
     }
   });
 
-  const existing = await prisma.question.findUnique({ where: { id: "question-transit-demo" } });
+  await ensureAdditionalExamples();
+  const existing = await prisma.question.findUnique({ where: { id: "question-geese-demo" } });
   if (!existing) {
     const coordinator = createCoordinatorKeypair();
     await prisma.question.create({
       data: {
-        id: "question-transit-demo",
+        id: "question-geese-demo",
         title: body.title,
         bodyHash: bodyArtifact.hash,
         answerSchemaId: "answer-binary-support-oppose",
         credentialSchemaId: "credential-vancouver-resident",
         communityId: "community-vancouver",
         audience: "Public",
-        topicIds: ["transit", "public-space"],
-        geoScope: "Vancouver",
+        resultMode: "PeopleVote",
+        topicIds: ["play", "picnic"],
+        geoScope: "Fictional neighbourhood",
         sponsorDisclosureHash: sponsorArtifact.hash,
-        methodologyLabel: "Answered by city residents who chose to take part",
+        methodologyLabel: "Fictional practice answers from people who chose to take part",
         authorityLevel: "Advisory",
         opensAt: new Date(),
         closesAt: new Date(Date.now() + 1000 * 60 * 60 * 24),
@@ -507,7 +540,7 @@ export async function ensureSeedData() {
         status: "Submitted",
         poll: {
           create: {
-            id: "poll-transit-demo",
+            id: "poll-geese-demo",
             status: "Configured",
             tallyPublicKeyId: coordinator.publicKeyId,
             tallyPublicKeyPem: coordinator.publicKeyPem,
@@ -519,14 +552,14 @@ export async function ensureSeedData() {
         }
       }
     });
-    const seedTransaction = buildSeedProtocolTransactionResult("QuestionSubmitted", "question-transit-demo", "demo-proposer", null, bodyArtifact.hash);
+    const seedTransaction = buildSeedProtocolTransactionResult("QuestionSubmitted", "question-geese-demo", "demo-proposer", null, bodyArtifact.hash);
     await prisma.protocolTransactionResult.create({
       data: {
         id: seedTransaction.id,
         sourceType: seedTransaction.sourceType,
         sourceModule: seedTransaction.sourceModule,
         transactionType: seedTransaction.transactionType,
-        subjectId: "question-transit-demo",
+        subjectId: "question-geese-demo",
         actor: "demo-proposer",
         eventType: "QuestionSubmitted",
         eventHash: seedTransaction.eventHash,
@@ -541,7 +574,7 @@ export async function ensureSeedData() {
       data: {
         id: seedTransaction.eventHash,
         eventType: "QuestionSubmitted",
-        subjectId: "question-transit-demo",
+        subjectId: "question-geese-demo",
         actor: "demo-proposer",
         newHash: bodyArtifact.hash,
         sourceType: seedTransaction.sourceType,
@@ -560,11 +593,189 @@ export async function ensureSeedData() {
     create: {
       id: "bond-demo-proposal",
       owner: "demo-proposer",
-      questionId: "question-transit-demo",
+      questionId: "question-geese-demo",
       amountPc: 100,
       bondType: "Proposal"
     }
   });
+}
+
+async function storeSeedArtifact(kind: "question-body" | "sponsor-disclosure", value: Record<string, unknown>) {
+  const artifact = await artifactStore.write(withArtifactSchema(kind, value));
+  await prisma.artifact.upsert({
+    where: { hash: artifact.hash },
+    update: {},
+    create: { hash: artifact.hash, path: artifact.path, kind, privacyLevel: "CommunityGated" }
+  });
+  return artifact;
+}
+
+async function recordSeedEvent(
+  tx: Prisma.TransactionClient,
+  eventType: string,
+  subjectId: string,
+  previousHash: string | null,
+  newHash: string,
+  metadata: Record<string, unknown> = {}
+) {
+  const event = buildSeedProtocolTransactionResult(eventType, subjectId, "demo-proposer", previousHash, newHash, metadata);
+  await tx.protocolTransactionResult.create({
+    data: {
+      id: event.id,
+      sourceType: event.sourceType,
+      sourceModule: event.sourceModule,
+      transactionType: event.transactionType,
+      subjectId,
+      actor: "demo-proposer",
+      eventType,
+      eventHash: event.eventHash,
+      resultHash: event.resultHash,
+      payloadHash: event.payloadHash,
+      payloadJson: JSON.stringify(event.payload),
+      status: "Applied",
+      createdAt: event.emittedAt
+    }
+  });
+  await tx.registryEvent.create({
+    data: {
+      id: event.eventHash,
+      eventType,
+      subjectId,
+      actor: "demo-proposer",
+      previousHash,
+      newHash,
+      sourceType: event.sourceType,
+      sourceTransactionId: event.id,
+      sourceTransactionHash: event.resultHash,
+      sourceModule: event.sourceModule,
+      transactionType: event.transactionType,
+      emittedAt: event.emittedAt
+    }
+  });
+}
+
+async function ensureExample(example: typeof additionalExamples[number]) {
+  if (await prisma.question.findUnique({ where: { id: example.id }, select: { id: true } })) return;
+  const body = await storeSeedArtifact("question-body", {
+    title: example.title,
+    body: example.body,
+    answerSchemaId: example.answerSchemaId,
+    audience: "Public",
+    resultMode: "PeopleVote"
+  });
+  const sponsor = await storeSeedArtifact("sponsor-disclosure", demoSponsor);
+  const coordinator = createCoordinatorKeypair();
+  const bondId = `bond-${example.id}`;
+  await prisma.$transaction(async (tx) => {
+    // Recheck under the transaction so restart never overwrites a used example.
+    if (await tx.question.findUnique({ where: { id: example.id }, select: { id: true } })) return;
+    await tx.question.create({
+      data: {
+        id: example.id,
+        title: example.title,
+        bodyHash: body.hash,
+        answerSchemaId: example.answerSchemaId,
+        credentialSchemaId: "credential-vancouver-resident",
+        communityId: "community-vancouver",
+        audience: "Public",
+        resultMode: "PeopleVote",
+        topicIds: example.topicIds,
+        geoScope: "Fictional neighbourhood",
+        sponsorDisclosureHash: sponsor.hash,
+        methodologyLabel: "Fictional practice answers from people who chose to take part",
+        authorityLevel: "Advisory",
+        opensAt: new Date(),
+        closesAt: new Date(Date.now() + 1000 * 60 * 60 * 24),
+        challengeWindowEndsAt: new Date(Date.now() + 1000 * 60 * 60),
+        proposer: "demo-proposer",
+        proposalBondId: bondId,
+        status: "Submitted",
+        poll: {
+          create: {
+            id: example.pollId,
+            status: "Configured",
+            tallyPublicKeyId: coordinator.publicKeyId,
+            tallyPublicKeyPem: coordinator.publicKeyPem,
+            tallyPrivateKeyPem: coordinator.privateKeyPem,
+            credentialSchemaId: "credential-vancouver-resident",
+            privacyThreshold: 1,
+            resultChallengeEndsAt: new Date(Date.now() + 1000 * 60 * 60 * 25)
+          }
+        }
+      }
+    });
+    await tx.bond.create({
+      data: { id: bondId, owner: "demo-proposer", questionId: example.id, amountPc: 100, bondType: "Proposal" }
+    });
+    await recordSeedEvent(tx, "QuestionSubmitted", example.id, null, body.hash);
+  });
+}
+
+async function ensureAdditionalExamples() {
+  for (const example of additionalExamples) await ensureExample(example);
+}
+
+/** Update only the untouched, precisely identified starter; never reuse cast votes. */
+export async function refreshDemoExamples() {
+  if (!config.devMode || !config.demoMode) return { primaryQuestionId: "question-geese-demo", legacyStatus: "demo-refresh-disabled" };
+  await prisma.community.updateMany({
+    where: { id: "community-vancouver", slug: "vancouver-transit", name: "Vancouver Transit" },
+    data: {
+      slug: "neighbourhood-square",
+      name: "Neighbourhood Square",
+      description: "Fictional questions about play, shared spaces and everyday community life.",
+      path: "world/canada/british-columbia/vancouver/neighbourhood-square"
+    }
+  });
+  const legacy = await prisma.question.findUnique({
+    where: { id: "question-transit-demo" },
+    include: { poll: { include: { _count: { select: { ballots: true } }, result: true } }, _count: { select: { challenges: true, discussionPosts: true } } }
+  });
+  const primaryQuestionId = "question-geese-demo";
+  let legacyStatus = "already-current";
+  if (legacy?.title === legacyTransitBody.title) {
+    const untouched = legacy.version === 1 && legacy.status === "Submitted"
+      && legacy.bodyHash === hashJson(withArtifactSchema("question-body", legacyTransitBody))
+      && legacy.poll?.status === "Configured" && legacy.poll._count.ballots === 0 && !legacy.poll.result
+      && legacy._count.challenges === 0 && legacy._count.discussionPosts === 0
+      && await prisma.registryEvent.count({ where: { subjectId: legacy.id, eventType: { not: "QuestionSubmitted" } } }) === 0;
+    if (untouched) {
+      const body = await storeSeedArtifact("question-body", {
+        ...gooseBody, answerSchemaId: "answer-binary-support-oppose", audience: "Public", resultMode: "PeopleVote"
+      });
+      await prisma.$transaction(async (tx) => {
+        const updated = await tx.question.updateMany({
+          where: {
+            id: legacy.id, title: legacy.title, version: 1, status: "Submitted", updatedAt: legacy.updatedAt,
+            poll: { is: { status: "Configured", ballots: { none: {} }, result: { is: null } } },
+            challenges: { none: {} }, discussionPosts: { none: {} }
+          },
+          data: {
+            status: "Superseded"
+          }
+        });
+        if (updated.count !== 1) throw new Error("The legacy example changed during refresh. Its history was preserved; retry the refresh.");
+        await recordSeedEvent(tx, "QuestionSuperseded", legacy.id, legacy.bodyHash, body.hash, {
+          replacementQuestionId: primaryQuestionId,
+          reason: "Untouched transit example replaced with a fresh fictional neighbourhood poll. No answers were transferred."
+        });
+      }, { isolationLevel: "Serializable" });
+      legacyStatus = "untouched-starter-superseded";
+    } else {
+      // A used question remains its original question. Do not relabel its votes,
+      // change its audience or claim an archive/final result that does not exist.
+      legacyStatus = legacy.status === "Superseded" ? "already-superseded" : "legacy-in-use-preserved";
+    }
+  }
+  await ensureAdditionalExamples();
+  await ensureExample({
+    id: primaryQuestionId,
+    pollId: "poll-geese-demo",
+    ...gooseBody,
+    answerSchemaId: "answer-binary-support-oppose",
+    topicIds: ["play", "picnic"]
+  });
+  return { primaryQuestionId, legacyStatus };
 }
 
 export async function resetDemoData() {
@@ -623,11 +834,11 @@ export async function resetDemoData() {
   await ensureSeedData();
 }
 
-function buildSeedProtocolTransactionResult(eventType: string, subjectId: string, actor: string, previousHash: string | null, newHash: string) {
+function buildSeedProtocolTransactionResult(eventType: string, subjectId: string, actor: string, previousHash: string | null, newHash: string, metadata: Record<string, unknown> = {}) {
   const emittedAt = new Date();
   const sourceType = "local-devnet";
   const sourceModule = "QuestionRegistry";
-  const transactionType = "questionSubmitted";
+  const transactionType = eventType === "QuestionSuperseded" ? "questionSuperseded" : "questionSubmitted";
   const eventHash = hashJson({ eventType, subjectId, actor, previousHash, newHash, emittedAt: emittedAt.toISOString(), seed: true });
   const payload = {
     protocol: "popular-consensus",
@@ -642,7 +853,8 @@ function buildSeedProtocolTransactionResult(eventType: string, subjectId: string
     newHash,
     eventHash,
     emittedAt: emittedAt.toISOString(),
-    seed: true
+    seed: true,
+    ...metadata
   };
   const payloadHash = hashJson(payload);
   const resultHash = hashJson({ sourceType, sourceModule, transactionType, eventHash, payloadHash });

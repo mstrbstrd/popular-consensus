@@ -15,11 +15,14 @@ type BallotCommunity = {
 
 type DemoBallotProps = {
   question: {
+    id?: string;
+    version?: number;
     communityId?: string | null;
     community?: { id: string } | null;
     answerSchemaId: string;
     resultMode?: "PeopleVote" | "CommunitiesSignal" | "ShowBoth";
     closesAt?: string;
+    roundGroups?: { status: "Announced" | "Unavailable"; communityIds: string[] };
     poll?: { status: string } | null;
   };
   communities: BallotCommunity[];
@@ -90,9 +93,15 @@ export function DemoBallot({ question, communities, activeAnswerSchema, disabled
   const [representedCommunityId, setRepresentedCommunityId] = useState("");
   const parentId = question.communityId ?? question.community?.id;
   const groupRequired = question.resultMode === "CommunitiesSignal";
+  const roundUnavailable = question.poll?.status === "Open" && question.roundGroups?.status !== "Announced";
+  const announcedGroupIds = new Set(question.roundGroups?.status === "Announced" ? question.roundGroups.communityIds : []);
   const groups = question.resultMode === "PeopleVote" || !parentId ? [] : communities.filter(
-    (group) => group.kind === "Group" && group.registryStatus === "Active" && group.parentId === parentId && group.isMember
+    (group) => announcedGroupIds.has(group.id) && group.kind === "Group" && group.registryStatus === "Active" && group.parentId === parentId && group.isMember
   );
+  useEffect(() => {
+    setResponseDraft(emptyResponseDraft);
+    setRepresentedCommunityId("");
+  }, [question.id, question.version, question.poll?.status, question.roundGroups?.status]);
   const selected = groups.find((group) => group.id === representedCommunityId);
   const selectionReason = groupRequired && !groups.length
     ? "This vote needs a subgroup. You don’t belong to an eligible subgroup here."
@@ -101,7 +110,11 @@ export function DemoBallot({ question, communities, activeAnswerSchema, disabled
     : representedCommunityId && !selected
     ? "Your subgroup is no longer available. Please choose again."
     : "";
-  const ballotDisabledReason = question.poll?.status === "Open" ? selectionReason || disabledReason : disabledReason;
+  const ballotDisabledReason = question.poll?.status === "Open"
+    ? roundUnavailable
+      ? "Voting is on hold while the announced rules are checked. Please try again later."
+      : selectionReason || disabledReason
+    : disabledReason;
   const disabled = Boolean(ballotDisabledReason) || actionPending || question.poll?.status !== "Open";
   if (!question.poll || activeAnswerSchema.answerSchemaId !== question.answerSchemaId) {
     return <small className="action-hint">A matching ballot is unavailable.</small>;
@@ -328,7 +341,7 @@ export function DemoBallot({ question, communities, activeAnswerSchema, disabled
           <select
             aria-label="Represented community"
             value={representedCommunityId}
-            disabled={actionPending || question.poll.status !== "Open"}
+            disabled={roundUnavailable || actionPending || question.poll.status !== "Open"}
             onChange={(event) => setRepresentedCommunityId(event.target.value)}
           >
             {representedCommunityId && !selected ? <option value={representedCommunityId} disabled>Unavailable subgroup</option> : null}

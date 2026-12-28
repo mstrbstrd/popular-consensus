@@ -162,6 +162,7 @@ type Question = {
   topicIds?: string[];
   createdAt?: string;
   closesAt?: string;
+  roundGroups?: { status: "Announced" | "Unavailable"; communityIds: string[] };
   community?: Community | null;
   poll?: {
     id: string;
@@ -210,6 +211,7 @@ type ReplayCheck = {
 };
 
 type DataUnionSummary = {
+  reuseStatus?: { decision: string; code?: string; error?: string };
   protocol?: { statuses?: Record<string, unknown> };
   activePolicy?: DataUnionPolicy | null;
   policies?: DataUnionPolicy[];
@@ -740,7 +742,7 @@ function communityPathLabel(community?: Pick<Community, "path" | "slug" | "kind"
 function compactCommunityLabel(community?: Pick<Community, "path" | "slug" | "kind"> | null) {
   if (!community) return "p/community";
   if (community.kind === "Profile") return `@${community.slug.replace(/^user-/, "")}`;
-  return `p/${community.path || community.slug}`;
+  return `p/${community.slug}`;
 }
 
 function publicResultModeLabel(resultMode?: PollResultMode) {
@@ -765,7 +767,7 @@ function PostCard({
   const content = (
     <>
       <span className="post-topline">
-        <span className="post-community">{compactCommunityLabel(question.community)}</span>
+        <span className="post-community" title={communityPathLabel(question.community)}>{compactCommunityLabel(question.community)}</span>
         <span>{formatDate(question.createdAt)}</span>
       </span>
       <strong>{question.title}</strong>
@@ -790,14 +792,14 @@ function PostCard({
 
   if (href) {
     return (
-      <Link className={`post feed-post${active ? " active" : ""}`} href={href}>
+      <Link className={`post feed-post${active ? " active" : ""}`} href={href} title={`Community: ${communityPathLabel(question.community)}`}>
         {content}
       </Link>
     );
   }
 
   return (
-    <button className={`post feed-post${active ? " active" : ""}`} onClick={() => onSelect?.(question)}>
+    <button className={`post feed-post${active ? " active" : ""}`} onClick={() => onSelect?.(question)} title={`Community: ${communityPathLabel(question.community)}`}>
       {content}
     </button>
   );
@@ -925,6 +927,7 @@ function DataUnionPanel({
   actionPending,
   canSteward,
   canConsent,
+  canWithdrawConsent,
   canApproveBuyer,
   canPublishProduct,
   canGrantAccess,
@@ -934,6 +937,7 @@ function DataUnionPanel({
   onProposePolicy,
   onActivatePolicy,
   onRecordConsent,
+  onWithdrawConsent,
   onApproveBuyer,
   onPublishProduct,
   onGrantAccess,
@@ -946,6 +950,7 @@ function DataUnionPanel({
   actionPending: boolean;
   canSteward: boolean;
   canConsent: boolean;
+  canWithdrawConsent: boolean;
   canApproveBuyer: boolean;
   canPublishProduct: boolean;
   canGrantAccess: boolean;
@@ -955,6 +960,7 @@ function DataUnionPanel({
   onProposePolicy: () => void;
   onActivatePolicy: () => void;
   onRecordConsent: () => void;
+  onWithdrawConsent: () => void;
   onApproveBuyer: () => void;
   onPublishProduct: () => void;
   onGrantAccess: () => void;
@@ -974,19 +980,26 @@ function DataUnionPanel({
   const participantClaimablePc = claims.filter((claim) => claim.role === "Participant" && claim.status === "Claimable").reduce((sum, claim) => sum + claim.amountPc, 0);
   const participantClaimedPc = claims.filter((claim) => claim.role === "Participant" && claim.status === "Claimed").reduce((sum, claim) => sum + claim.amountPc, 0);
   const rewardRoles = ["CommunityTreasury", "Participant", "PollAuthor", "OperatorPool"] as const;
+  const reuseBlocked = dataUnion?.reuseStatus?.decision !== "Accepted";
+  const reuseReason = dataUnion?.reuseStatus?.error ?? "Report use is on hold until permission for every included contribution can be verified.";
 
   return (
     <section className="data-union-panel" aria-label="Rewards">
       <div className="rail-heading">
         <h3>Rewards</h3>
-        <small>{loading ? "Loading" : activePolicy ? "Ready" : "Rewards not set up yet"}</small>
+        <small>{loading ? "Loading" : reuseBlocked ? "Report use on hold" : activePolicy ? "Ready" : "Rewards not set up yet"}</small>
       </div>
       {message ? <p className="audit-message">{message}</p> : null}
       <p className="muted">
         {activePolicy
           ? activePolicy.title
-          : "Try a community report and see how a demo payment could be shared. Small totals can reveal individual answers."}
+          : "Explore optional community reports and how demo rewards could be shared. Small totals can reveal individual answers."}
       </p>
+      {reuseBlocked ? (
+        <p className="action-hint" id="report-reuse-status" role="status">
+          {loading ? "Checking report permissions." : reuseReason} You can still manage your opt-in and claim rewards already owed.
+        </p>
+      ) : null}
       <div className="data-union-grid">
         <div>
           <span>People opted in</span>
@@ -1030,13 +1043,16 @@ function DataUnionPanel({
           <button type="button" onClick={onRecordConsent} disabled={!canConsent || actionPending}>
             <IconLabel icon={UserCheck}>Opt in</IconLabel>
           </button>
+          <button type="button" onClick={onWithdrawConsent} disabled={!canWithdrawConsent || actionPending}>
+            <IconLabel icon={X}>Withdraw opt-in</IconLabel>
+          </button>
           <button type="button" onClick={onApproveBuyer} disabled={!canApproveBuyer || approvedBuyers.length > 0 || actionPending}>
             <IconLabel icon={BadgeCheck}>Approve customer</IconLabel>
           </button>
-          <button type="button" onClick={onPublishProduct} disabled={!canPublishProduct || actionPending}>
+          <button type="button" onClick={onPublishProduct} disabled={reuseBlocked || !canPublishProduct || actionPending} aria-describedby={reuseBlocked ? "report-reuse-status" : undefined} title={reuseBlocked ? reuseReason : undefined}>
             <IconLabel icon={FileText}>Publish report</IconLabel>
           </button>
-          <button type="button" onClick={onGrantAccess} disabled={!canGrantAccess || actionPending}>
+          <button type="button" onClick={onGrantAccess} disabled={reuseBlocked || !canGrantAccess || actionPending} aria-describedby={reuseBlocked ? "report-reuse-status" : undefined} title={reuseBlocked ? reuseReason : undefined}>
             <IconLabel icon={BadgeCheck}>Share report</IconLabel>
           </button>
           <button type="button" onClick={onRecordSettlement} disabled={!canRecordSettlement || actionPending}>
@@ -1046,6 +1062,9 @@ function DataUnionPanel({
             <IconLabel icon={Wallet}>Claim reward</IconLabel>
           </button>
         </div>
+      ) : null}
+      {showActions && canWithdrawConsent ? (
+        <small className="action-hint">Withdrawal stops your future optional report uses here. Existing copies may remain; earned rewards stay owed.</small>
       ) : null}
       {publishedProducts.slice(0, 2).map((product) => (
         <div className="data-union-product" key={product.id}>
@@ -1442,7 +1461,14 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
     };
   }, [data.activeUser, data.communities]);
   const composeTargets = useMemo(() => [profileTarget, ...data.communities].filter(Boolean) as Community[], [profileTarget, data.communities]);
-  const visibleRailCommunities = useMemo(() => data.communities.slice(0, 16), [data.communities]);
+  const visibleRailCommunities = useMemo(() => {
+    const usefulCommunities = data.communities.filter((community) =>
+      community.questionCount > 0 ||
+      data.discoveryByCommunityId.get(community.id)?.followedByActiveUser ||
+      community.id === data.selectedCommunityId
+    );
+    return (usefulCommunities.length ? usefulCommunities : data.communities).slice(0, 5);
+  }, [data.communities, data.discoveryByCommunityId, data.selectedCommunityId]);
   const feedQuestions = useMemo(() => feedItems.flatMap((item) => (item.question ? [item.question] : [])), [feedItems]);
   const selectedQuestion = useMemo(
     () =>
@@ -1510,9 +1536,10 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
     : "Voting has not been set up for this question yet.";
   const proposedDataUnionPolicy = (dataUnion?.policies ?? []).find((policy) => policy.status === "Proposed") ?? null;
   const activeDataUnionPolicy = dataUnion?.activePolicy ?? null;
-  const userHasDataUnionConsent = Boolean(
-    data.activeUser && (dataUnion?.consents ?? []).some((consent) => consent.status === "Active" && consent.userId === data.activeUser?.id)
+  const activeUserDataUnionConsents = (dataUnion?.consents ?? []).filter(
+    (consent) => consent.status === "Active" && consent.userId === data.activeUser?.id
   );
+  const userHasDataUnionConsent = activeUserDataUnionConsents.some((consent) => consent.policyId === activeDataUnionPolicy?.id);
   const firstPublishedDataProduct = (dataUnion?.products ?? []).find((product) => product.status === "Published") ?? null;
   const firstApprovedDataUnionBuyer = (dataUnion?.buyers ?? []).find((buyer) => buyer.status === "Approved") ?? null;
   const firstActiveDataUnionGrant = (dataUnion?.accessGrants ?? []).find((grant) => grant.status === "Active") ?? null;
@@ -1529,11 +1556,12 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
   const selectedResultId = selectedQuestion?.poll?.result?.id;
   const canStewardDataUnion = Boolean(data.activeUser && selectedQuestionCommunity && canCurateSelectedQuestion);
   const canConsentToDataUnion = Boolean(data.activeUser && activeDataUnionPolicy && !userHasDataUnionConsent);
+  const canWithdrawDataUnionConsent = Boolean(data.activeUser && activeUserDataUnionConsents.length);
   const canApproveDataUnionBuyer = Boolean(canStewardDataUnion && activeDataUnionPolicy && !firstApprovedDataUnionBuyer);
   const canPublishDataUnionProduct = Boolean(canStewardDataUnion && activeDataUnionPolicy && selectedResultId && !firstPublishedDataProduct);
   const canGrantDataUnionAccess = Boolean(canStewardDataUnion && firstPublishedDataProduct && firstApprovedDataUnionBuyer && !firstActiveDataUnionGrant);
   const canRecordDataUnionSettlement = Boolean(canStewardDataUnion && firstUnsettledDataUnionGrant);
-  const canClaimDataUnionReward = Boolean(data.activeUser && userHasDataUnionConsent && firstClaimableDataUnionClaim && firstClaimableDataUnionGrant);
+  const canClaimDataUnionReward = Boolean(data.activeUser && firstClaimableDataUnionClaim && firstClaimableDataUnionGrant);
   const canPost = Boolean(
     data.activeUser &&
       composeCommunity &&
@@ -2067,6 +2095,24 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
     await refreshDataUnion();
   }
 
+  async function withdrawDataUnionConsent() {
+    if (!selectedQuestionCommunity || !data.activeUser || !activeUserDataUnionConsents.length) return;
+    try {
+      for (const consent of activeUserDataUnionConsents) {
+        await apiCall(`/communities/${selectedQuestionCommunity.id}/data-union/consents/${consent.id}/revoke`, {
+          method: "POST",
+          body: JSON.stringify({
+            userId: data.activeUser.id,
+            revocationReason: "I withdraw permission for future optional community reports."
+          })
+        });
+      }
+      data.setMessage("Report opt-in withdrawn. Existing copies may remain; earned rewards stay owed.");
+    } finally {
+      await refreshDataUnion();
+    }
+  }
+
   async function approveDataUnionBuyer() {
     if (!selectedQuestionCommunity || !data.activeUser) return;
     await apiCall(`/communities/${selectedQuestionCommunity.id}/data-union/buyers`, {
@@ -2520,6 +2566,7 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
             actionPending={pending}
             canSteward={canStewardDataUnion}
             canConsent={canConsentToDataUnion}
+            canWithdrawConsent={canWithdrawDataUnionConsent}
             canApproveBuyer={canApproveDataUnionBuyer}
             canPublishProduct={canPublishDataUnionProduct}
             canGrantAccess={canGrantDataUnionAccess}
@@ -2529,6 +2576,7 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
             onProposePolicy={() => void runCivicAction(proposeDataUnionPolicy)}
             onActivatePolicy={() => void runCivicAction(activateDataUnionPolicy)}
             onRecordConsent={() => void runCivicAction(recordDataUnionConsent)}
+            onWithdrawConsent={() => void runCivicAction(withdrawDataUnionConsent)}
             onApproveBuyer={() => void runCivicAction(approveDataUnionBuyer)}
             onPublishProduct={() => void runCivicAction(publishDataUnionProduct)}
             onGrantAccess={() => void runCivicAction(grantDataUnionAccess)}
@@ -2538,7 +2586,7 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
           {!data.activeUser ? (
             <AuthRequiredCallout
               title="Log in for rewards"
-              body="Signed-in members can opt in, suggest reward rules, and help publish reports."
+              body="Signed-in members can manage their opt-in and review reward rules."
               actionLabel="Log in"
             />
           ) : null}
@@ -2594,22 +2642,19 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
             <small>{data.discovery?.communityFollows.length ?? 0} followed</small>
           </div>
           <div className="community-list">
-            <div className={`community-row${data.selectedCommunityId === "all" ? " active" : ""}`}>
-              <button className="community-select" onClick={() => void selectCommunity("all")}>
-                <strong>For You</strong>
-                <small>Questions from people, topics, and communities you follow</small>
-              </button>
-            </div>
             {visibleRailCommunities.map((community) => {
               const discovered = data.discoveryByCommunityId.get(community.id);
               const followed = Boolean(discovered?.followedByActiveUser);
               return (
-                <div key={community.id} className={`community-row${data.selectedCommunityId === community.id ? " active" : ""}`}>
-                  <button className="community-select" onClick={() => void selectCommunity(community.id)}>
-                    <strong>{compactCommunityLabel(community)}</strong>
-                    <small>
-                      {communityPathLabel(community)} · {community.memberCount} members · {discovered?.followerCount ?? 0} followers · {community.questionCount} questions
-                    </small>
+                <div key={community.id} className={`community-row${feedScope === "community" && data.selectedCommunityId === community.id ? " active" : ""}`}>
+                  <button
+                    className="community-select"
+                    onClick={() => void selectCommunity(community.id)}
+                    title={communityPathLabel(community)}
+                    aria-label={`Choose ${community.name}. ${communityPathLabel(community)}.`}
+                  >
+                    <strong>{community.name}</strong>
+                    <small>{community.questionCount} questions</small>
                   </button>
                   {!data.activeUser ? (
                     <Link className="mini-action secondary" href="/login">
@@ -2628,31 +2673,34 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
               );
             })}
             {data.communities.length > visibleRailCommunities.length ? (
-              <label className="field-label compact-field community-jump">
-                Jump to community
-                <select
-                  aria-label="Jump to community"
-                  value={data.selectedCommunityId === "all" ? "" : data.selectedCommunityId}
-                  onChange={(event) => {
-                    if (event.target.value) void selectCommunity(event.target.value);
-                  }}
-                >
-                  <option value="">Choose any community</option>
-                  {data.communities.map((community) => (
-                    <option key={community.id} value={community.id}>
-                      {compactCommunityLabel(community)}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <details className="rail-drawer community-browser">
+                <summary>Browse all communities</summary>
+                <label className="field-label compact-field community-jump">
+                  Jump to community
+                  <select
+                    aria-label="Jump to community"
+                    value={data.selectedCommunityId === "all" ? "" : data.selectedCommunityId}
+                    onChange={(event) => {
+                      if (event.target.value) void selectCommunity(event.target.value);
+                    }}
+                  >
+                    <option value="">Choose any community</option>
+                    {data.communities.map((community) => (
+                      <option key={community.id} value={community.id}>
+                        {communityPathLabel(community)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </details>
             ) : null}
           </div>
         </section>
-        <section className="panel rail-panel">
-          <div className="rail-heading">
+        <details className="panel rail-panel rail-drawer">
+          <summary className="rail-heading">
             <h2>People</h2>
             <small>{data.discovery?.profiles?.length ?? 0} profiles</small>
-          </div>
+          </summary>
           <div className="community-list">
             {(data.discovery?.profiles ?? [])
               .filter((profile) => profile.profileUserId !== data.activeUser?.id)
@@ -2681,12 +2729,12 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
                 </div>
               ))}
           </div>
-        </section>
-        <section className="panel rail-panel">
-          <div className="rail-heading">
+        </details>
+        <details className="panel rail-panel rail-drawer">
+          <summary className="rail-heading">
             <h2>Topics</h2>
             <small>{data.discovery?.topicFollows.length ?? 0} followed</small>
-          </div>
+          </summary>
           <div className="topic-list">
             {(data.discovery?.topics ?? []).slice(0, 6).map((topic) => (
               <div className="topic-pill" key={topic.topicId}>
@@ -2697,7 +2745,7 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
               </div>
             ))}
           </div>
-        </section>
+        </details>
       </aside>
 
       <div className="social-main">
@@ -2706,11 +2754,6 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
             <p className="eyebrow">Community questions</p>
             <h1>{siteCopy.nav.feed}</h1>
             <p className="muted">Ask something silly or weigh in on a local issue. Use made-up details in this demo.</p>
-          </div>
-          <div className="network-stats">
-            <span>{data.communities.length} communities</span>
-            <span>{feedItems.length} posts</span>
-            <span>{data.discovery?.communityFollows.length ?? 0} follows</span>
           </div>
         </section>
 
@@ -3196,7 +3239,7 @@ export function AccountPageClient() {
         <section className="panel account-gate">
           <AuthRequiredCallout
             title="Log in to view your profile"
-            body="Your profile page includes private profile controls, community tools, and questions you have asked."
+            body="Your profile page includes account controls, community tools, and questions you have asked."
             actionLabel="Log in"
           />
           <Link className="button-link" href="/signup">
@@ -3294,6 +3337,7 @@ export function AccountPageClient() {
             Visibility
             <select
               aria-label="Community visibility"
+              aria-describedby={communityDraft.visibility === "Private" ? "account-community-privacy" : undefined}
               value={communityDraft.visibility}
               onChange={(event) =>
                 setCommunityDraft((current) => ({ ...current, visibility: event.target.value as "Public" | "Private" }))
@@ -3302,6 +3346,9 @@ export function AccountPageClient() {
               <option>Public</option>
               <option>Private</option>
             </select>
+            {communityDraft.visibility === "Private" ? (
+              <small id="account-community-privacy">Demo privacy is limited: anyone here can join or switch accounts. Use fictional details even in a private community.</small>
+            ) : null}
           </label>
           <button className="wide-action" disabled={pending || !data.activeUser}>
             <IconLabel icon={UsersRound}>Start community</IconLabel>

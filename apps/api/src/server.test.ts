@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { hashJson, verifyArtifactManifest } from "@pc/artifacts";
+import { createFileArtifactStorage, hashJson, verifyArtifactManifest, withArtifactSchema } from "@pc/artifacts";
 import { prisma } from "@pc/db";
 import {
   BuiltInAnswerSchemas,
@@ -41,7 +41,7 @@ import {
 } from "@pc/shared";
 import { config } from "./config";
 import { buildServer, childProposalCounts, primaryChoiceFromCounts } from "./server";
-import { ensureSeedData, resetDemoData } from "./seed";
+import { ensureSeedData, refreshDemoExamples, resetDemoData } from "./seed";
 
 const runDatabaseTests = process.env.RUN_DB_TESTS === "true";
 
@@ -240,7 +240,7 @@ describe("api", () => {
   });
 });
 
-describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
+describe.skipIf(!runDatabaseTests)("api community poll integration", () => {
   const app = buildServer();
 
   beforeAll(async () => {
@@ -256,19 +256,92 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
     await prisma.$disconnect();
   });
 
+  async function restoreLegacyStarterFixture() {
+    const current = await prisma.question.findUniqueOrThrow({ where: { id: "question-geese-demo" }, include: { poll: true } });
+    const bond = await prisma.bond.findUniqueOrThrow({ where: { id: "bond-demo-proposal" } });
+    const submission = await prisma.registryEvent.findFirstOrThrow({ where: { subjectId: current.id, eventType: "QuestionSubmitted" } });
+    const body = await createFileArtifactStorage(config.artifactDir).write(withArtifactSchema("question-body", {
+      title: "Should Vancouver pilot car-free Sundays on Commercial Drive?",
+      body: "A city resident advisory poll on whether to pilot car-free Sundays on Commercial Drive for one summer season."
+    }));
+    await prisma.artifact.upsert({ where: { hash: body.hash }, update: {}, create: { hash: body.hash, path: body.path, kind: "question-body" } });
+    const { poll, ...questionFields } = current;
+    const { questionId: _questionId, ...pollFields } = poll!;
+    await prisma.$transaction(async (tx) => {
+      await tx.protocolTransactionResult.deleteMany({ where: { subjectId: current.id } });
+      await tx.registryEvent.deleteMany({ where: { subjectId: current.id } });
+      await tx.bond.delete({ where: { id: bond.id } });
+      await tx.poll.delete({ where: { id: poll!.id } });
+      await tx.question.delete({ where: { id: current.id } });
+      await tx.question.create({ data: {
+        ...questionFields, id: "question-transit-demo", title: "Should Vancouver pilot car-free Sundays on Commercial Drive?",
+        bodyHash: body.hash, topicIds: ["transit", "public-space"],
+        poll: { create: { ...pollFields, id: "poll-transit-demo" } }
+      } });
+      await tx.bond.create({ data: { ...bond, questionId: "question-transit-demo" } });
+      await tx.registryEvent.create({ data: {
+        ...submission, id: "legacy-seed-submission", subjectId: "question-transit-demo", newHash: body.hash,
+        sourceTransactionId: null, sourceTransactionHash: null
+      } });
+    });
+    return { question: await prisma.question.findUniqueOrThrow({ where: { id: "question-transit-demo" } }), body };
+  }
+
+  it("keeps retired starter history while giving replacement polls fresh voting rounds", async () => {
+    const legacy = await restoreLegacyStarterFixture();
+    const originalEvent = await prisma.registryEvent.findUniqueOrThrow({ where: { id: "legacy-seed-submission" } });
+    const first = await refreshDemoExamples();
+    expect(first).toEqual({ primaryQuestionId: "question-geese-demo", legacyStatus: "untouched-starter-superseded" });
+    const retired = await prisma.question.findUniqueOrThrow({ where: { id: legacy.question.id }, include: { poll: true } });
+    expect(retired).toMatchObject({ status: "Superseded", title: legacy.question.title, bodyHash: legacy.body.hash, version: 1 });
+    expect(retired.closesAt).toEqual(legacy.question.closesAt);
+    expect(retired.poll).toMatchObject({ id: "poll-transit-demo", status: "Configured" });
+    expect(await prisma.registryEvent.findUnique({ where: { id: originalEvent.id } })).toEqual(originalEvent);
+    expect(await prisma.artifact.findUnique({ where: { hash: legacy.body.hash } })).not.toBeNull();
+    const replacement = await prisma.question.findUniqueOrThrow({ where: { id: first.primaryQuestionId }, include: { poll: true } });
+    expect(replacement).toMatchObject({ version: 1, answerSchemaId: "answer-binary-support-oppose", audience: "Public" });
+    expect(replacement.poll).toMatchObject({ id: "poll-geese-demo", status: "Configured" });
+    expect(await prisma.ballot.count({ where: { pollId: replacement.poll!.id } })).toBe(0);
+    const event = await prisma.protocolTransactionResult.findFirstOrThrow({ where: { subjectId: legacy.question.id, eventType: "QuestionSuperseded" } });
+    expect(JSON.parse(event.payloadJson)).toMatchObject({ replacementQuestionId: replacement.id, previousHash: legacy.body.hash, newHash: replacement.bodyHash });
+    const beforeRestart = await prisma.question.findMany({ orderBy: { id: "asc" } });
+    await ensureSeedData();
+    expect(await prisma.question.findMany({ orderBy: { id: "asc" } })).toEqual(beforeRestart);
+    expect(await prisma.registryEvent.count({ where: { subjectId: legacy.question.id, eventType: "QuestionSuperseded" } })).toBe(1);
+  });
+
+  it("preserves a used legacy starter and its discussion instead of changing its meaning", async () => {
+    const legacy = await restoreLegacyStarterFixture();
+    const discussion = await createFileArtifactStorage(config.artifactDir).write(withArtifactSchema("discussion-post", {
+      questionId: legacy.question.id, authorId: "demo-resident", kind: "Comment",
+      body: "An existing fictional discussion must stay attached to its original question."
+    }));
+    await prisma.artifact.create({ data: { hash: discussion.hash, path: discussion.path, kind: "discussion-post" } });
+    await prisma.discussionPost.create({ data: {
+      id: "legacy-discussion", questionId: legacy.question.id, authorId: "demo-resident", kind: "Comment",
+      bodyHash: discussion.hash
+    } });
+    const before = await prisma.question.findUniqueOrThrow({ where: { id: legacy.question.id }, include: { poll: true } });
+    const result = await refreshDemoExamples();
+    expect(result.legacyStatus).toBe("legacy-in-use-preserved");
+    expect(await prisma.question.findUnique({ where: { id: legacy.question.id }, include: { poll: true } })).toEqual(before);
+    expect(await prisma.discussionPost.findUnique({ where: { id: "legacy-discussion" } })).toMatchObject({ questionId: legacy.question.id });
+    expect(await prisma.question.findUnique({ where: { id: result.primaryQuestionId } })).toMatchObject({ title: "Should the geese have their own seat at the neighbourhood picnic?" });
+  });
+
   it("keeps a closed demo poll and its original terms when the server starts again", async () => {
-    await acceptQuestion(app, "question-transit-demo");
+    await acceptQuestion(app, "question-geese-demo");
     const close = await app.inject({
-      method: "POST", url: "/polls/poll-transit-demo/close",
+      method: "POST", url: "/polls/poll-geese-demo/close",
       payload: { curator: "demo-curator", simulateDeadline: true }
     });
     expect(close.statusCode).toBe(200);
-    const question = await prisma.question.findUniqueOrThrow({ where: { id: "question-transit-demo" } });
+    const question = await prisma.question.findUniqueOrThrow({ where: { id: "question-geese-demo" } });
     const bond = await prisma.bond.findUniqueOrThrow({ where: { id: "bond-demo-proposal" } });
     await ensureSeedData();
     expect(await prisma.question.findUnique({ where: { id: question.id } })).toEqual(question);
     expect(await prisma.bond.findUnique({ where: { id: bond.id } })).toEqual(bond);
-    expect(await prisma.poll.findUnique({ where: { id: "poll-transit-demo" } })).toMatchObject({ status: "Closed" });
+    expect(await prisma.poll.findUnique({ where: { id: "poll-geese-demo" } })).toMatchObject({ status: "Closed" });
   });
 
   it("includes the deadline, rejects late ballots, and holds small results without publishing totals", async () => {
@@ -305,7 +378,7 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
     await prisma.poll.update({ where: { id: poll.id }, data: { privacyThreshold: 2 } });
     const held = await post("tally", guide);
     expect(held.statusCode).toBe(409);
-    expect(held.json()).toEqual({ error: "Results are on hold. No totals were published." });
+    expect(held.json()).toEqual({ error: "The announced rules for this round could not be verified. Results are on hold." });
     expect(await prisma.result.count({ where: { pollId: poll.id } })).toBe(0);
     expect(await prisma.artifact.count({ where: { kind: "tally-publication-proof" } })).toBe(0);
     expect((await prisma.poll.findUniqueOrThrow({ where: { id: poll.id } })).status).toBe("Closed");
@@ -548,16 +621,20 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
     const filteredCommunities = await app.inject({ method: "GET", url: "/communities?visibility=Public&query=vancouver&limit=10" });
     expect(filteredCommunities.statusCode).toBe(200);
     PublicApiV0CommunitiesResponseSchema.parse(filteredCommunities.json());
-    expect(filteredCommunities.json().page).toMatchObject({ limit: 10, cursor: "0", total: 5, hasMore: false });
+    expect(filteredCommunities.json().page).toMatchObject({ limit: 10, cursor: "0", total: 4, hasMore: false });
     expect(filteredCommunities.json().communities).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ id: "community-vancouver-city", visibility: "Public" }),
-        expect.objectContaining({ id: "community-vancouver", visibility: "Public" }),
         expect.objectContaining({ id: "community-bc-north-vancouver-city", visibility: "Public" }),
         expect.objectContaining({ id: "community-bc-north-vancouver-district", visibility: "Public" }),
         expect.objectContaining({ id: "community-bc-west-vancouver", visibility: "Public" })
       ])
     );
+    const neighbourhoodSearch = await app.inject({ method: "GET", url: "/communities?visibility=Public&query=neighbourhood&limit=10" });
+    expect(neighbourhoodSearch.statusCode).toBe(200);
+    expect(neighbourhoodSearch.json().communities).toContainEqual(expect.objectContaining({
+      id: "community-vancouver", slug: "neighbourhood-square", visibility: "Public"
+    }));
 
     const created = await app.inject({
       method: "POST",
@@ -1417,7 +1494,7 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
       readOnly: true,
       rebuilt: {
         communityId: "community-vancouver",
-        slug: "vancouver-transit",
+        slug: "neighbourhood-square",
         source: "export-bundle",
         readOnly: true,
         questionCount: expect.any(Number),
@@ -1506,7 +1583,7 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
   });
 
   it("returns portable discussion views for sources, arguments, questions, and moderator notes", async () => {
-    const questionId = "question-transit-demo";
+    const questionId = "question-geese-demo";
     const posts = [
       { kind: "Comment", body: "General public context." },
       { kind: "Source", body: "https://example.org/transit-study" },
@@ -1567,7 +1644,7 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
   });
 
   it("records transparent discussion moderation actions and author appeals", async () => {
-    const questionId = "question-transit-demo";
+    const questionId = "question-geese-demo";
     const discussionPost = await app.inject({
       method: "POST",
       url: `/questions/${questionId}/discussion`,
@@ -1744,7 +1821,7 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
 
     const topicFollow = await app.inject({
       method: "POST",
-      url: "/topics/transit/follow",
+      url: "/topics/picnic/follow",
       payload: { userId: "demo-resident" }
     });
     expect(topicFollow.statusCode).toBe(200);
@@ -1752,8 +1829,8 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
       artifactKind: "social-follow",
       schemaVersion: "pc-social-follow-v1",
       targetType: "Topic",
-      targetId: "transit",
-      topicId: "transit"
+      targetId: "picnic",
+      topicId: "picnic"
     });
 
     const communityFollowTransactions = await app.inject({
@@ -1768,7 +1845,7 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
 
     const topicFollowTransactions = await app.inject({
       method: "GET",
-      url: "/registry/protocol-transactions?subjectId=topic:transit&sourceModule=SocialGraph"
+      url: "/registry/protocol-transactions?subjectId=topic:picnic&sourceModule=SocialGraph"
     });
     expect(topicFollowTransactions.statusCode).toBe(200);
     PublicApiV0ProtocolTransactionsResponseSchema.parse(topicFollowTransactions.json());
@@ -1795,7 +1872,7 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
       followerCount: 1,
       followedByActiveUser: true
     });
-    expect(discovery.json().topics.find((topic: { topicId: string }) => topic.topicId === "transit")).toMatchObject({
+    expect(discovery.json().topics.find((topic: { topicId: string }) => topic.topicId === "picnic")).toMatchObject({
       questionCount: expect.any(Number),
       communityCount: expect.any(Number),
       followerCount: 1,
@@ -3249,7 +3326,7 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
     );
   });
 
-  it("runs the data-union MVP lifecycle with consent, aggregate product access, revenue ledger, and revocation", async () => {
+  it("holds unverified data reuse while preserving historical settlement, earned claims, and consent revocation", async () => {
     const initial = await app.inject({ method: "GET", url: "/communities/community-vancouver/data-union" });
     expect(initial.statusCode).toBe(200);
     const initialDataUnion = PublicApiV0DataUnionResponseSchema.parse(initial.json());
@@ -3272,8 +3349,8 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
       url: "/communities/community-vancouver/data-union/policies",
       payload: {
         steward: "demo-curator",
-        title: "Aggregate transit research data union",
-        purpose: "Allow opt-in aggregate transit poll products to be licensed to approved research buyers.",
+        title: "Aggregate community research data union",
+        purpose: "Record optional community research terms without assuming that opt-ins authorize every poll contribution.",
         minimumCohortSize: 1,
         revenueSplit: { communityTreasuryPercent: 55, participantPoolPercent: 25, pollAuthorRoyaltyPercent: 10, operatorPoolPercent: 10 }
       }
@@ -3320,8 +3397,8 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
       method: "POST",
       url: "/questions",
       payload: {
-        title: "Should aggregate transit data products fund community operations?",
-        body: "A poll used to prove opt-in aggregate data products can route revenue into community-controlled pools.",
+        title: "Should the community garden add a tool-sharing shelf?",
+        body: "A fictional advisory poll whose public result remains available while optional research reuse is on hold.",
         sponsorDisclosure: "Demo data-union sponsor",
         proposer: "demo-proposer"
       }
@@ -3334,7 +3411,7 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
     const credential = await app.inject({
       method: "POST",
       url: "/credentials/demo-resident",
-      payload: { holderAlias: "demo-resident" }
+      payload: { holderAlias: "demo-challenger" }
     });
     expect(credential.statusCode).toBe(200);
     const issued = credential.json().credential;
@@ -3349,6 +3426,10 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
     expect(tally.statusCode).toBe(200);
     const resultId = tally.json().result.id as string;
 
+    // One member opted in and a different member voted. The cardinalities
+    // match, but they establish no permission for this result's contribution.
+    expect(await prisma.dataUnionConsent.count({ where: { policyId, status: "Active" } })).toBe(1);
+    expect(tally.json().result.turnout).toBe(1);
     const product = await app.inject({
       method: "POST",
       url: "/communities/community-vancouver/data-union/products",
@@ -3357,21 +3438,62 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
         policyId,
         resultId,
         productType: "AggregateResultDataset",
-        title: "Aggregate transit funding signal",
+        title: "Aggregate community garden signal",
         description: "Aggregate support/opposition counts and proof references for approved research buyers.",
         methodology: "Derived only from the published result artifact and tally publication proof.",
         pricePc: 1000
       }
     });
-    expect(product.statusCode).toBe(200);
-    const productId = product.json().product.id as string;
-    expect(product.json().product).toMatchObject({ id: productId, policyId, resultId, cohortSize: 1, pricePc: 1000 });
-    expect(product.json().productArtifact.value).toMatchObject({
-      artifactKind: "data-union-product",
-      privacyReport: expect.objectContaining({ rawBallotsIncluded: false, identifiableResponsesIncluded: false }),
-      aggregateResultReferences: expect.objectContaining({ resultArtifactHash: tally.json().result.resultArtifactHash })
-    });
-    expect(JSON.stringify(product.json().productArtifact.value)).not.toContain("encryptedPayloadJson");
+    expect(product.statusCode).toBe(409);
+    expect(product.json()).toMatchObject({ decision: "Deferred", code: "contribution_coverage_unverified" });
+    expect(await prisma.dataUnionProduct.count()).toBe(0);
+    expect(await prisma.artifact.count({ where: { kind: "data-union-product" } })).toBe(0);
+    expect(await prisma.registryEvent.count({ where: { eventType: "DataUnionProductPublished" } })).toBe(0);
+
+    // Model a retained pre-hold product explicitly. Restoring historical data
+    // is a test fixture, never an endpoint bypass or new permission evidence.
+    // Its outstanding economic obligations must survive the new reuse hold.
+    const { createFileArtifactStorage, withArtifactSchema } = await import("@pc/artifacts");
+    const historicalStore = createFileArtifactStorage(config.artifactDir);
+    const productId = `historical-product-${pollId}`;
+    const privacyReportHash = hashJson({ legacyFixture: true, permissionCoverage: "Unverified" });
+    const productArtifact = await historicalStore.write(withArtifactSchema("data-union-product", {
+      productId,
+      communityId: "community-vancouver",
+      policyId,
+      resultId,
+      pollId,
+      questionId,
+      productType: "AggregateResultDataset",
+      title: "Retained historical community report",
+      description: "Synthetic historical product; no new reuse permission is established.",
+      methodology: "Legacy aggregate reference retained for settlement regression coverage.",
+      aggregateResultReferences: { resultArtifactHash: tally.json().result.resultArtifactHash },
+      privacyReportHash,
+      cohortSize: 1,
+      minimumCohortSize: 1,
+      pricePc: 1000,
+      legacyFixture: true
+    }));
+    await prisma.artifact.create({ data: {
+      hash: productArtifact.hash, path: productArtifact.path, kind: "data-union-product", privacyLevel: "CommunityGated"
+    } });
+    await prisma.dataUnionProduct.create({ data: {
+      id: productId,
+      communityId: "community-vancouver",
+      policyId,
+      resultId,
+      productType: "AggregateResultDataset",
+      title: "Retained historical community report",
+      descriptionHash: hashJson({ legacyFixture: "description" }),
+      dataProductHash: productArtifact.hash,
+      privacyReportHash,
+      methodologyHash: hashJson({ legacyFixture: "methodology" }),
+      minimumCohortSize: 1,
+      cohortSize: 1,
+      pricePc: 1000,
+      createdBy: "demo-curator"
+    } });
 
     const blockedGrant = await app.inject({
       method: "POST",
@@ -3488,18 +3610,46 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
         paymentPc: 1000
       }
     });
-    expect(grant.statusCode).toBe(200);
-    const grantId = grant.json().accessGrant.id as string;
-    expect(grant.json().accessGrant).toMatchObject({
-      id: grantId,
+    expect(grant.statusCode).toBe(409);
+    expect(grant.json()).toMatchObject({ decision: "Deferred", code: "contribution_coverage_unverified" });
+    expect(await prisma.dataUnionAccessGrant.count()).toBe(0);
+    expect(await prisma.artifact.count({ where: { kind: "data-union-access-grant" } })).toBe(0);
+    expect(await prisma.registryEvent.count({ where: { eventType: "DataUnionAccessGranted" } })).toBe(0);
+
+    const grantId = `historical-grant-${pollId}`;
+    const accessArtifact = await historicalStore.write(withArtifactSchema("data-union-access-grant", {
+      grantId,
+      communityId: "community-vancouver",
       productId,
       buyerId: "metro-research-lab",
+      productHash: productArtifact.hash,
       paymentPc: 1000,
       treasuryPc: 550,
       participantPoolPc: 250,
       pollAuthorRoyaltyPc: 100,
-      operatorPoolPc: 100
-    });
+      operatorPoolPc: 100,
+      legacyFixture: true
+    }));
+    await prisma.artifact.create({ data: {
+      hash: accessArtifact.hash, path: accessArtifact.path, kind: "data-union-access-grant", privacyLevel: "CommunityGated"
+    } });
+    await prisma.dataUnionAccessGrant.create({ data: {
+      id: grantId,
+      communityId: "community-vancouver",
+      productId,
+      buyerId: "metro-research-lab",
+      buyerType: "ResearchPartner",
+      purposeHash: hashJson({ legacyFixture: "purpose" }),
+      licenseTemplate: "AggregateResearch",
+      licenseHash: hashJson({ legacyFixture: "license" }),
+      paymentPc: 1000,
+      treasuryPc: 550,
+      participantPoolPc: 250,
+      pollAuthorRoyaltyPc: 100,
+      operatorPoolPc: 100,
+      accessHash: accessArtifact.hash,
+      grantedBy: "demo-curator"
+    } });
 
     const claimBeforeSettlement = await app.inject({
       method: "POST",
@@ -3621,6 +3771,16 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
     expect(blockedDemoClaim.statusCode).toBe(403);
     expect(blockedDemoClaim.json()).toMatchObject({ error: "Explicit demo data-union claims are disabled outside demo mode" });
 
+    // Withdrawing future-use permission must not cancel a claim already earned
+    // under a historical obligation, even while all new reuse remains on hold.
+    const revoked = await app.inject({
+      method: "POST",
+      url: `/communities/community-vancouver/data-union/consents/${consentId}/revoke`,
+      payload: { userId: "demo-resident", revocationReason: "Revoking future aggregate-product participation." }
+    });
+    expect(revoked.statusCode).toBe(200);
+    expect(revoked.json().consent).toMatchObject({ id: consentId, status: "Revoked" });
+
     const redeemedClaim = await app.inject({
       method: "POST",
       url: `/communities/community-vancouver/data-union/access-grants/${grantId}/claims`,
@@ -3647,7 +3807,7 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
     expect(parsedOverview).toMatchObject({
       activePolicy: { id: policyId, status: "Active" },
       policies: [expect.objectContaining({ id: policyId })],
-      consents: [expect.objectContaining({ id: consentId, status: "Active" })],
+      consents: [expect.objectContaining({ id: consentId, status: "Revoked" })],
       products: [expect.objectContaining({ id: productId })],
       buyers: expect.arrayContaining([expect.objectContaining({ id: buyerRecordId, status: "Approved" })]),
       accessGrants: [expect.objectContaining({ id: grantId })],
@@ -3660,7 +3820,7 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
         ids: { activePolicyId: policyId, buyerIds: expect.arrayContaining(["metro-research-lab", "methodology-only-lab"]), settlementIds: [pendingSettlementId, settlementId] },
         statuses: {
           activePolicyStatus: "Active",
-          activeConsentCount: 1,
+          activeConsentCount: 0,
           approvedBuyerCount: 2,
           totalAccessPaymentPc: 1000,
           settledAccessPaymentPc: 1000,
@@ -3712,21 +3872,11 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
         "DataUnionPolicyProposed",
         "DataUnionPolicyActivated",
         "DataUnionConsentRecorded",
-        "DataUnionProductPublished",
         "DataUnionBuyerApproved",
-        "DataUnionAccessGranted",
         "DataUnionSettlementRecorded",
         "DataUnionClaimRedeemed"
       ])
     );
-
-    const revoked = await app.inject({
-      method: "POST",
-      url: `/communities/community-vancouver/data-union/consents/${consentId}/revoke`,
-      payload: { userId: "demo-resident", revocationReason: "Revoking future aggregate-product participation." }
-    });
-    expect(revoked.statusCode).toBe(200);
-    expect(revoked.json().consent).toMatchObject({ id: consentId, status: "Revoked" });
 
     const blockedSecondProduct = await app.inject({
       method: "POST",
@@ -3736,11 +3886,14 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
         policyId,
         resultId,
         title: "Blocked aggregate product after revocation",
-        description: "This should fail because active consent no longer meets threshold."
+        description: "Revocation leaves ordinary polling intact and cannot unlock new reuse."
       }
     });
     expect(blockedSecondProduct.statusCode).toBe(409);
-    expect(blockedSecondProduct.json()).toMatchObject({ error: "Data-union product does not meet the policy cohort threshold" });
+    expect(blockedSecondProduct.json()).toMatchObject({ decision: "Deferred", code: "contribution_coverage_unverified" });
+    expect(await prisma.dataUnionProduct.count()).toBe(1);
+    expect(await prisma.dataUnionAccessGrant.count()).toBe(1);
+    expect(await prisma.dataUnionClaim.count({ where: { accessGrantId: grantId } })).toBe(4);
 
     const communityExport = await app.inject({ method: "GET", url: "/communities/community-vancouver/export?userId=demo-curator" });
     expect(communityExport.statusCode).toBe(200);
@@ -3769,9 +3922,9 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
       expect.arrayContaining([
         expect.objectContaining({ kind: "data-union-policy", hash: policyProposal.json().policyArtifact.hash }),
         expect.objectContaining({ kind: "data-union-consent-revocation", hash: revoked.json().revocationArtifact.hash }),
-        expect.objectContaining({ kind: "data-union-product", hash: product.json().productArtifact.hash }),
+        expect.objectContaining({ kind: "data-union-product", hash: productArtifact.hash }),
         expect.objectContaining({ kind: "data-union-buyer-approval", hash: buyerApproval.json().approvalArtifact.hash }),
-        expect.objectContaining({ kind: "data-union-access-grant", hash: grant.json().accessArtifact.hash }),
+        expect.objectContaining({ kind: "data-union-access-grant", hash: accessArtifact.hash }),
         expect.objectContaining({ kind: "data-union-settlement", hash: settlement.json().settlementArtifact.hash })
       ])
     );
@@ -5329,7 +5482,7 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
     expect(vancouverChildren.statusCode).toBe(200);
     expect(vancouverChildren.json().children).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ id: "community-vancouver", path: "world/canada/british-columbia/vancouver/vancouver-transit" }),
+        expect.objectContaining({ id: "community-vancouver", path: "world/canada/british-columbia/vancouver/neighbourhood-square" }),
         expect.objectContaining({ id: "community-housing-coop", path: "world/canada/british-columbia/vancouver/east-van-coop" })
       ])
     );
@@ -5440,7 +5593,7 @@ describe.skipIf(!runDatabaseTests)("api transit poll integration", () => {
     expect(firstVote.statusCode).toBe(200);
     expect(firstVote.json().ballot).toMatchObject({
       representedCommunityId: "community-vancouver",
-      representedCommunityPath: "world/canada/british-columbia/vancouver/vancouver-transit"
+      representedCommunityPath: "world/canada/british-columbia/vancouver/neighbourhood-square"
     });
 
     const duplicateBlockVote = await app.inject({

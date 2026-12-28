@@ -1,11 +1,11 @@
 import { AppFrame } from "../../components/AppFrame";
-import { TransitDemo } from "../../components/TransitDemo";
+import { CommunityDemo } from "../../components/CommunityDemo";
 
 export default function TestingPage() {
   return (
     <AppFrame active="testing">
       <div className="testing-page">
-        <TransitDemo />
+        <CommunityDemo />
       </div>
     </AppFrame>
   );

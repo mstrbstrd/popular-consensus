@@ -133,7 +133,7 @@ pnpm install --frozen-lockfile
 pnpm demo:local
 ```
 
-Wait for the API to report that it is listening. Open the [feed](http://127.0.0.1:3000/feed) or [testing hub](http://127.0.0.1:3000/testing). To rehearse the sample question without a wallet, use the account selector in the testing hub.
+Wait for the API to report that it is listening. Open the [homepage](http://127.0.0.1:3000), [feed](http://127.0.0.1:3000/feed) or [testing hub](http://127.0.0.1:3000/testing). Three fictional examples cover a goose's picnic seat, picnic suggestions and staged roof-repair quotes. To rehearse the sample question without a wallet, use the account selector in the testing hub.
 
 1. As **Demo Curator**, open voting.
 2. As **Demo Resident**, get a voting pass and choose an answer. Acceptance does not mean the vote was counted.
@@ -198,3 +198,5 @@ The demo accepts ordinary answers and encrypts them on the server before storage
 New votes create no social participation post. Timing, an old export, a small count or other information may still reveal who participated or how they answered. Group membership and a personal vote confer no permission to speak for a group. A result is advisory unless explicit demo rules say otherwise. Nothing here authorizes a real decision, data sale or payment.
 
 The app uses PostgreSQL. The local chain exercises contracts and account flows separately. Replaying one server’s records checks their consistency. It cannot show whether another provider received a missing vote.
+
+New rounds freeze their announced terms and subgroup arrangement. This does not yet establish the exact set of eligible voting rights. New rewards reports and buyer grants are on hold: the app cannot establish permission for every included contribution from separate respondent and opt-in counts. Consent, withdrawal and existing earned claims remain available. See the [protocol review](docs/mvp-protocol-review-2026-12-28.md) for the evidence and remaining gaps.
