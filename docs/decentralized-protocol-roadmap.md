@@ -125,6 +125,17 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 
 ## Current Focus
 
+### 28 December · Submission checks, free filing and report delivery
+
+This follow-up starts from `8d95fba` on `codex/mvp-review-homepage`, checked against protocol draft `44a2ea2`. The reviewed branch is now on GitHub. Three owners are implementing separate slices while the coordinator integrates schema changes and verifies the combined behavior.
+
+- `[~]` Provide a local demo submission-status check that cannot cast another vote. Recheck current access before protected history, report only local acceptance, and keep independent inclusion unconfirmed. Exact retries must preserve the original effect; changed meaning or a second request cannot add another vote.
+- `[~]` Provide a free local help filing with a separate random checking reference, versioned optional context and no account/vote identity or answer. Keep the original filing time. This is a rehearsal filing step, not an assigned independent appeal or a promise that a decision/deadline changes.
+- `[~]` Apply the contribution-permission hold at legacy report delivery and export boundaries. Known hashes, old grants and old exports must not bypass it. Preserve ordinary public result receipts and earned accounting/claim rights.
+- `[ ]` Verify the combined changes with isolated database, browser and replay checks, then publish the tested commit and update these entries with the evidence.
+
+Exact voting-right eligibility, credential recovery, genuinely independent reception/review, joint disclosure review and contribution-specific permission evidence remain open. No completion claim for these gates follows from the local slices above.
+
 ### 28 December · Protocol and first-visit review
 
 The [current review](mvp-protocol-review-2026-12-28.md) compares the MVP baseline `43ff134` with protocol draft `44a2ea2` on `spec/first-principles`. The draft remains unratified. This batch implements local safeguards and a clearer first visit; it does not adopt a decision mechanism or establish independent privacy.
