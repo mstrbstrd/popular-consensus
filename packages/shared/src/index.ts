@@ -3187,16 +3187,16 @@ export const SubmitTallyDecryptionShareRequestSchema = z.object({
 });
 
 export const CreateQuestionRequestSchema = z.object({
-  title: z.string().min(1).default("Should Vancouver pilot car-free Sundays on Commercial Drive?"),
-  body: z.string().min(1).default("A city resident advisory poll on whether to pilot car-free Sundays on Commercial Drive for one summer season."),
-  sponsorDisclosure: z.string().default("Sponsored by the Popular Consensus local transit demo fund."),
+  title: z.string().min(1).default("Should the geese have their own seat at the neighbourhood picnic?"),
+  body: z.string().min(1).default("A fictional picnic question for local practice. It gives nobody authority over a real community or its plans."),
+  sponsorDisclosure: z.string().default("Fictional local example. No real sponsor, payment or decision-making authority."),
   proposer: z.string().default("demo-proposer"),
   communityId: z.string().default("community-vancouver"),
   audience: QuestionAudienceSchema.default("Public"),
   resultMode: PollResultModeSchema.default("ShowBoth"),
   answerSchemaId: z.string().default("answer-binary-support-oppose"),
-  topicIds: z.array(z.string()).default(["transit", "public-space"]),
-  geoScope: z.string().default("Vancouver"),
+  topicIds: z.array(z.string()).default(["play", "picnic"]),
+  geoScope: z.string().default("Fictional neighbourhood"),
   methodologyLabel: z.string().default("Answered by community members who chose to take part"),
   credentialSchemaId: z.string().default("credential-vancouver-resident")
 });
@@ -3211,7 +3211,7 @@ export const FeedQuerySchema = z.object({
 
 export const CreateChallengeRequestSchema = z.object({
   reasonCode: z.string().default("MisleadingWording"),
-  evidence: z.string().default("The initial wording should clarify that this is a pilot, not a permanent road closure."),
+  evidence: z.string().default("Please clarify who this fictional question is for and which alternatives people can consider."),
   challenger: z.string().default("demo-challenger")
 });
 
@@ -3380,10 +3380,16 @@ export const AnonymousBallotProofSchema = z.object({
 
 export const DemoVoteRequestSchema = CredentialProofRequestSchema.extend({
   proofMode: z.literal("DemoCredential").optional(),
+  requestId: z.string().uuid().optional(),
   choice: z.string().optional(),
   response: BallotResponseSchema.optional(),
   representedCommunityId: z.string().min(1).optional()
 }).refine((value) => value.choice || value.response, "A ballot response is required");
+
+// A check is separate from the command and never contains a private answer.
+export const DemoSubmissionStatusRequestSchema = CredentialProofRequestSchema.extend({
+  requestId: z.string().uuid()
+}).strict();
 
 export const AnonymousVoteRequestSchema = z.object({
   proofMode: z.literal("AnonymousZk"),

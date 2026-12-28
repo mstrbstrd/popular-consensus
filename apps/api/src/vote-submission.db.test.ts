@@ -1,0 +1,125 @@
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { prisma } from "@pc/db";
+import { hashSessionToken } from "./auth";
+import { config } from "./config";
+import { buildServer } from "./server";
+import { resetDemoData } from "./seed";
+
+const runDatabaseTests = process.env.RUN_DB_TESTS === "true";
+const firstId = "10000000-0000-4000-8000-000000000001";
+const anotherId = "10000000-0000-4000-8000-000000000002";
+
+describe.skipIf(!runDatabaseTests)("local demo submission history", () => {
+  const app = buildServer();
+  beforeEach(async () => { await resetDemoData(); });
+  afterAll(async () => { await app.close(); await prisma.$disconnect(); });
+
+  async function prepare() {
+    expect((await app.inject({ method: "POST", url: "/questions/question-geese-demo/accept", payload: { curator: "demo-curator" } })).statusCode).toBe(200);
+    const issued = await app.inject({ method: "POST", url: "/credentials/demo-resident", payload: { holderAlias: "demo-resident" } });
+    expect(issued.statusCode).toBe(200);
+    const { credential } = issued.json();
+    return { credentialId: credential.credentialId, credentialSecret: credential.secret, requestId: firstId };
+  }
+  function vote(input: object) { return app.inject({ method: "POST", url: "/polls/poll-geese-demo/vote", payload: input }); }
+  function check(input: object, headers = {}) { return app.inject({ method: "POST", url: "/polls/poll-geese-demo/submission-status", payload: input, headers }); }
+  async function effects() {
+    return {
+      ballots: await prisma.ballot.findMany({ orderBy: { id: "asc" } }),
+      events: await prisma.registryEvent.findMany({ orderBy: { id: "asc" } }),
+      transactions: await prisma.protocolTransactionResult.findMany({ orderBy: { id: "asc" } }),
+      receipts: await prisma.participationReceipt.findMany({ orderBy: { id: "asc" } }),
+      artifacts: await prisma.artifact.findMany({ orderBy: { hash: "asc" } }),
+      sessions: await prisma.authSession.findMany({ orderBy: { id: "asc" } })
+    };
+  }
+
+  it("checks without acting and returns the original acceptance after closing", async () => {
+    const pass = await prepare();
+    const empty = await effects();
+    expect((await check(pass)).json()).toMatchObject({ submission: { status: "Unconfirmed", countInclusion: "Unconfirmed" } });
+    expect(await effects()).toEqual(empty);
+    const accepted = await vote({ ...pass, choice: "support" });
+    expect(accepted.statusCode).toBe(200);
+    expect(accepted.headers["cache-control"]).toContain("no-store");
+    expect(accepted.json()).toMatchObject({ replayed: false, submission: { status: "AcceptedHere", countInclusion: "Unconfirmed" } });
+    expect((await app.inject({ method: "POST", url: "/polls/poll-geese-demo/close", payload: { curator: "demo-curator", simulateDeadline: true } })).statusCode).toBe(200);
+    const closed = await effects();
+    const retried = await vote({ ...pass, response: { type: "single_choice", choice: "support" } });
+    expect(retried.statusCode).toBe(200);
+    expect(retried.json().ballot).toEqual(accepted.json().ballot);
+    expect(retried.json().replayed).toBe(true);
+    const status = await check(pass);
+    expect(status.headers["cache-control"]).toContain("no-store");
+    expect(status.json()).toMatchObject({ submission: { status: "AcceptedHere", countInclusion: "Unconfirmed" } });
+    expect(status.body).not.toMatch(/support|encryptedPayload|nullifier|ballotCommitment|credentialSecret|clientRequestIdHash/);
+    expect(await effects()).toEqual(closed);
+  });
+
+  it("rejects changed meaning and a second reference for the same right without extra effects", async () => {
+    const pass = await prepare();
+    expect((await vote({ ...pass, choice: "support" })).statusCode).toBe(200);
+    const first = await effects();
+    expect((await vote({ ...pass, choice: "oppose" })).statusCode).toBe(409);
+    expect((await vote({ ...pass, choice: "support", representedCommunityId: "different" })).statusCode).toBe(409);
+    expect((await vote({ ...pass, choice: "support", requestId: anotherId })).statusCode).toBe(409);
+    expect((await check({ ...pass, requestId: anotherId })).json().submission.status).toBe("Unconfirmed");
+    expect(await effects()).toEqual(first);
+  });
+
+  it("collapses concurrent exact retries to one ballot and one acceptance event", async () => {
+    const pass = await prepare();
+    const results = await Promise.all([vote({ ...pass, choice: "support" }), vote({ ...pass, choice: "support" })]);
+    expect(results.map((response) => response.statusCode)).toEqual([200, 200]);
+    expect(await prisma.ballot.count({ where: { pollId: "poll-geese-demo" } })).toBe(1);
+    expect(await prisma.registryEvent.count({ where: { subjectId: "question-geese-demo", eventType: "BallotAccepted" } })).toBe(1);
+    expect(await prisma.participationReceipt.count({ where: { pollId: "poll-geese-demo" } })).toBe(0);
+  });
+
+  it("checks current pass validity before querying history, using the same neutral denial", async () => {
+    const pass = await prepare();
+    expect((await vote({ ...pass, choice: "support" })).statusCode).toBe(200);
+    expect((await app.inject({ method: "POST", url: `/credentials/${pass.credentialId}/revoke`, payload: { steward: "demo-curator", reason: "Fictional revoked access check" } })).statusCode).toBe(200);
+    const before = await effects();
+    const history = vi.spyOn(prisma.ballot, "findFirst");
+    try {
+      const denied = await check(pass);
+      const wrongSecret = await check({ ...pass, credentialSecret: "not-the-pass" });
+      expect(denied.statusCode).toBe(403);
+      expect(denied.headers["cache-control"]).toContain("no-store");
+      expect(wrongSecret.statusCode).toBe(403);
+      expect(denied.json()).toEqual(wrongSecret.json());
+      expect(history).not.toHaveBeenCalled();
+    } finally { history.mockRestore(); }
+    expect((await vote({ ...pass, choice: "support" })).statusCode).toBe(403);
+    expect(await effects()).toEqual(before);
+  });
+
+  it("withholds history after access to the question is lost", async () => {
+    const pass = await prepare();
+    expect((await vote({ ...pass, choice: "support" })).statusCode).toBe(200);
+    await prisma.community.update({ where: { id: "community-vancouver" }, data: { visibility: "Private" } });
+    await prisma.communityMember.updateMany({ where: { communityId: "community-vancouver", userId: "demo-resident" }, data: { status: "Left" } });
+    const before = await effects();
+    expect((await check(pass)).statusCode).toBe(403);
+    expect((await vote({ ...pass, choice: "support" })).statusCode).toBe(403);
+    expect(await effects()).toEqual(before);
+  });
+
+  it("does not update authenticated sessions during a status check", async () => {
+    const pass = await prepare();
+    expect((await vote({ ...pass, choice: "support" })).statusCode).toBe(200);
+    const token = "fictional-local-status-session";
+    await prisma.authSession.create({ data: {
+      id: "fictional-local-status-session", userId: "demo-resident", tokenHash: hashSessionToken(token),
+      aaAccountAddress: "fictional-account", expiresAt: new Date(Date.now() + 60_000), lastUsedAt: new Date(0)
+    } });
+    const before = await effects();
+    const previous = config.requireAuth;
+    try {
+      config.requireAuth = true;
+      expect((await check(pass, { authorization: `Bearer ${token}` })).statusCode).toBe(200);
+    } finally { config.requireAuth = previous; }
+    expect(await effects()).toEqual(before);
+  });
+});

@@ -45,6 +45,7 @@ Actions that change the civic record must be attached to a local account in the 
 - Question acceptance and flag decisions require an active community lead or guide account.
 - Proposers cannot challenge or accept their own question.
 - Proposers and challengers cannot rule on their own challenge dispute.
+- Free local help filing is separate from these public civic-record actions. It requires no account and grants no power to vote, resolve an appeal or change a deadline.
 
 Covered by:
 - DB-backed API tests
@@ -75,6 +76,9 @@ Private community content must not leak through alternate API routes.
 - Direct question lookup must reject non-members.
 - Question history lookup must reject non-members.
 - Poll result lookup must reject non-members.
+- Consent summaries expose no rows to anonymous readers, only an owner's rows to an ordinary member, and community rows to a current authorized curator. Former curator status grants no continuing access.
+- Question-linked bond and report-source ledger entries follow the current reader's question access, including global and account-filtered views. An explicit unreadable question is denied before its bond history is fetched.
+- Summary counts and ledger totals describe only the permitted visible set. They must not reveal hidden rows or claim a complete history.
 
 Covered by:
 - DB-backed API invariant tests
@@ -92,7 +96,9 @@ The goal is private choice and private participation by default. A demo operator
 - Result APIs must return combined counts and proof/record references, not individual choices.
 - Result receipts must not include voting-pass secrets or private identity evidence.
 - Rewards reports must reference published combined result receipts only; they must not include raw ballots, encrypted payloads, voting-pass secrets, or identifiable responses.
-- Rewards report publication must require enough opted-in members and enough total votes to meet the active privacy threshold.
+- Matching turnout and opt-in counts cannot establish permission for the contributions in a particular report. Report creation, new buyer grants and retained report delivery stay on hold while contribution-specific permission and disclosure evidence are unavailable.
+- An old grant, known report hash, archive or composite export cannot bypass that hold. Hold the affected immutable body or composite instead of editing it and reusing its old hash.
+- Ordinary permitted public result receipts remain separate from optional research reports. Withholding report bodies must preserve the permitted settlement/accounting view and already earned claims, including after withdrawal.
 
 Covered by:
 - privacy package tests
@@ -109,6 +115,8 @@ A respondent must prove local demo eligibility before voting, and each vote must
 - Private community votes require the voting-pass holder alias to be an active member.
 - A vote-specific duplicate blocker must prevent a second valid ballot from the same voting pass.
 - New rounds retain their announced terms and subgroup arrangement. New subgroups cannot join the advertised arrangement mid-round; reorganizing the directory cannot change an earlier subgroup signal. This is not an exact snapshot of eligible people or voting rights.
+- A local demo request reference is limited to its poll. The same reference and normalized response/affiliation return the original acceptance without another ballot, event or receipt. Changed meaning conflicts; a new reference cannot create a second vote for the same demo voting pass.
+- Exact retry and status support do not establish replacement voting-right uniqueness, anonymous recovery or an anonymous current right to know. Those designs remain open.
 
 Covered by:
 - privacy package tests
@@ -126,7 +134,7 @@ The UI and API must respect each voting step.
 - Committing a ballot cannot race past closing. Restarting the demo cannot reopen a closed question.
 - Only a local guide or lead can simulate the deadline. The UI closes voting and posts a count in separate steps.
 - Hold missing, invalid or undersized counts. Omit an entire subgroup breakdown if subtraction would isolate a remainder below the configured minimum.
-- Closed or result-published votes must disable vote controls.
+- Closed or result-published votes must disable new-response controls. An exact retry of an already accepted local demo request may still report that earlier acceptance, without reopening the round or applying it again.
 - Result loading is available only once a result exists.
 - The UI must show clear voting state labels.
 - A changed, unsupported or missing round snapshot holds new ballot collection and result publication. A legacy round must not acquire invented opening terms.
@@ -163,6 +171,7 @@ Every civic action that changes public state should leave a durable public trace
 - Question acceptance and voting opening emit public events.
 - Voting close and result publication emit public events.
 - Question bodies, sponsor disclosures, evidence, and result receipts use content-addressed storage.
+- A submission-status check creates no ballot, event, receipt, artifact or session update. A local help filing uses its separate private checking record rather than a public civic event or an account-linked participation record.
 
 Covered by:
 - artifact package tests
@@ -188,6 +197,9 @@ The MVP may use local shortcuts, but it must label them honestly.
 - Local accounts are not production authentication.
 - In the demo, anyone can join a members-only community. Membership checks cannot guarantee confidentiality.
 - The vote-counting coordinator is a demo trust assumption until a multi-party counting committee is implemented.
+- A local submission check confirms only this coordinator's acceptance. An empty local search is an unconfirmed outcome, not evidence of global absence or failure; independently verified count inclusion remains unconfirmed.
+- The demo operator can see local help reasons, optional question-version context and timing. A private checking reference limits receipt retrieval but does not create an independent reviewer or hide the filing from that operator.
+- Anonymous/production submission recovery, independent reception/review and contribution-specific report permission remain open. No local success can mark those gates complete.
 
 Covered by:
 - README trust model
@@ -201,11 +213,20 @@ Expected product errors must be shown inline rather than crashing the app.
 - Duplicate community slug creation shows a useful UI message.
 - Duplicate ballot submission shows a useful UI message.
 - Private feed denial shows a useful UI message and allows joining.
+- After a lost voting reply, checking and retrying are distinct actions. The UI retains the same randomized request reference and frozen response for an exact retry, disables a new response, and clears the attempt when the active account or voting pass changes.
+- Submission checks revalidate current pass validity and question access before protected ballot history. Denied checks use a neutral reply; permitted checks disclose no choice or raw ballot payload. Vote/check replies are not cacheable.
+- A known local acceptance is labeled `AcceptedHere`; otherwise the check reports `Unconfirmed`. Both keep independent count inclusion `Unconfirmed`. Checking cannot silently cast, retry, count or publish.
+- A free local help request begins by preparing a separate random private checking reference before any network filing. Same-reference, same-details retries preserve one case and the original filing time. Changed details conflict; an unknown reference is not a reason to silently file another case.
+- Alongside its random checking reference, help filing accepts a listed process reason and an optional complete question identifier/version/body-hash reference. It accepts no answer or account/vote identity. A supplied question reference is unverified context and cannot assert that someone participated.
+- Filing and checking help remain available without reading a question or signing in. The checking secret stays separate from the selected demo account. A recorded request assigns no independent reviewer and changes no vote, result or deadline.
 
 Covered by:
 - e2e account/community conflict tests
 - e2e duplicate vote test
 - e2e private join test
+- submission helper/unit and isolated DB tests in `apps/api/src/vote-submission*.test.ts`
+- local help unit/integration tests in `apps/api/src/help-requests*.test.ts`
+- browser submission recovery and local-help exercises
 
 ## 14. Plain-Language Public Copy
 

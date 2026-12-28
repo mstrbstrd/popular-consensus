@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { assessContributionUse, type ContributionUseRequest } from "./contribution-use";
 
 describe("contribution reuse while result-scoped permission evidence is unavailable", () => {
-  for (const operation of ["CreateDerivedReport", "GrantDerivedReportAccess"] as const) {
+  for (const operation of ["CreateDerivedReport", "GrantDerivedReportAccess", "ReadDerivedReport", "ExportDerivedReport"] as const) {
     it(`holds ${operation} even when a caller claims matching counts or verified coverage`, () => {
       const ordinary = assessContributionUse({ operation });
       const assertedCoverage = assessContributionUse({

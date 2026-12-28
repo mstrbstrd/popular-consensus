@@ -588,6 +588,7 @@ model Ballot {
   encryptedPayloadJson String
   tallyPublicKeyId     String
   proofHash            String
+  clientRequestIdHash  String?
   proofSystem          String   @default("DemoCredentialProof")
   eligibilityProofArtifactHash String?
   eligibilityGroupId   String?
@@ -598,6 +599,7 @@ model Ballot {
   poll                 Poll     @relation(fields: [pollId], references: [id])
 
   @@unique([pollId, nullifier])
+  @@unique([pollId, clientRequestIdHash])
   @@index([proofSystem, eligibilityGroupId])
   @@index([pollId, representedCommunityId])
 }
@@ -615,6 +617,19 @@ model ParticipationReceipt {
 
   @@index([pollId, status])
   @@index([redeemedBy])
+}
+
+// A local rehearsal filing, accessed only with its separate random capability.
+// It records neither a voter identity nor an answer or proof of participation.
+model LocalHelpRequest {
+  id              String   @id
+  questionRef     String?
+  questionVersion Int?
+  questionBodyHash String?
+  reasonCode      String
+  capabilityHash  String
+  filedAt         DateTime @default(now())
+  status          String   @default("Recorded")
 }
 
 model Result {

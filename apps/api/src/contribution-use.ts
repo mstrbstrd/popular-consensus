@@ -7,7 +7,7 @@
  * this gate and retain their own authorization rules.
  */
 export type ContributionUseRequest = {
-  operation: "CreateDerivedReport" | "GrantDerivedReportAccess";
+  operation: "CreateDerivedReport" | "GrantDerivedReportAccess" | "ReadDerivedReport" | "ExportDerivedReport";
 };
 
 export function assessContributionUse(_request: ContributionUseRequest) {

@@ -140,7 +140,11 @@ Wait for the API to report that it is listening. Open the [homepage](http://127.
 3. Switch back to **Demo Curator**. Choose **Simulate deadline**. Verify that voting is closed and no result is available.
 4. Review the small-group warning. **Count and post demo result** publishes the practice total if it passes the checks. Closing an empty poll leaves the result on hold.
 
+If a submission reply is lost, use **Check my submission** or **Retry same submission** while its page state remains available. Both preserve the original request; local acceptance still does not prove that it counted. **Get help for free** prepares a separate private checking reference before filing a free local request. No independent reviewer is assigned. See [submission checks and local help](docs/submission-checks-and-help.md).
+
 The launcher uses loopback ports 3000, 4000 and 8545. It starts PostgreSQL on 5432 with Docker Compose unless you supply a local PostgreSQL URL in `PC_DEMO_DATABASE_URL`. It always selects the separate `pc_local_demo` schema. It ignores an inherited `DATABASE_URL`. Ctrl+C stops the app and its temporary chain. PostgreSQL data persists. Run `docker compose stop postgres` to stop the bundled database. The chain starts fresh next time.
+
+`pnpm db:migrate` applies an additive upgrade before Prisma synchronization. Existing ballots keep their original contents and receive no invented request reference. Conflicting non-null references stop the upgrade; preserve the data and investigate rather than forcing a reset.
 
 The browser suite runs on 3001 and 4001 with its own `pc_e2e` schema. For a local PostgreSQL server outside Compose, set `PC_E2E_DATABASE_URL`. Install Chromium with `pnpm exec playwright install chromium` before running `pnpm e2e`. The standalone database tests and API replay reset their configured database. Point `DATABASE_URL` at a disposable local database for those commands.
 
@@ -182,11 +186,12 @@ Playwright e2e tests run the web app on http://localhost:3001 so a development s
 - Ask community-scoped questions from the UI.
 - Browse a question feed by community, profile, following, or open vote.
 - Flag unclear questions, clarify wording, clear or keep flags, and open voting.
-- Get a voting pass, submit one vote per pass and poll, close voting, then count results.
+- Get a voting pass, submit one vote per pass and poll, check local acceptance or retry the same request, close voting, then count results.
+- Prepare a private checking reference and file a free local help request without an account or voting pass.
 - Review aggregate results and the assumptions behind their publication.
 - Flag result problems, clear result flags, save final results, and publish question records.
 - Post public discussion notes on question pages.
-- See simulated rewards for opt-in reports, including customer approval, report sharing, payment recording, and reward claims.
+- Rehearse opt-in consent and withdrawal, customer approval, historical payment accounting and earned reward claims. New report sharing and delivery of retained reports remain on hold.
 - Create next-step rules that explain whether an answer is a community signal, a recognized guide for action, or a committed decision.
 - Inspect public records, events and archive metadata through the API.
 - Keep private community feeds visible only to active members.
@@ -199,4 +204,4 @@ New votes create no social participation post. Timing, an old export, a small co
 
 The app uses PostgreSQL. The local chain exercises contracts and account flows separately. Replaying one server’s records checks their consistency. It cannot show whether another provider received a missing vote.
 
-New rounds freeze their announced terms and subgroup arrangement. This does not yet establish the exact set of eligible voting rights. New rewards reports and buyer grants are on hold: the app cannot establish permission for every included contribution from separate respondent and opt-in counts. Consent, withdrawal and existing earned claims remain available. See the [protocol review](docs/mvp-protocol-review-2026-12-28.md) for the evidence and remaining gaps.
+New rounds freeze their announced terms and subgroup arrangement. This does not yet establish the exact set of eligible voting rights. New rewards reports, buyer grants and delivery of retained reports are on hold: the app cannot establish permission for every included contribution from separate respondent and opt-in counts. Consent, withdrawal and existing earned claims remain available under their current access rules. See the [protocol review](docs/mvp-protocol-review-2026-12-28.md), [follow-up evidence](docs/mvp-followup-2026-12-28.md) and [delivery review](docs/derived-report-delivery-review.md) for the evidence and remaining gaps.

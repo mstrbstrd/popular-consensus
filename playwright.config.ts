@@ -27,7 +27,7 @@ export default defineConfig({
   ],
   webServer: [
     {
-      command: "pnpm exec prisma db push --skip-generate --schema packages/db/prisma/schema.prisma && pnpm --filter @pc/api start",
+      command: "pnpm db:upgrade && pnpm exec prisma db push --skip-generate --schema packages/db/prisma/schema.prisma && pnpm --filter @pc/api start",
       env: { DATABASE_URL: database.href, PORT: "4001", HOST: "127.0.0.1", ARTIFACT_DIR: process.cwd() + "/data/e2e-artifacts" },
       url: "http://127.0.0.1:4001/health",
       reuseExistingServer: false,

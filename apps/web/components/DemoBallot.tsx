@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AnswerSchema, BallotResponse } from "@pc/shared";
 
 type BallotCommunity = {
@@ -29,7 +29,22 @@ type DemoBallotProps = {
   activeAnswerSchema: AnswerSchema;
   disabledReason: string;
   actionPending: boolean;
-  onVote: (response: BallotResponse, representedCommunityId?: string) => Promise<void>;
+  canCheckSubmission?: boolean;
+  onVote: (response: BallotResponse, representedCommunityId: string | undefined, requestId: string) => Promise<DemoSubmissionStatus>;
+  onCheckSubmission?: (requestId: string) => Promise<DemoSubmissionStatus>;
+};
+
+export type DemoSubmissionStatus = {
+  status: "AcceptedHere" | "Unconfirmed";
+  countInclusion: "Unconfirmed";
+  message: string;
+};
+
+type LocalSubmissionAttempt = { requestId: string; response: BallotResponse | null; representedCommunityId?: string };
+
+export const acceptedDemoSubmission: DemoSubmissionStatus = {
+  status: "AcceptedHere", countInclusion: "Unconfirmed",
+  message: "This demo server accepted this submission. We have not independently confirmed that it counted."
 };
 
 const emptyResponseDraft = {
@@ -88,9 +103,14 @@ export function DemoVoteNotice({ closesAt }: { closesAt?: string }) {
   );
 }
 
-export function DemoBallot({ question, communities, activeAnswerSchema, disabledReason, actionPending, onVote }: DemoBallotProps) {
+export function DemoBallot({ question, communities, activeAnswerSchema, disabledReason, actionPending, canCheckSubmission = false, onVote, onCheckSubmission }: DemoBallotProps) {
   const [responseDraft, setResponseDraft] = useState(emptyResponseDraft);
   const [representedCommunityId, setRepresentedCommunityId] = useState("");
+  const [attempt, setAttempt] = useState<LocalSubmissionAttempt | null>(null);
+  const attemptRef = useRef<LocalSubmissionAttempt | null>(null);
+  const [submission, setSubmission] = useState<DemoSubmissionStatus | null>(null);
+  const [submissionBusy, setSubmissionBusy] = useState(false);
+  const [submissionError, setSubmissionError] = useState("");
   const parentId = question.communityId ?? question.community?.id;
   const groupRequired = question.resultMode === "CommunitiesSignal";
   const roundUnavailable = question.poll?.status === "Open" && question.roundGroups?.status !== "Announced";
@@ -102,6 +122,12 @@ export function DemoBallot({ question, communities, activeAnswerSchema, disabled
     setResponseDraft(emptyResponseDraft);
     setRepresentedCommunityId("");
   }, [question.id, question.version, question.poll?.status, question.roundGroups?.status]);
+  useEffect(() => {
+    attemptRef.current = null;
+    setAttempt(null);
+    setSubmission(null);
+    setSubmissionError("");
+  }, [question.id, question.version]);
   const selected = groups.find((group) => group.id === representedCommunityId);
   const selectionReason = groupRequired && !groups.length
     ? "This vote needs a subgroup. You don’t belong to an eligible subgroup here."
@@ -115,16 +141,57 @@ export function DemoBallot({ question, communities, activeAnswerSchema, disabled
       ? "Voting is on hold while the announced rules are checked. Please try again later."
       : selectionReason || disabledReason
     : disabledReason;
-  const disabled = Boolean(ballotDisabledReason) || actionPending || question.poll?.status !== "Open";
+  const disabled = Boolean(ballotDisabledReason) || actionPending || submissionBusy || Boolean(attempt) || question.poll?.status !== "Open";
   if (!question.poll || activeAnswerSchema.answerSchemaId !== question.answerSchemaId) {
     return <small className="action-hint">A matching ballot is unavailable.</small>;
   }
 
   async function submit(response: BallotResponse) {
-    if (disabled || (groupRequired && !selected) || Date.now() > Date.parse(question.closesAt ?? "")) return;
-    await onVote(response, selected?.id);
-    setResponseDraft(emptyResponseDraft);
-    setRepresentedCommunityId("");
+    if (disabled || attemptRef.current || (groupRequired && !selected) || Date.now() > Date.parse(question.closesAt ?? "")) return;
+    const next = { requestId: crypto.randomUUID(), response, representedCommunityId: selected?.id };
+    attemptRef.current = next;
+    setAttempt(next);
+    await sendAttempt(next);
+  }
+
+  async function sendAttempt(current: LocalSubmissionAttempt) {
+    if (!current.response) return;
+    setSubmissionBusy(true);
+    setSubmissionError("");
+    setSubmission({ status: "Unconfirmed", countInclusion: "Unconfirmed", message: "Sending this request. Acceptance is not confirmed yet." });
+    try {
+      const status = await onVote(current.response, current.representedCommunityId, current.requestId);
+      setSubmission(status);
+      if (status.status === "AcceptedHere") {
+        const receipt = { ...current, response: null };
+        attemptRef.current = receipt;
+        setAttempt(receipt);
+        setResponseDraft(emptyResponseDraft);
+        setRepresentedCommunityId("");
+      }
+    } catch (error) {
+      setSubmission({ status: "Unconfirmed", countInclusion: "Unconfirmed", message: "We have not confirmed acceptance of this request. Checking will not cast another vote." });
+      setSubmissionError(error instanceof Error ? error.message : "The reply was unavailable.");
+    } finally { setSubmissionBusy(false); }
+  }
+
+  async function checkSubmission() {
+    if (!attempt || !onCheckSubmission || !canCheckSubmission) return;
+    setSubmissionBusy(true);
+    setSubmissionError("");
+    try {
+      const status = await onCheckSubmission(attempt.requestId);
+      setSubmission(status);
+      if (status.status === "AcceptedHere") {
+        const receipt = { ...attempt, response: null };
+        attemptRef.current = receipt;
+        setAttempt(receipt);
+        setResponseDraft(emptyResponseDraft);
+      }
+    } catch (error) {
+      setSubmission({ status: "Unconfirmed", countInclusion: "Unconfirmed", message: "Submission information is unavailable here. Checking made no changes." });
+      setSubmissionError(error instanceof Error ? error.message : "Submission information is unavailable.");
+    } finally { setSubmissionBusy(false); }
   }
 
   function renderBallotControls() {
@@ -341,7 +408,7 @@ export function DemoBallot({ question, communities, activeAnswerSchema, disabled
           <select
             aria-label="Represented community"
             value={representedCommunityId}
-            disabled={roundUnavailable || actionPending || question.poll.status !== "Open"}
+            disabled={roundUnavailable || Boolean(attempt) || submissionBusy || actionPending || question.poll.status !== "Open"}
             onChange={(event) => setRepresentedCommunityId(event.target.value)}
           >
             {representedCommunityId && !selected ? <option value={representedCommunityId} disabled>Unavailable subgroup</option> : null}
@@ -353,6 +420,17 @@ export function DemoBallot({ question, communities, activeAnswerSchema, disabled
       ) : null}
       <div className="actions ballot-actions">{renderBallotControls()}</div>
       {ballotDisabledReason ? <small className="action-hint">{ballotDisabledReason}</small> : null}
+      {attempt ? (
+        <section className="demo-submission" aria-label="Your submission">
+          <p role="status">{submission?.message}</p>
+          {submissionError ? <p className="action-hint">{submissionError}</p> : null}
+          <div className="actions">
+            <button type="button" onClick={() => void checkSubmission()} disabled={!canCheckSubmission || !onCheckSubmission || actionPending || submissionBusy}>Check my submission</button>
+            {attempt.response ? <button type="button" onClick={() => void sendAttempt(attempt)} disabled={actionPending || submissionBusy || !canCheckSubmission}>Retry same submission</button> : null}
+          </div>
+          <small className="action-hint">Keep this page open to check with the voting pass already held here. A local acceptance does not confirm independent count inclusion.</small>
+        </section>
+      ) : null}
     </>
   );
 }

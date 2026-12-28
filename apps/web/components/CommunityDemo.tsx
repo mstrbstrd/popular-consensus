@@ -1,6 +1,7 @@
 "use client";
 
-import { DemoBallot, DemoVoteNotice, resultActionError, resultActionHint, useDemoDeadline } from "./DemoBallot";
+import { acceptedDemoSubmission, DemoBallot, DemoVoteNotice, resultActionError, resultActionHint, useDemoDeadline, type DemoSubmissionStatus } from "./DemoBallot";
+import { HelpRequest } from "./HelpRequest";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import {
   BuiltInAnswerSchemas,
@@ -843,15 +844,25 @@ export function CommunityDemo() {
     setMessage("Voting pass issued.");
   }
 
-  async function vote(response: BallotResponse, representedCommunityId?: string) {
-    if (!selected?.poll || !credential || ballotDisabledReason) return;
-    if (selected.resultMode === "CommunitiesSignal" && !representedCommunityId) return;
-    await call(`/polls/${selected.poll.id}/vote`, {
-      method: "POST",
-      body: JSON.stringify({ ...credential, response, representedCommunityId })
+  async function vote(response: BallotResponse, representedCommunityId: string | undefined, requestId: string): Promise<DemoSubmissionStatus> {
+    if (!selected?.poll || !credential) throw new Error("Keep the voting pass for this question available to check or retry.");
+    setActionPending(true);
+    try {
+      const data = await call(`/polls/${selected.poll.id}/vote`, {
+        method: "POST", body: JSON.stringify({ ...credential, response, representedCommunityId, requestId })
+      });
+      setMessage("Demo vote accepted. The count comes later.");
+      await refreshAll(selectedCommunity?.id, activeUser?.id, selected.id).catch(() => undefined);
+      return data.submission ?? acceptedDemoSubmission;
+    } finally { setActionPending(false); }
+  }
+
+  async function checkSubmission(requestId: string): Promise<DemoSubmissionStatus> {
+    if (!selected?.poll || !credential) throw new Error("A current voting pass for this question is needed here.");
+    const data = await call(`/polls/${selected.poll.id}/submission-status`, {
+      method: "POST", body: JSON.stringify({ ...credential, requestId })
     });
-    setMessage("Demo vote accepted. The count comes later.");
-    await refreshAll(selectedCommunity?.id, activeUser?.id, selected.id);
+    return data.submission;
   }
 
   async function closeVoting() {
@@ -860,7 +871,6 @@ export function CommunityDemo() {
       method: "POST",
       body: JSON.stringify({ curator: activeUser.id, simulateDeadline: !deadlinePassed })
     });
-    setCredential(null);
     setMessage("Voting closed. No totals were posted.");
     await refreshAll(selectedCommunity?.id, activeUser.id, selected.id);
   }
@@ -1020,6 +1030,8 @@ export function CommunityDemo() {
           </div>
         </div>
       </section>
+
+      <HelpRequest apiBase={apiBase} questionRef={selected?.id} questionVersion={selected?.version} questionBodyHash={selected?.bodyHash} />
 
       <section className="social-grid">
         <aside className="panel sidebar">
@@ -1532,13 +1544,15 @@ export function CommunityDemo() {
               </div>
               {selected ? (
                 <DemoBallot
-                  key={`${activeUser?.id}:${selected.id}:${selected.version}:${selected.poll?.id}`}
+                  key={`${activeUser?.id}:${selected.id}:${selected.version}:${selected.poll?.id}:${credential?.credentialId ?? "no-pass"}`}
                   question={selected}
                   communities={communities}
                   activeAnswerSchema={activeAnswerSchema}
                   disabledReason={ballotDisabledReason}
                   actionPending={actionPending}
-                  onVote={(response, group) => runAction(() => vote(response, group))}
+                  canCheckSubmission={Boolean(credential)}
+                  onVote={vote}
+                  onCheckSubmission={checkSubmission}
                 />
               ) : null}
             </section>

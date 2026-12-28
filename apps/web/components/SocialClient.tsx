@@ -1,6 +1,7 @@
 "use client";
 
-import { DemoBallot, DemoVoteNotice, resultActionError, resultActionHint, useDemoDeadline } from "./DemoBallot";
+import { acceptedDemoSubmission, DemoBallot, DemoVoteNotice, resultActionError, resultActionHint, useDemoDeadline, type DemoSubmissionStatus } from "./DemoBallot";
+import { HelpRequest } from "./HelpRequest";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import {
   BuiltInAnswerSchemas,
@@ -1548,9 +1549,6 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
       (grant) => grant.status === "Active" && !(dataUnion?.settlements ?? []).some((settlement) => settlement.accessGrantId === grant.id && settlement.status === "Settled")
     ) ?? null;
   const firstClaimableDataUnionClaim = (dataUnion?.claims ?? []).find((claim) => claim.role === "Participant" && claim.status === "Claimable") ?? null;
-  const firstClaimableDataUnionGrant = firstClaimableDataUnionClaim
-    ? (dataUnion?.accessGrants ?? []).find((grant) => grant.id === firstClaimableDataUnionClaim.accessGrantId) ?? null
-    : null;
   const proposedAdoptionPolicy = (adoption?.policies ?? []).find((policy) => policy.status === "Proposed") ?? null;
   const activeAdoptionPolicy = adoption?.activePolicies?.[0] ?? null;
   const selectedResultId = selectedQuestion?.poll?.result?.id;
@@ -1561,7 +1559,7 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
   const canPublishDataUnionProduct = Boolean(canStewardDataUnion && activeDataUnionPolicy && selectedResultId && !firstPublishedDataProduct);
   const canGrantDataUnionAccess = Boolean(canStewardDataUnion && firstPublishedDataProduct && firstApprovedDataUnionBuyer && !firstActiveDataUnionGrant);
   const canRecordDataUnionSettlement = Boolean(canStewardDataUnion && firstUnsettledDataUnionGrant);
-  const canClaimDataUnionReward = Boolean(data.activeUser && firstClaimableDataUnionClaim && firstClaimableDataUnionGrant);
+  const canClaimDataUnionReward = Boolean(data.activeUser && firstClaimableDataUnionClaim);
   const canPost = Boolean(
     data.activeUser &&
       composeCommunity &&
@@ -1975,15 +1973,25 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
     data.setMessage("Voting pass issued.");
   }
 
-  async function vote(response: BallotResponse, representedCommunityId?: string) {
-    if (!selectedQuestion?.poll || !credential || ballotDisabledReason) return;
-    if (selectedQuestion.resultMode === "CommunitiesSignal" && !representedCommunityId) return;
-    await apiCall(`/polls/${selectedQuestion.poll.id}/vote`, {
-      method: "POST",
-      body: JSON.stringify({ ...credential, response, representedCommunityId })
+  async function vote(response: BallotResponse, representedCommunityId: string | undefined, requestId: string): Promise<DemoSubmissionStatus> {
+    if (!selectedQuestion?.poll || !credential) throw new Error("Keep the voting pass for this question available to check or retry.");
+    setPending(true);
+    try {
+      const payload = await apiCall<{ submission?: DemoSubmissionStatus }>(`/polls/${selectedQuestion.poll.id}/vote`, {
+        method: "POST", body: JSON.stringify({ ...credential, response, representedCommunityId, requestId })
+      });
+      data.setMessage("Demo vote accepted. The count comes later.");
+      await refreshSelectedQuestion().catch(() => undefined);
+      return payload.submission ?? acceptedDemoSubmission;
+    } finally { setPending(false); }
+  }
+
+  async function checkSubmission(requestId: string): Promise<DemoSubmissionStatus> {
+    if (!selectedQuestion?.poll || !credential) throw new Error("A current voting pass for this question is needed here.");
+    const payload = await apiCall<{ submission: DemoSubmissionStatus }>(`/polls/${selectedQuestion.poll.id}/submission-status`, {
+      method: "POST", body: JSON.stringify({ ...credential, requestId })
     });
-    data.setMessage("Demo vote accepted. The count comes later.");
-    await refreshSelectedQuestion();
+    return payload.submission;
   }
 
   async function closeVoting() {
@@ -1992,7 +2000,6 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
       method: "POST",
       body: JSON.stringify({ curator: data.activeUser.id, simulateDeadline: !deadlinePassed })
     });
-    setCredential(null);
     data.setMessage("Voting closed. No totals were posted.");
     await refreshSelectedQuestion();
   }
@@ -2188,8 +2195,8 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
   }
 
   async function claimDataUnionReward() {
-    if (!selectedQuestionCommunity || !data.activeUser || !firstClaimableDataUnionGrant) return;
-    await apiCall(`/communities/${selectedQuestionCommunity.id}/data-union/access-grants/${firstClaimableDataUnionGrant.id}/claims`, {
+    if (!selectedQuestionCommunity || !data.activeUser || !firstClaimableDataUnionClaim) return;
+    await apiCall(`/communities/${selectedQuestionCommunity.id}/data-union/access-grants/${firstClaimableDataUnionClaim.accessGrantId}/claims`, {
       method: "POST",
       body: JSON.stringify({
         demoClaimantId: data.activeUser.id,
@@ -2435,13 +2442,15 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
                 </button>
               </div>
               <DemoBallot
-                key={`${data.activeUser.id}:${selectedQuestion.id}:${selectedQuestion.version}:${selectedQuestion.poll?.id}`}
+                key={`${data.activeUser.id}:${selectedQuestion.id}:${selectedQuestion.version}:${selectedQuestion.poll?.id}:${credential?.credentialId ?? "no-pass"}`}
                 question={selectedQuestion}
                 communities={data.communities}
                 activeAnswerSchema={activeAnswerSchema}
                 disabledReason={ballotDisabledReason}
                 actionPending={pending}
-                onVote={(response, group) => runCivicAction(() => vote(response, group))}
+                canCheckSubmission={Boolean(credential)}
+                onVote={vote}
+                onCheckSubmission={checkSubmission}
               />
             </>
           ) : (
@@ -2626,6 +2635,7 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
           <IconLabel icon={ArrowLeft}>Back to questions</IconLabel>
         </Link>
         {renderQuestionDetail()}
+        <HelpRequest apiBase={apiBase} questionRef={selectedQuestion?.id} questionVersion={selectedQuestion?.version} questionBodyHash={selectedQuestion?.bodyHash} />
         {data.message ? <p className="message">{data.message}</p> : null}
         {data.error ? <p className="message warning-message">{data.error}</p> : null}
       </section>
@@ -2836,6 +2846,7 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
             )}
           </div>
         </section>
+        <HelpRequest apiBase={apiBase} />
         {data.message ? <p className="message">{data.message}</p> : null}
         {data.error ? <p className="message warning-message">{data.error}</p> : null}
       </div>

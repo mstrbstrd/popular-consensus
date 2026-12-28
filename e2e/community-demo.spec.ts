@@ -153,8 +153,9 @@ test("runs the goose poll flow and handles duplicate voting in the UI", async ({
   await page.getByRole("button", { name: "Vote support" }).click();
   await expect(page.getByText("Demo vote accepted. The count comes later.")).toBeVisible();
 
-  await page.getByRole("button", { name: "Vote oppose" }).click();
-  await expect(page.getByText("You have already voted on this question")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Vote oppose" })).toBeDisabled();
+  await page.getByRole("button", { name: "Check my submission" }).click();
+  await expect(page.getByRole("region", { name: "Your submission" })).toContainText("We have not independently confirmed that it counted.");
 
   const close = detail.getByRole("button", { name: "Simulate deadline" });
   const count = detail.getByRole("button", { name: "Count and post demo result" });
@@ -438,6 +439,37 @@ for (const resultMode of ["PeopleVote", "ShowBoth"]) {
     if (resultMode === "ShowBoth") await expect(page.getByLabel("Represented community")).toHaveCount(0);
   });
 }
+
+test("checks and retries the same demo submission after losing its acceptance reply", async ({ page, request }) => {
+  await resetPracticeData(request);
+  expect((await request.post("http://127.0.0.1:4001/questions/question-geese-demo/accept", { data: { curator: "demo-curator" } })).ok()).toBe(true);
+  const attempts: Array<{ requestId: string; response: unknown }> = [];
+  await page.route("http://127.0.0.1:4001/polls/poll-geese-demo/vote", async (route) => {
+    attempts.push(route.request().postDataJSON());
+    const response = await route.fetch();
+    expect(response.ok()).toBe(true);
+    if (attempts.length === 1) await route.abort("failed");
+    else await route.fulfill({ response });
+  });
+  await page.goto("/testing");
+  await switchAccount(page, "Demo Resident");
+  await page.getByRole("button", { name: "Get voting pass" }).click();
+  await expect(page.getByText("Voting pass issued.")).toBeVisible();
+  await page.getByRole("button", { name: "Vote support" }).click();
+  const submission = page.getByRole("region", { name: "Your submission" });
+  await expect(submission).toContainText("We have not confirmed acceptance of this request.");
+  await expect(page.getByRole("button", { name: "Vote oppose" })).toBeDisabled();
+  expect((await request.post("http://127.0.0.1:4001/polls/poll-geese-demo/close", { data: { curator: "demo-curator", simulateDeadline: true } })).ok()).toBe(true);
+  await page.getByRole("button", { name: "Retry same submission" }).click();
+  await expect(submission).toContainText("This demo server accepted this submission.");
+  expect(attempts).toHaveLength(2);
+  expect(attempts[0].requestId).toMatch(/^[0-9a-f-]{36}$/);
+  expect(attempts[1]).toEqual(attempts[0]);
+  await page.getByRole("button", { name: "Check my submission" }).click();
+  await expect(submission).toContainText("We have not independently confirmed that it counted.");
+  expect(attempts).toHaveLength(2);
+  await expect(page.getByRole("button", { name: "Retry same submission" })).toHaveCount(0);
+});
 
 async function resetPracticeData(request: APIRequestContext) {
   const reset = await request.post("http://127.0.0.1:4001/dev/reset");

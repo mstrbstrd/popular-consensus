@@ -3869,16 +3869,16 @@ describe.skipIf(!runDatabaseTests)("api community poll integration", () => {
     expect(duplicateClaim.statusCode).toBe(409);
     expect(duplicateClaim.json()).toMatchObject({ error: "Data-union participant claim has already been redeemed" });
 
-    const overview = await app.inject({ method: "GET", url: "/communities/community-vancouver/data-union" });
+    const overview = await app.inject({ method: "GET", url: "/communities/community-vancouver/data-union?userId=demo-curator" });
     expect(overview.statusCode).toBe(200);
     const parsedOverview = PublicApiV0DataUnionResponseSchema.parse(overview.json());
     expect(parsedOverview).toMatchObject({
       activePolicy: { id: policyId, status: "Active" },
       policies: [expect.objectContaining({ id: policyId })],
       consents: [expect.objectContaining({ id: consentId, status: "Revoked" })],
-      products: [expect.objectContaining({ id: productId })],
+      products: [],
       buyers: expect.arrayContaining([expect.objectContaining({ id: buyerRecordId, status: "Approved" })]),
-      accessGrants: [expect.objectContaining({ id: grantId })],
+      accessGrants: [],
       settlements: expect.arrayContaining([
         expect.objectContaining({ id: pendingSettlementId, status: "Pending", settledPc: 0 }),
         expect.objectContaining({ id: settlementId, status: "Settled" })
@@ -3900,6 +3900,13 @@ describe.skipIf(!runDatabaseTests)("api community poll integration", () => {
       }
     });
     expect(JSON.stringify(parsedOverview.claims)).not.toContain("demo-resident");
+    expect(overview.json()).toMatchObject({
+      deliveryStatus: { decision: "Deferred", code: "contribution_coverage_unverified" },
+      viewScope: "AccountingAndConsentWithoutReportBodies",
+      accounting: { recordedAccessPaymentPc: 1000 }
+    });
+    expect(parsedOverview.protocol.ids.productIds).toEqual([]);
+    expect(parsedOverview.protocol.hashes.dataProductHashes).toEqual([]);
 
     const ledger = await app.inject({ method: "GET", url: `/communities/community-vancouver/treasury/ledger?questionId=${questionId}` });
     expect(ledger.statusCode).toBe(200);
@@ -3964,38 +3971,10 @@ describe.skipIf(!runDatabaseTests)("api community poll integration", () => {
     expect(await prisma.dataUnionClaim.count({ where: { accessGrantId: grantId } })).toBe(4);
 
     const communityExport = await app.inject({ method: "GET", url: "/communities/community-vancouver/export?userId=demo-curator" });
-    expect(communityExport.statusCode).toBe(200);
-    PublicApiV0CommunityExportResponseSchema.parse(communityExport.json());
-    expect(communityExport.json().protocol).toMatchObject({
-      ids: {
-        activeDataUnionPolicyId: policyId,
-        dataUnionProductIds: [productId],
-        dataUnionAccessGrantIds: [grantId],
-        dataUnionSettlementIds: [pendingSettlementId, settlementId]
-      },
-      statuses: {
-        dataUnionPolicyCount: 1,
-        dataUnionConsentCount: 1,
-        dataUnionProductCount: 1,
-        dataUnionAccessGrantCount: 1,
-        dataUnionBuyerCount: 2,
-        dataUnionSettlementCount: 2,
-        dataUnionSettledRevenuePc: 1000,
-        dataUnionClaimCount: 4
-      },
-      authority: { dataUnionPrivacyBoundary: "raw ballots and identifiable responses are excluded from products and exports" }
-    });
-    expect(JSON.stringify(communityExport.json().exportArtifact.artifact.dataUnionClaims)).not.toContain("demo-resident");
-    expect(communityExport.json().bundle.manifest.references).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ kind: "data-union-policy", hash: policyProposal.json().policyArtifact.hash }),
-        expect.objectContaining({ kind: "data-union-consent-revocation", hash: revoked.json().revocationArtifact.hash }),
-        expect.objectContaining({ kind: "data-union-product", hash: productArtifact.hash }),
-        expect.objectContaining({ kind: "data-union-buyer-approval", hash: buyerApproval.json().approvalArtifact.hash }),
-        expect.objectContaining({ kind: "data-union-access-grant", hash: accessArtifact.hash }),
-        expect.objectContaining({ kind: "data-union-settlement", hash: settlement.json().settlementArtifact.hash })
-      ])
-    );
+    expect(communityExport.statusCode).toBe(409);
+    expect(communityExport.json()).toMatchObject({ decision: "Deferred", code: "contribution_coverage_unverified" });
+    expect(communityExport.json()).not.toHaveProperty("bundle");
+    expect(await prisma.dataUnionClaim.count({ where: { accessGrantId: grantId } })).toBe(4);
   });
 
   it("publishes steward powers and enforces emergency suspension rules", async () => {

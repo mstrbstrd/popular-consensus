@@ -1,7 +1,10 @@
 import cors from "@fastify/cors";
 import { pathToFileURL } from "node:url";
+import { registerHelpRequestRoutes } from "./help-requests";
+import { derivedReportDeliveryHold } from "./derived-report-delivery";
 import { assessContributionUse } from "./contribution-use";
 import { createPollRoundSnapshot, readPollRoundSnapshot, type PollRoundSnapshot } from "./poll-round";
+import { compareDemoVoteRetry, demoVoteRequestIdHash, localDemoSubmissionStatus, localDemoVoteAcceptance, normalizedDemoVoteResponse } from "./vote-submission";
 import { getAddress, verifyMessage, type Hex } from "viem";
 import {
   buildArtifactManifest,
@@ -44,6 +47,7 @@ import {
   CreateTallyCommitteeRequestSchema,
   CreateUserRequestSchema,
   DemoResidentCredentialRequestSchema,
+  DemoSubmissionStatusRequestSchema,
   DiscloseJurorConflictRequestSchema,
   DiscussionPostKindSchema,
   DiscussionModerationReasonCodeSchema,
@@ -394,17 +398,35 @@ export function buildServer() {
   const app = Fastify({ logger: config.devMode, disableRequestLogging: true });
   // Poll and key setup records can also appear nested inside questions or exports.
   app.setReplySerializer((payload) =>
-    JSON.stringify(payload, (key, value) => (["tallyPrivateKeyPem", "demoPrivateKeyPem", "roundSnapshotJson"].includes(key) ? undefined : value))
+    JSON.stringify(payload, (key, value) => (["tallyPrivateKeyPem", "demoPrivateKeyPem", "roundSnapshotJson", "clientRequestIdHash"].includes(key) ? undefined : value))
   );
+  // A stored hash or an earlier grant is not permission to deliver a report.
+  // Keep this backstop for object responses as well as the early route checks.
+  app.addHook("preSerialization", async (request, reply, payload) => {
+    const hold = derivedReportDeliveryHold({
+      kind: "delivery-response", artifact: payload,
+      operation: request.url.split("?")[0].endsWith("/export") ? "ExportDerivedReport" : "ReadDerivedReport"
+    });
+    if (hold) {
+      reply.code(409);
+      return hold;
+    }
+    return payload;
+  });
   const artifactStore = createFileArtifactStorage(config.artifactDir);
   void app.register(cors, { origin: config.corsOrigin, credentials: true });
   // Cross-origin form posts can still reach local reset and demo actor routes without a preflight.
   app.addHook("onRequest", async (request, reply) => {
+    if (/^\/polls\/[^/]+\/(vote|submission-status)(?:\?|$)/.test(request.url)) {
+      reply.header("Cache-Control", "no-store").header("Pragma", "no-cache");
+    }
     const origin = request.headers.origin;
     if (config.demoMode && origin && !config.authOrigins.includes(origin) && !["GET", "HEAD", "OPTIONS"].includes(request.method)) {
       return reply.code(403).send({ error: "This website cannot change the local demo" });
     }
   });
+
+  registerHelpRequestRoutes(app, { store: prisma.localHelpRequest, isLocalDemo: () => config.devMode && config.demoMode });
 
   app.get("/health", async () => ({ ok: true, devMode: config.devMode, demoMode: config.demoMode }));
 
@@ -3126,6 +3148,56 @@ export function buildServer() {
     return { accepted: !existing, nullifier, credentialSchemaId: credential.schemaId, membershipProof };
   });
 
+  // Status/retries belong only to this local coordinator demo. A pass must still
+  // be valid and authorize this question before any submission history is read.
+  async function authorizeDemoSubmission(request: FastifyRequest, pollId: string, input: {
+    credentialId: string; credentialSecret: string; membershipProof?: CredentialMembershipProof;
+  }) {
+    const poll = await prisma.poll.findUnique({ where: { id: pollId }, include: { question: true } });
+    const credential = await prisma.credential.findUnique({ where: { id: input.credentialId } });
+    if (!poll || !credential) return { error: "Vote or voting pass not found", statusCode: 404 } as const;
+    if (!verifyDemoCredential(input.credentialSecret, credential.secretHash)) {
+      return { error: "Voting pass could not be verified", statusCode: 403 } as const;
+    }
+    if (config.requireAuth) {
+      const token = readBearerToken(request);
+      const session = token ? await prisma.authSession.findUnique({ where: { tokenHash: hashSessionToken(token) } }) : null;
+      if (!session || session.expiresAt <= new Date() || session.userId !== credential.holderAlias) {
+        return { error: "This account cannot use this voting pass", statusCode: 403 } as const;
+      }
+    }
+    if (credential.schemaId !== poll.credentialSchemaId) return { error: "This voting pass is not for this vote", statusCode: 403 } as const;
+    const registryError = await credentialRegistryError(credential);
+    if (registryError) return { error: registryError, statusCode: 403 } as const;
+    const trustError = await communityCredentialTrustError(poll.question.communityId, credential);
+    if (trustError) return { error: trustError, statusCode: 403 } as const;
+    if (!(await canReadQuestion(poll.question, credential.holderAlias))) {
+      return { error: "Follow or join this community before checking or voting here", statusCode: 403 } as const;
+    }
+    const membershipProof = resolveCredentialMembershipProof(input.membershipProof, credential, input.credentialSecret, pollId);
+    if (!membershipProof) return { error: "Voting pass proof could not be verified", statusCode: 403 } as const;
+    return { poll, credential, membershipProof } as const;
+  }
+
+  app.post("/polls/:pollId/submission-status", async (request, reply) => {
+    if (!config.demoMode) return reply.code(404).send({ error: "Local demo submission checks are unavailable" });
+    const { pollId } = request.params as { pollId: string };
+    const input = DemoSubmissionStatusRequestSchema.parse(request.body ?? {});
+    const authorization = await authorizeDemoSubmission(request, pollId, input);
+    if ("error" in authorization) {
+      return reply.code(403).send({ error: "We cannot show submission information here. Use a current voting pass and permitted account for this question." });
+    }
+    const existing = await prisma.ballot.findFirst({
+      where: {
+        pollId,
+        clientRequestIdHash: demoVoteRequestIdHash(pollId, input.requestId),
+        nullifier: authorization.membershipProof.nullifier
+      },
+      select: { id: true }
+    });
+    return { submission: localDemoSubmissionStatus(Boolean(existing)) };
+  });
+
   app.post("/polls/:pollId/vote", async (request, reply) => {
     const receivedAt = Date.now();
     const { pollId } = request.params as { pollId: string };
@@ -3270,28 +3342,44 @@ export function buildServer() {
 
     if (!config.demoMode) return reply.code(403).send({ error: "Production voting requires an anonymous ZK proof" });
     const demoInput = input as DemoVoteRequest;
-    const poll = await prisma.poll.findUnique({ where: { id: pollId }, include: { question: true } });
-    const credential = await prisma.credential.findUnique({ where: { id: demoInput.credentialId } });
-    if (!poll || !credential) return reply.code(404).send({ error: "Vote or voting pass not found" });
+    const authorization = await authorizeDemoSubmission(request, pollId, demoInput);
+    if ("error" in authorization) return reply.code(authorization.statusCode ?? 403).send({ error: authorization.error });
+    const { poll, credential, membershipProof } = authorization;
+    const clientRequestIdHash = demoVoteRequestIdHash(pollId, demoInput.requestId);
+    const answerSchema = getAnswerSchema(poll.question.answerSchemaId);
+    const response = normalizedDemoVoteResponse(answerSchema, demoInput.response ?? choiceToBallotResponse(demoInput.choice ?? "abstain"));
+    const nullifier = membershipProof.nullifier;
+    const ballotEncryptionContext = createBallotEncryptionContext({
+      pollId, questionId: poll.questionId, credentialSchemaId: poll.credentialSchemaId, tallyPublicKeyId: poll.tallyPublicKeyId
+    });
+    async function previousAttempt(currentNullifier: string, currentProof: CredentialMembershipProof) {
+      if (!clientRequestIdHash) return null;
+      const existing = await prisma.ballot.findUnique({ where: { pollId_clientRequestIdHash: { pollId, clientRequestIdHash } } });
+      if (!existing) return null;
+      if (existing.nullifier !== currentNullifier) {
+        return { statusCode: 409, body: { error: "This submission reference conflicts with an earlier request." } };
+      }
+      const comparison = compareDemoVoteRetry({
+        answerSchema, response, representedCommunityId: demoInput.representedCommunityId,
+        existing, privateKeyPem: poll.tallyPrivateKeyPem, context: ballotEncryptionContext
+      });
+      if (comparison !== "Exact") return {
+        statusCode: 409,
+        body: { error: comparison === "Changed"
+          ? "This submission reference was already used for different terms. The earlier submission is unchanged."
+          : "This demo server cannot safely confirm the original request. Check your submission or ask for help." }
+      };
+      return { statusCode: 200, body: localDemoVoteAcceptance(existing, currentProof, true) };
+    }
+    const previous = await previousAttempt(nullifier, membershipProof);
+    if (previous) return reply.code(previous.statusCode).send(previous.body);
     if (!votingOpenAt(poll, receivedAt)) return reply.code(409).send({ error: "Voting is not open" });
+    if (await prisma.ballot.findUnique({ where: { pollId_nullifier: { pollId, nullifier } }, select: { id: true } })) {
+      return reply.code(409).send({ error: "You have already voted on this question" });
+    }
     const round = readPollRoundSnapshot(poll);
     if (!round) return reply.code(409).send({ error: "The announced rules for this round could not be verified. Voting is on hold." });
-    const registryError = await credentialRegistryError(credential);
-    if (registryError) return reply.code(403).send({ error: registryError });
-    const trustError = await communityCredentialTrustError(poll.question.communityId, credential);
-    if (trustError) return reply.code(403).send({ error: trustError });
-    if (!(await canReadQuestion(poll.question, credential.holderAlias))) {
-      return reply.code(403).send({ error: "Follow or join this community before voting here" });
-    }
     if (!(await ensureCommunityProtocolWritable(poll.question.communityId, reply))) return;
-    if (!verifyDemoCredential(demoInput.credentialSecret, credential.secretHash)) {
-      return reply.code(403).send({ error: "Voting pass could not be verified" });
-    }
-    if (credential.schemaId !== poll.credentialSchemaId) {
-      return reply.code(403).send({ error: "This voting pass is not for this vote" });
-    }
-    const membershipProof = resolveCredentialMembershipProof(demoInput.membershipProof, credential, demoInput.credentialSecret, pollId);
-    if (!membershipProof) return reply.code(403).send({ error: "Voting pass proof could not be verified" });
     const affiliation = affiliationError(normalizePollResultMode(poll.question.resultMode), demoInput.representedCommunityId);
     if (affiliation) return reply.code(400).send({ error: affiliation });
     const representedCommunity = demoInput.representedCommunityId
@@ -3315,15 +3403,6 @@ export function buildServer() {
       }
     }
 
-    const answerSchema = getAnswerSchema(poll.question.answerSchemaId);
-    const response = validateBallotResponse(answerSchema, demoInput.response ?? choiceToBallotResponse(demoInput.choice ?? "abstain"));
-    const nullifier = membershipProof.nullifier;
-    const ballotEncryptionContext = createBallotEncryptionContext({
-      pollId,
-      questionId: poll.questionId,
-      credentialSchemaId: poll.credentialSchemaId,
-      tallyPublicKeyId: poll.tallyPublicKeyId
-    });
     const payload = encryptBallot(response, { publicKeyPem: poll.tallyPublicKeyPem, publicKeyId: poll.tallyPublicKeyId }, ballotEncryptionContext);
     const commitment = ballotCommitment(payload, nullifier, ballotEncryptionContext);
     const encryptedPayloadHash = hashJson(payload);
@@ -3357,6 +3436,7 @@ export function buildServer() {
             encryptedPayloadJson: JSON.stringify(payload),
             tallyPublicKeyId: poll.tallyPublicKeyId,
             proofHash,
+            clientRequestIdHash,
             representedCommunityId: representedCommunity?.id ?? null,
             representedCommunityPath: representedCommunity?.path ?? null
           }
@@ -3364,23 +3444,21 @@ export function buildServer() {
         await recordProtocolCommitments(protocolEvent, tx);
         return accepted;
       });
-      if (!ballot) return reply.code(409).send({ error: "Voting closed before this ballot could be accepted" });
-      return {
-        ballot: {
-          pollId: ballot.pollId,
-          questionId: ballot.questionId,
-          nullifier: ballot.nullifier,
-          ballotCommitment: ballot.ballotCommitment,
-          encryptedPayloadHash: ballot.encryptedPayloadHash,
-          tallyPublicKeyId: ballot.tallyPublicKeyId,
-          proofHash: ballot.proofHash,
-          representedCommunityId: ballot.representedCommunityId,
-          representedCommunityPath: ballot.representedCommunityPath,
-          submittedAt: ballot.submittedAt
-        },
-        membershipProof
-      };
+      if (!ballot) {
+        const current = await authorizeDemoSubmission(request, pollId, demoInput);
+        if ("error" in current) return reply.code(403).send({ error: "We cannot show submission information here. Use a current voting pass and permitted account for this question." });
+        const concurrent = await previousAttempt(current.membershipProof.nullifier, current.membershipProof);
+        if (concurrent) return reply.code(concurrent.statusCode).send(concurrent.body);
+        return reply.code(409).send({ error: "Voting closed before this ballot could be accepted" });
+      }
+      return localDemoVoteAcceptance(ballot, membershipProof, false);
     } catch {
+      // Concurrent identical attempts can meet the unique constraint. Recheck
+      // current permission, then report the first acceptance without any writes.
+      const current = await authorizeDemoSubmission(request, pollId, demoInput);
+      if ("error" in current) return reply.code(403).send({ error: "We cannot show submission information here. Use a current voting pass and permitted account for this question." });
+      const concurrent = await previousAttempt(current.membershipProof.nullifier, current.membershipProof);
+      if (concurrent) return reply.code(concurrent.statusCode).send(concurrent.body);
       return reply.code(409).send({ error: "You have already voted on this question" });
     }
   });
@@ -4578,6 +4656,13 @@ export function buildServer() {
       artifactManifestHash: hashArtifactManifest(artifactManifest.references),
       archivedAt: Date.now()
     });
+    const archiveHold = derivedReportDeliveryHold({ kind: "question-archive", artifact: archive, operation: "ExportDerivedReport" });
+    if (archiveHold) return reply.code(409).send(archiveHold);
+    for (const reference of artifactManifest.references) {
+      const value = await artifactStore.read(reference.hash).catch(() => null);
+      const hold = derivedReportDeliveryHold({ kind: reference.kind, artifact: value, operation: "ExportDerivedReport" });
+      if (hold) return reply.code(409).send(hold);
+    }
     const archiveArtifact = await artifactStore.write(archive);
     await storeArtifact(archiveArtifact, "question-archive");
     const questionArchivedEvent = prepareProtocolEvent({
@@ -4682,6 +4767,10 @@ export function buildServer() {
     if (!community) return reply.code(404).send({ error: "Community not found" });
     if (!(await canReadCommunity(communityId, userId))) {
       return reply.code(403).send({ error: "Join this private community to export its records" });
+    }
+    if (await prisma.dataUnionProduct.count({ where: { communityId } }) > 0 ||
+        await prisma.dataUnionAccessGrant.count({ where: { communityId } }) > 0) {
+      return reply.code(409).send(assessContributionUse({ operation: "ExportDerivedReport" }));
     }
 
     const [
@@ -4916,6 +5005,8 @@ export function buildServer() {
       artifactManifestHash: hashArtifactManifest(artifactManifest.references),
       exportedAt: Date.now()
     });
+    const exportHold = derivedReportDeliveryHold({ kind: "community-export", artifact: communityExport, operation: "ExportDerivedReport" });
+    if (exportHold) return reply.code(409).send(exportHold);
     const exportArtifact = await artifactStore.write(communityExport);
     await storeArtifact(exportArtifact, "community-export");
 
@@ -5660,32 +5751,52 @@ export function buildServer() {
       return reply.code(403).send({ error: "Join this private community to view data-union records" });
     }
 
-    const [policies, consents, products, accessGrants, buyers, settlements, claims] = await Promise.all([
+    const consentViewScope = !userId ? "None" : await isActiveCommunityCurator(communityId, userId) ? "CommunityCurator" : "OwnRecords";
+    const [policies, consents, accessPayment, buyers, settlements, claims] = await Promise.all([
       prisma.dataUnionPolicy.findMany({ where: { communityId }, orderBy: [{ status: "asc" }, { createdAt: "asc" }] }),
-      prisma.dataUnionConsent.findMany({ where: { communityId }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] }),
-      prisma.dataUnionProduct.findMany({ where: { communityId }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] }),
-      prisma.dataUnionAccessGrant.findMany({ where: { communityId }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] }),
+      userId ? prisma.dataUnionConsent.findMany({
+        where: { communityId, ...(consentViewScope === "CommunityCurator" ? {} : { userId }) },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }]
+      }) : Promise.resolve([]),
+      prisma.dataUnionAccessGrant.aggregate({ where: { communityId }, _sum: { paymentPc: true } }),
       prisma.dataUnionBuyer.findMany({ where: { communityId }, orderBy: [{ status: "asc" }, { createdAt: "asc" }] }),
       prisma.dataUnionSettlement.findMany({ where: { communityId }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] }),
       prisma.dataUnionClaim.findMany({ where: { communityId }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] })
     ]);
     const policyViews = policies.map(toDataUnionPolicyResponse);
     const consentViews = consents.map(toDataUnionConsentResponse);
-    const productViews = products.map(toDataUnionProductResponse);
-    const accessGrantViews = accessGrants.map(toDataUnionAccessGrantResponse);
     const buyerViews = buyers.map(toDataUnionBuyerResponse);
     const settlementViews = settlements.map(toDataUnionSettlementResponse);
     const claimViews = claims.map(toDataUnionClaimResponse);
     const activePolicy = activeDataUnionPolicy(policyViews);
+    // No permission coverage producer exists. This view retains accounting,
+    // not the legacy product/grant bodies or their report identity/hash inventory.
+    const accounting = { recordedAccessPaymentPc: accessPayment._sum.paymentPc ?? 0 };
+    const protocol = buildDataUnionProtocol(communityId, activePolicy, policyViews, consentViews, [], [], buyerViews, settlementViews, claimViews);
+    protocol.statuses.totalAccessPaymentPc = accounting.recordedAccessPaymentPc;
     return {
       reuseStatus: assessContributionUse({ operation: "CreateDerivedReport" }),
-      protocol: buildDataUnionProtocol(communityId, activePolicy, policyViews, consentViews, productViews, accessGrantViews, buyerViews, settlementViews, claimViews),
+      deliveryStatus: assessContributionUse({ operation: "ReadDerivedReport" }),
+      viewScope: "AccountingAndConsentWithoutReportBodies",
+      consentViewScope,
+      accounting,
+      protocol: {
+        ...protocol,
+        authority: {
+          ...protocol.authority,
+          viewScope: "AccountingAndConsentWithoutReportBodies",
+          consentViewScope,
+          reportDelivery: "Deferred",
+          inventoryCompleteness: "NotEstablished",
+          stateHashScope: "Delivered record arrays only"
+        }
+      },
       communityId,
       activePolicy,
       policies: policyViews,
       consents: consentViews,
-      products: productViews,
-      accessGrants: accessGrantViews,
+      products: [],
+      accessGrants: [],
       buyers: buyerViews,
       settlements: settlementViews,
       claims: claimViews
@@ -6255,9 +6366,12 @@ export function buildServer() {
     if (!(await canReadCommunity(communityId, userId))) {
       return reply.code(403).send({ error: "Join this private community to view treasury accounting" });
     }
+    if (questionId && !(await canReadQuestion({ id: questionId }, userId))) {
+      return reply.code(403).send({ error: "This question's accounting is not available here." });
+    }
 
     const questions = await prisma.question.findMany({
-      where: { communityId, ...(questionId ? { id: questionId } : {}) },
+      where: { AND: [{ communityId, ...(questionId ? { id: questionId } : {}) }, readableQuestionWhere(userId)] },
       select: { id: true }
     });
     if (questionId && questions.length === 0) return reply.code(404).send({ error: "Question not found in this community" });
@@ -6272,17 +6386,7 @@ export function buildServer() {
       where: {
         communityId,
         status: "Active",
-        ...(questionId
-          ? {
-              product: {
-                result: {
-                  poll: {
-                    questionId
-                  }
-                }
-              }
-            }
-          : {})
+        product: { result: { poll: { questionId: { in: questions.map((question) => question.id) } } } }
       },
       include: {
         product: { include: { result: { include: { poll: { include: { question: { select: { proposer: true } } } } } } } },
@@ -6298,10 +6402,14 @@ export function buildServer() {
     const scopedBonds = accountId ? bonds.filter((bond) => entries.some((entry) => entry.bondId === bond.id)) : bonds;
     const totals = buildTreasuryLedgerTotals(entries, scopedBonds);
     return {
-      protocol: buildTreasuryLedgerProtocol(communityId, entries, totals, {
-        questionId: questionId ?? null,
-        accountId: accountId ?? null
-      }),
+      protocol: {
+        ...buildTreasuryLedgerProtocol(communityId, entries, totals, {
+          questionId: questionId ?? null, accountId: accountId ?? null
+        }),
+        viewScope: "ReadableQuestionsAndCommunityAccounting",
+        inventoryCompleteness: "NotEstablished"
+      },
+      viewScope: "ReadableQuestionsAndCommunityAccounting",
       communityId,
       entries,
       totals
@@ -6960,6 +7068,9 @@ export function buildServer() {
     if (!artifactRecord) return reply.code(404).send({ error: "Artifact not found" });
     if (!(await canReadArtifact(artifactRecord.kind, hash, await effectiveViewerId(request)))) {
       return reply.code(403).send({ error: "Artifact is not public for this viewer" });
+    }
+    if (["data-union-product", "data-union-access-grant"].includes(artifactRecord.kind)) {
+      return reply.code(409).send(assessContributionUse({ operation: "ReadDerivedReport" }));
     }
     try {
       const artifact = await artifactStore.read(hash);
