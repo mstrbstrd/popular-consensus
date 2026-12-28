@@ -132,6 +132,26 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 
 ## Current Focus
 
+### 28 December · Private-proof relation, backend and artifact pins
+
+The [protocol proof follow-up](https://github.com/mstrbstrd/popular-consensus-protocol/blob/codex/reception-review-rehearsal/conformance/private-proof-results.md)
+continues from `c87a6e9`; this MVP documentation starts at `49901c1`. Parallel
+owners supplied the fixed two-right/three-option relation and encoder, trusted
+artifact loader and twenty frozen independent stories. The coordinator owns
+the genuine backend rehearsal, verification records and integration.
+
+- `[x]` Define and exercise scoped-right/instruction/choice/arithmetic constraints with four independently expected salted SHA-256 anchors. Accepted rows bind actual right labels, preventing a same-size registry substitution.
+- `[x]` Pin the optional Circom/snarkjs/circomlib toolchain outside the dependency-free protocol core. Validate bounded artifact metadata, exact byte digests and separate expected statements; refuse sender-selected keys, manifests and success flags.
+- `[x]` Verify 273 protocol tests plus structural and document/Python conformance. Compiled-WASM checks cover three valid witnesses and re-anchored invalid application inputs. Prior frozen expectations and readiness remain unchanged.
+- `[~]` Complete the corrected circuit's local setup/key generation and actual proof verification for two, one and zero accepted instructions. The genuine proof result remains pending until the complete run succeeds.
+- `[ ]` Establish real eligibility/source/intent, complete reception/history, independent setup/control/reproduction, operational privacy, qualified review and safe disclosure before any real private collection or expanded full-tally claim.
+
+The proof experiment preserves the public/private participation direction and
+Private ballot setting; it adds no live MVP selector. It leaves full RTV09,
+count reliance and publication held. The MVP imports no proof dependency or
+runtime behavior. No new north-star decision is required for this bounded
+engineering work.
+
 ### 28 December · Scoped rights, private-tally boundary and visibility choice
 
 The separate [protocol follow-up](https://github.com/mstrbstrd/popular-consensus-protocol/blob/codex/reception-review-rehearsal/conformance/rights-tally-visibility-results.md)
