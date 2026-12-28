@@ -187,16 +187,16 @@ export function HelpRequest(props: HelpRequestProps) {
             </select>
           </label>
           {context ? (
-            <label>
+            <label className="help-request-context">
               <input type="checkbox" checked={Boolean(attached)} disabled={Boolean(busy)} onChange={(event) => setAttachedContext(event.target.checked ? context : null)} />
-              Attach this question version ({context.questionRef}, version {context.questionVersion})
+              <span>Attach this question version ({context.questionRef}, version {context.questionVersion})</span>
             </label>
           ) : null}
           <p className="action-hint">Attached context is recorded as supplied, without checking the question or whether you took part. Do not send an answer, name, voting pass or secret.</p>
           <button type="submit" disabled={Boolean(busy)}>Prepare private checking reference</button>
         </form>
       ) : (
-        <section aria-label="Private local help receipt">
+        <section className="help-request-receipt" aria-label="Private local help receipt">
           <h3>{receipt ? "Recorded locally" : "Private checking reference prepared"}</h3>
           {receipt ? <p>Local operator’s clock: <time dateTime={receipt.filedAt}>{receipt.filedAt}</time>. No independent reviewer is assigned.</p>
             : <p>{attempted ? "A filing was attempted. Its outcome may still be uncertain; checking cannot file another request." : "Nothing has been filed yet. Save this reference privately before filing."}</p>}

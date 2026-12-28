@@ -837,6 +837,54 @@ h3 {
   grid-template-columns: minmax(0, 1fr);
 }
 
+.help-request > form,
+.help-request-receipt {
+  display: grid;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.help-request > form + form,
+.help-request-receipt + form {
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+  margin-top: 20px;
+}
+
+.help-request > form > p,
+.help-request-receipt p,
+.help-request h3 {
+  margin: 0;
+}
+
+.help-request button {
+  padding: 8px 14px;
+  justify-self: start;
+}
+
+.help-request-context {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.help-request .help-request-context input[type="checkbox"] {
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  margin: 3px 0 0;
+  padding: 0;
+  accent-color: var(--cyan-ink);
+}
+
+.help-request-context span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .data-union-panel {
   display: grid;
   gap: 10px;

@@ -23,6 +23,8 @@ See [submission checks and local help](submission-checks-and-help.md), [retained
 
 Database tests and replay used a disposable schema, and browser tests used `pc_e2e`. They did not reset the running `pc_local_demo` schema. Existing ballots receive no invented retry reference. The upgrade requires neither deleting submissions nor accepting blanket data loss.
 
+The functional checks above ran on `68608fd`. A subsequent presentation-only correction keeps the help checkbox inline and spaces its controls. The production build passed, and the refreshed local page was visually checked on desktop and at 390px wide with no horizontal overflow. A backup preceded the live upgrade; the original question, ballot, credential and registry-event row counts were preserved.
+
 ## Remaining priorities
 
 Independently controlled reception and confidential review are the next operational gate. A rehearsal must demonstrate recovery from a lost filing while an unrelated public question remains available. Local programs under one operator cannot supply independence.

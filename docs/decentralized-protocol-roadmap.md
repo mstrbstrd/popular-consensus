@@ -173,6 +173,17 @@ The checklist above records the earlier local milestone. Its checkmarks cover de
 | Communities can check the record | A local reader can replay published events. Access filters can leave some records out of a view. | Independent operators must show a common history or clearly report disagreement. A filtered view cannot certify completeness. |
 | People can ask ordinary questions and opt out of reuse | A simpler homepage and feed introduce three fictional polls. Consent and withdrawal remain separate. Creation, access and export of held derived reports stay unavailable, including retained report bodies. Owner/curator consent views and scoped ledger views preserve permitted accounting; withdrawal does not cancel already created earned claims. | Test comprehension with first-time readers. Establish permission for every included contribution, community authority, joint disclosure review and historical benefit entitlement before considering paid access. |
 
+### Next milestone · A lost filing and a working square
+
+Follow the current protocol draft's lost-filing exercise: a fictional contribution was accepted, its reply or later copy disappears, and the member can seek a protected status check and review without filing again. Preserve the original filing time and obligations. Hold reliance on an unresolved count while an unrelated public question remains usable through a provider handover.
+
+| Work we can prepare now | Evidence that remains external |
+| --- | --- |
+| Separate the reception, status and review boundaries; prepare runnable fictional cases for lost replies, omitted filings, delayed copies and an unavailable provider. Record expected acceptance, justified holds and the public question that must keep working. | Actual independently controlled operators must establish reception coverage, authority and recovery across those boundaries, including shared administrative dependencies. Several processes on our host cannot establish this separation. |
+| Specify what each role may observe, the exact period its evidence covers, preserved review deadlines and the next safe update. Prepare a reproducible handover packet and plain-language prompts while keeping the draft's mechanism choices open. | Independent reviewers must demonstrate a confidential, timely remedy; first-time readers must test whether the prompts explain acceptance, inclusion, uncertainty and help without coaching. Internal tests cannot supply either result. |
+
+Keep the independent-operator, reader and production-participation gates open. The coordinator can continue this engineering preparation with fictional data. Owner input is needed for a choice that changes the purpose, people's rights or the communities served; the shipped local fixes identified no such tradeoff.
+
 ### Evidence for the next review
 
 Run `pnpm typecheck`, `pnpm test` and `pnpm e2e`. In an isolated database, also run `pnpm test:api:db` and `pnpm grant:api-replay`. The local account test uses `pnpm test:aa:local-chain` after deployment. `pnpm grant:chain-replay` uses an ephemeral chain.
