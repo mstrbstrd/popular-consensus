@@ -1,11 +1,12 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ArrowLeft, ArrowUpRight, Coins, History, Radio, ShieldCheck, UsersRound } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Coins, History, Radio, Scale, ShieldCheck, UsersRound, Wallet } from "lucide-react";
 import { cases, cast, reviewGroups, reviewTerms as terms } from "../src/feed-cast";
 import { balances, changes, ledger, previousBonds, reviewSteps } from "../src/civic-feed";
 import type { CivicEvent, FeedRun } from "../src/feed-types";
 import "./civic-feed.css";
+import { Appeals, Receipt, Wallets } from "./FeedSettlement";
 
 type Book = ReturnType<typeof ledger>;
 type Select = (index: number) => void;
@@ -61,6 +62,8 @@ function Action({ event, events, show }: { event: CivicEvent; events: CivicEvent
       {item.steps.some(s => s.group) && <small> · {step.group ?? item.group}</small>}
       <p>{step.detail}</p>
       <Movement events={events} event={event} />
+      {step.op === "Overturned" && <p className="civic-note">Only the appeal bond returns. The original slash and reward stand.</p>}
+      <Receipt event={event} events={events} />
     </div>
   </div>;
 }
@@ -70,7 +73,7 @@ function Reviews({ events, book, selected, choose, show, live }: {
   choose: (id: number | null) => void; show: Select; live: boolean;
 }) {
   const current = selected === null ? events.at(-1) : book.latest.get(selected);
-  if (!current) return <p>{live ? "Setting up the review groups and local ledger…" : "No review actions recorded."}</p>;
+  if (!current) return <p>{live ? "Funding local test wallets and appointing appeal jurors…" : "No review actions recorded."}</p>;
   const item = cases[current.caseId], step = item.steps[current.step];
   const group = step.group ?? item.group;
   const history = events.filter(e => e.caseId === current.caseId && e !== current).reverse();
@@ -121,7 +124,7 @@ function Registry({ book, show, choose }: { book: Book; show: Select; choose: Se
       })}
     </div>)}
     {!book.bonds.length && <p>The first bond appears when a moderator approves a question.</p>}
-    <p className="civic-note">Net change is refunds plus rewards minus posted bonds. Slashed PC funds rewards and treasury fees in these groups. The local API tracks entries without wallet transfers.</p>
+    <p className="civic-note">Net change is refunds plus rewards minus posted bonds. The Wallets tab shows the corresponding transfers on the local test chain.</p>
   </div>;
 }
 
@@ -129,14 +132,15 @@ function People({ book, events, account, show, choose }: {
   book: Book; events: CivicEvent[]; account: number | null;
   show: (account: number | null) => void; choose: Select;
 }) {
-  const note = <p className="civic-note">Successful challengers earn {terms.successfulChallengeReputation} points. Jurors earn {terms.jurorRewardWeight} for each ruling or poll opening. Reputation stays with the account and never increases voting weight.</p>;
+  const note = <p className="civic-note">Winning a challenge earns {terms.successfulChallengeReputation} points. Winning a bonded appeal earns {terms.acceptedAmendmentReputation}. Jurors earn {terms.jurorRewardWeight} for each ruling or poll opening. Reputation never increases voting weight.</p>;
+  const wallet = events.at(-1)?.wallet;
   if (account === null) return <>
     <h2>People in review</h2>
     {note}
     <div className="civic-cast">
       {cast.map((person, i) => <button type="button" key={i} onClick={() => show(i)}>
         <CastFace account={i} />
-        <span>{person.name}<small>{person.role}</small></span>
+        <span>{person.name}<small>{person.role}{wallet && " · " + wallet.balances[i] + " PC"}</small></span>
         <b>{book.reputation[i] ?? 0} pts</b>
       </button>)}
     </div>
@@ -151,15 +155,17 @@ function People({ book, events, account, show, choose }: {
     <p>{person.bio}</p>
     <div className="civic-person-stats">
       <b>{book.reputation[account] ?? 0} reputation points</b>
+      {wallet && <b>{wallet.balances[account]} PC available</b>}
       <b>{signed(position.net)} PC net change</b>
       <b>{position.held} PC held</b>
     </div>
     {position.posted > 0 && <p>{position.posted} PC posted · {position.refunded} returned · {position.slashed} slashed · {position.reward} in rewards</p>}
+    {events[0]?.directory && <small>Test wallet · <code>{events[0].directory.addresses[account]}</code></small>}
     {note}
     {activity.map(e => {
       const item = cases[e.caseId], action = item.steps[e.step], points = changes(events, e).points[account];
       return <button type="button" className="civic-link" key={action.at} onClick={() => choose(e.caseId)}>
-        <span>{action.actor === account ? action.action : "Won a challenge"}{points > 0 && " · +" + points + " points"}
+        <span>{action.actor === account ? action.action : action.op === "Overturned" ? "Won an appeal" : "Won a challenge"}{points > 0 && " · +" + points + " points"}
           <small>{item.title}</small></span><ArrowUpRight size={15} />
       </button>;
     })}
@@ -167,7 +173,7 @@ function People({ book, events, account, show, choose }: {
   </div>;
 }
 
-const views = [["Moderation", ShieldCheck], ["PC ledger", Coins], ["People", UsersRound]] as const;
+const views = [["Moderation", ShieldCheck], ["Appeals", Scale], ["Wallets", Wallet], ["PC ledger", Coins], ["People", UsersRound]] as const;
 
 export function CivicFeed({ events, status, focus }: {
   events: CivicEvent[]; status: FeedRun["status"]; focus: { caseId: number } | null;
@@ -209,6 +215,8 @@ export function CivicFeed({ events, status, focus }: {
     </dl>
     <div className="civic-content">
       {tab === "Moderation" && <Reviews {...{ events, book, selected, choose, show, live }} />}
+      {tab === "Appeals" && <Appeals {...{ events, show, choose }} />}
+      {tab === "Wallets" && <Wallets {...{ events, show, choose, status }} />}
       {tab === "PC ledger" && <Registry {...{ book, show, choose }} />}
       {tab === "People" && <People {...{ book, events, account, show, choose }} />}
     </div>

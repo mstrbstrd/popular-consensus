@@ -1,0 +1,265 @@
+// The worker owns a fresh local token and two group escrows. No browser,
+// environment variable or API response selects a chain, signer or method.
+import { spawn, type ChildProcess } from "node:child_process";
+import { randomInt } from "node:crypto";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, http, isAddressEqual,
+  keccak256, parseAbi, parseEventLogs, stringToHex, type Abi, type Address, type Hash, type Hex, type TransactionReceipt
+} from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { cases, cast, openingPc, reviewGroups, reviewTerms } from "../../apps/web/src/feed-cast.ts";
+import type { CivicBond, WalletDirectory, WalletSnapshot } from "../../apps/web/src/feed-types.ts";
+import { check, CheckFailed } from "./metrics.ts";
+
+const pc = (value: number) => BigInt(value) * 10n ** 18n;
+const account = () => privateKeyToAccount(generatePrivateKey());
+const escrowAbi = parseAbi([
+  "event StageChanged(bytes32 indexed question, address indexed actor, uint8 stage, uint256 held)",
+  "function held() view returns (uint256)"
+]);
+
+type ReadLedger = () => Promise<CivicBond[]>;
+type Wallets = {
+  info: WalletDirectory;
+  step(caseId: number, step: number, run: ReadLedger): Promise<{ wallet: WalletSnapshot; bonds: CivicBond[] }>;
+};
+
+async function artifact(name: "PCToken" | "LiveReviewEscrow") {
+  const path = new URL("../../packages/contracts/out/" + name + ".sol/" + name + ".json", import.meta.url);
+  const { abi, bytecode } = JSON.parse(await readFile(path, "utf8"));
+  check(Array.isArray(abi) && /^0x[0-9a-f]+$/i.test(bytecode?.object), "wallet-build");
+  return { abi: abi as Abi, bytecode: bytecode.object as Hex };
+}
+
+// Let the OS bind a vacant port and use only the address announced by our
+// child. No pre-existing Anvil endpoint or development identity is reused.
+function endpoint(child: ChildProcess, signal: AbortSignal) {
+  return new Promise<string>((resolve, reject) => {
+    const fail = () => finish();
+    const timer = setTimeout(fail, 10_000);
+    let tail = "";
+    const read = (chunk: Buffer) => {
+      tail = (tail + chunk.toString()).slice(-512);
+      const port = Number(/Listening on 127\.0\.0\.1:(\d+)\r?\n/.exec(tail)?.[1]);
+      if (port > 0 && port <= 65535 && port !== 8545) finish("http://127.0.0.1:" + port);
+    };
+    function finish(address?: string) {
+      clearTimeout(timer);
+      child.stdout!.off("data", read);
+      child.stdout!.resume();
+      signal.removeEventListener("abort", fail);
+      address ? resolve(address) : reject(new CheckFailed("wallet-start"));
+    }
+    child.stdout!.on("data", read);
+    signal.addEventListener("abort", fail, { once: true });
+    if (signal.aborted) fail();
+  });
+}
+
+export async function withFeedWallets<T>(signal: AbortSignal, work: (wallets: Wallets) => Promise<T>): Promise<T> {
+  signal.throwIfAborted();
+  const directory = await mkdtemp(join(tmpdir(), "pc-wallets-"));
+  const chainId = randomInt(1_000_000, 2_000_000_000);
+  const child = spawn("anvil", ["--host", "127.0.0.1", "--port", "0", "--chain-id", String(chainId),
+    "--accounts", "0", "--no-cors", "--color", "never"], {
+    cwd: directory, env: { PATH: process.env.PATH, HOME: directory, TMPDIR: directory },
+    stdio: ["ignore", "pipe", "ignore"]
+  });
+  const lifetime = new AbortController();
+  const stop = AbortSignal.any([signal, lifetime.signal]);
+  const interrupt = () => lifetime.abort();
+  function terminate(how: NodeJS.Signals) {
+    if (child.pid && child.exitCode === null && child.signalCode === null) child.kill(how);
+  }
+  const emergency = () => terminate("SIGKILL");
+  const startup = setTimeout(interrupt, 30_000);
+  const closed = new Promise<void>(resolve => child.once("close", () => { interrupt(); resolve(); }));
+  child.on("error", interrupt);
+  process.once("exit", emergency);
+  stop.addEventListener("abort", () => terminate("SIGTERM"), { once: true });
+  try {
+    const origin = await endpoint(child, stop);
+    const wallets = await setup(origin, chainId, stop);
+    clearTimeout(startup);
+    stop.throwIfAborted();
+    // A calling task may still be waiting for an API response or spectator
+    // delay. Close the chain immediately if the run is cancelled meanwhile.
+    const ended = new Promise<never>((_, reject) =>
+      stop.addEventListener("abort", () => reject(new CheckFailed("wallet-interrupted")), { once: true }));
+    return await Promise.race([ended, Promise.resolve().then(() => work(wallets))]);
+  } catch (error) {
+    // Raw provider errors can include signed transactions. Keep them local.
+    if (error instanceof CheckFailed) throw error;
+    throw new CheckFailed("wallet-interrupted");
+  } finally {
+    clearTimeout(startup);
+    if (!stop.aborted) interrupt();
+    else terminate("SIGTERM");
+    const timer = setTimeout(emergency, 2000);
+    await closed;
+    clearTimeout(timer);
+    process.removeListener("exit", emergency);
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+async function setup(origin: string, chainId: number, signal: AbortSignal): Promise<Wallets> {
+  const chain = defineChain({ id: chainId, name: "Disposable feed",
+    nativeCurrency: { name: "Test gas", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [origin] } } });
+  const transport = http(origin, { timeout: 4000, retryCount: 0, fetchOptions: { redirect: "error" },
+    fetchFn: (url, init) => fetch(url, { ...init, signal: AbortSignal.any([signal, AbortSignal.timeout(4000)]) }) });
+  const reader = createPublicClient({ chain, transport, cacheTime: 0, pollingInterval: 30 });
+  const test = createTestClient({ chain, transport, mode: "anvil" });
+  const writer = createWalletClient({ chain, transport });
+  check(await reader.getChainId() === chainId && await reader.getBlockNumber() === 0n, "wallet-chain");
+  const deployer = account(), treasuryAddress = account().address;
+  const actors = cast.map(account), addresses = actors.map(actor => actor.address);
+  // Only native gas is supplied by the test node. Every PC comes from the
+  // constructor's fixed supply and reaches its holder by a signed transfer.
+  const gasBudgetWei = 10n ** 18n;
+  await Promise.all([deployer, ...actors].map(({ address }) => test.setBalance({ address, value: gasBudgetWei })));
+  async function receipt(hash: Hash, sender: Address, target?: Address) {
+    const result = await reader.waitForTransactionReceipt({ hash, timeout: 5000 });
+    check(result.transactionHash === hash && result.status === "success" && isAddressEqual(result.from, sender) &&
+      (!target || (result.to && isAddressEqual(result.to, target))), "wallet-receipt");
+    return result;
+  }
+  const [token, escrow] = await Promise.all([artifact("PCToken"), artifact("LiveReviewEscrow")]);
+  async function deploy(contract: typeof token, args: unknown[]) {
+    const hash = await writer.deployContract({ ...contract, args, account: deployer });
+    const { contractAddress } = await receipt(hash, deployer.address);
+    check(contractAddress, "wallet-deployment");
+    return contractAddress;
+  }
+  const supply = openingPc * cast.length;
+  const tokenAddress = await deploy(token, [pc(supply)]);
+  const escrowAddresses: Address[] = [];
+  for (const { owner, appealJuror } of reviewGroups) {
+    escrowAddresses.push(await deploy(escrow, [tokenAddress, treasuryAddress, addresses[owner], addresses[appealJuror]]));
+  }
+  const info = { chainId, addresses: [...addresses], escrowAddresses: [...escrowAddresses], treasuryAddress, tokenAddress };
+  const holders = [...addresses, ...escrowAddresses, treasuryAddress];
+  check(new Set([...holders, tokenAddress, deployer.address].map(a => a.toLowerCase())).size === holders.length + 2,
+    "wallet-duplicate-address");
+  const balance = (who: Address, blockNumber?: bigint) => reader.readContract({
+    address: tokenAddress, abi: erc20Abi, functionName: "balanceOf", args: [who], blockNumber
+  });
+  const transfers = (tx: TransactionReceipt) => parseEventLogs({
+    logs: tx.logs.filter(log => isAddressEqual(log.address, tokenAddress)), abi: erc20Abi, eventName: "Transfer"
+  });
+  for (const address of addresses) {
+    const hash = await writer.writeContract({ address: tokenAddress, abi: erc20Abi, functionName: "transfer",
+      args: [address, pc(openingPc)], account: deployer });
+    const logs = transfers(await receipt(hash, deployer.address, tokenAddress));
+    const args = logs[0]?.args;
+    check(logs.length === 1 && args && isAddressEqual(args.from, deployer.address) && isAddressEqual(args.to, address) &&
+      args.value === pc(openingPc), "wallet-funding");
+  }
+  check(await balance(deployer.address) === 0n, "wallet-reserve");
+
+  // Compare both the contract's obligation and its spendable PC to the API.
+  // Pin reads to one block so a receipt cannot be paired with later balances.
+  async function verify(blockNumber: bigint, expected: number[]) {
+    const [actual, held, total] = await Promise.all([
+      Promise.all(holders.map(address => balance(address, blockNumber))),
+      Promise.all(escrowAddresses.map(address => reader.readContract({ address, abi: escrowAbi, functionName: "held", blockNumber }))),
+      reader.readContract({ address: tokenAddress, abi: erc20Abi, functionName: "totalSupply", blockNumber })
+    ]);
+    check(total === pc(supply) && actual.reduce((s, n) => s + n, 0n) === total &&
+      actual.every((amount, i) => amount === pc(expected[i])) &&
+      held.every((amount, i) => amount === actual[cast.length + i]), "wallet-reconciliation");
+    const whole = (amount: bigint) => Number(amount / pc(1));
+    return { balances: actual.slice(0, cast.length).map(whole), treasury: whole(actual.at(-1)!),
+      held: whole(held.reduce((s, n) => s + n, 0n)), block: Number(blockNumber) };
+  }
+  let previous: number[] = holders.map((_, index) => index < cast.length ? openingPc : 0);
+  await verify(await reader.getBlockNumber(), previous);
+
+  const positions = new Map<number, { group: number; bonds: CivicBond[] }>();
+  function ledger() {
+    const expected: number[] = holders.map((_, i) => i < cast.length ? openingPc : 0);
+    for (const { group, bonds } of positions.values()) {
+      for (const bond of bonds) {
+        expected[bond.account] += bond.refunded + bond.reward - bond.amount;
+        expected[cast.length + group] += bond.amount - bond.refunded - bond.slashed;
+        expected[holders.length - 1] += bond.treasury;
+      }
+    }
+    check(expected.every(n => Number.isSafeInteger(n) && n >= 0) &&
+      expected.reduce((s, n) => s + n, 0) === supply, "wallet-ledger");
+    return expected;
+  }
+
+  const plans = {
+    Publish: ["propose", 1, reviewTerms.proposalBondPc], Challenge: ["challenge", 2, reviewTerms.challengeBondPc],
+    Sustained: ["rule", 3, 0], Rejected: ["rule", 4, 0], BondedAppeal: ["appeal", 5, reviewTerms.appealBondPc],
+    Upheld: ["uphold", 6, 0], Open: ["open", 7, 0], Overturned: ["overturn", 8, 0]
+  } as const;
+  let next = 0;
+  async function step(caseId: number, index: number, run: ReadLedger) {
+    signal.throwIfAborted();
+    const item = cases[caseId], event = item?.steps[index];
+    check(event && event.at === next && next >= 0, "wallet-sequence");
+    // A failed or overlapping step cannot be retried against changed state.
+    next = -1;
+    const group = reviewGroups.findIndex(g => g.name === (event.group ?? item.group));
+    const address = escrowAddresses[group];
+    check(address, "wallet-group");
+    const op = event.op;
+    const plan = op in plans ? plans[op as keyof typeof plans] : null;
+    const signer = op === "Publish" ? item.steps[0].actor : event.actor;
+    const actor = actors[signer];
+    const question = keccak256(stringToHex("live-review/" + caseId + "/" + item.title));
+    async function execute() {
+      check(plan, "wallet-operation");
+      const [functionName, stage, stake] = plan;
+      const allowance = () => reader.readContract({ address: tokenAddress, abi: erc20Abi, functionName: "allowance",
+        args: [actor.address, address] });
+      if (stake) {
+        check(await balance(actor.address) >= pc(stake) && await allowance() === 0n, "wallet-funds");
+        const hash = await writer.writeContract({ address: tokenAddress, abi: erc20Abi, functionName: "approve",
+          args: [address, pc(stake)], account: actor });
+        await receipt(hash, actor.address, tokenAddress);
+        check(await allowance() === pc(stake), "wallet-approval");
+      }
+      const hash = await writer.writeContract({ address, abi: escrow.abi, functionName, account: actor,
+        args: functionName === "rule" ? [question, op === "Sustained"] : [question] });
+      const tx = await receipt(hash, actor.address, address);
+      if (stake) check(await allowance() === 0n, "wallet-allowance");
+      const events = parseEventLogs({ logs: tx.logs.filter(l => isAddressEqual(l.address, address)), abi: escrowAbi });
+      check(events.length === 1 && events[0].args.question === question && events[0].args.stage === stage &&
+        isAddressEqual(events[0].args.actor, actor.address), "wallet-stage");
+      return { tx, held: events[0].args.held };
+    }
+    // Lock the payer's tokens before submitting a bonded API action. For
+    // payouts, wait for the adjudication and scoped ledger checks first.
+    let action = plan?.[2] ? await execute() : undefined;
+    const bonds = await run();
+    signal.throwIfAborted();
+    positions.set(caseId, { group, bonds: bonds.map(b => ({ ...b })) });
+    const expected = ledger();
+    if (plan && !action) action = await execute();
+    const tx = action?.tx;
+    const delta = holders.map(() => 0n);
+    if (action) {
+      check(action.held === pc(expected[cast.length + group]), "wallet-reported-escrow");
+      for (const { args } of transfers(action.tx)) {
+        const from = holders.findIndex(a => isAddressEqual(a, args.from));
+        const to = holders.findIndex(a => isAddressEqual(a, args.to));
+        check(from >= 0 && to >= 0 && from !== to && args.value > 0n, "wallet-transfer");
+        delta[from] -= args.value;
+        delta[to] += args.value;
+      }
+    }
+    check(delta.every((value, i) => value === pc(expected[i] - previous[i])), "wallet-transfer-totals");
+    const actual = await verify(tx?.blockNumber ?? await reader.getBlockNumber(), expected);
+    const wallet = tx ? { ...actual, tx: tx.transactionHash, signer } : actual;
+    previous = expected;
+    next = event.at + 1;
+    return { bonds, wallet };
+  }
+  return { info, step };
+}

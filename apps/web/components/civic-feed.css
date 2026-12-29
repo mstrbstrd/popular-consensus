@@ -29,7 +29,7 @@
   border-bottom: 1px solid var(--rule);
 }
 .civic-tabs button {
-  padding: 9px 11px 12px;
+  padding: 9px 8px 12px;
   border: 0;
   border-radius: 8px 8px 0 0;
   border-bottom: 3px solid transparent;
@@ -61,7 +61,7 @@
 .civic-picker button { flex: none; color: var(--blue); padding: 4px 11px; font-size: 13px; }
 .civic-heading { color: var(--blue); font-weight: 800; font-size: 13px; margin-bottom: 6px; }
 .civic-heading b { border-radius: 14px; background: #e5f6ff; padding: 3px 10px; font-size: 12px; }
-.civic-heading :is([data-op=Open],[data-op=Publish],[data-op=Reopen]) { background: #daf7ed; color: #17694f; }
+.civic-heading :is([data-op=Open],[data-op=Publish],[data-op=Reopen],[data-op=Overturned]) { background: #daf7ed; color: #17694f; }
 .civic-heading :is([data-op=Decline],[data-op=Uphold],[data-op=Sustained],[data-op=Upheld]) { background: #ffebf2; color: #942052; }
 .civic-heading :is([data-op=Appeal],[data-op=BondedAppeal],[data-op=Challenge],[data-op=Suggest]) { background: #fff1c9; color: #775300; }
 .civic-action { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 11px; }
@@ -123,8 +123,14 @@
   .civic-byline time { margin-left: 0; }
   .civic-byline { gap: 1px 5px; }
 }
-@media (max-width: 385px) {
+@media (max-width: 1060px) {
+  .civic-tabs > span { display: none; }
+}
+@media (max-width: 540px) {
   .civic-tabs svg { display: none; }
+  .civic-tabs button { padding-inline: 4px; font-size: clamp(11px, 3.3vw, 13px); }
+}
+@media (max-width: 385px) {
   .civic-metrics dt { font-size: 10px; }
   .civic-metrics dd small { font-size: 9px; }
 }

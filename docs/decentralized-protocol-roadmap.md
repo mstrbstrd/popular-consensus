@@ -132,17 +132,24 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 
 ## Current Focus
 
+### 29 December · Funded wallets and appeal jurors
+
+- [x] Fund 14 fresh test wallets with 150 PC each. Move bonds through two group escrows and verify the signer, receipt, token movement and balances against the registry before announcing the action.
+- [x] Support standing appeal appointments in group settings. Require appointment before the challenge, exclude the parties and first juror, and require a separate conflict disclosure. Block a filing with no eligible appeal juror before taking a bond.
+- [x] Show an upheld appeal and an overturned appeal in [the live feed](resilience.md#live-votes-and-comments). Let observers inspect both rulings, track the corresponding transfers and save the local record.
+
 ### 29 December · Live moderation, curation and reputation
 
-- [x] Run [five scripted cases](resilience.md#live-votes-and-comments) through the local API beside the 300-person feed. Show consent to redirect, both outcomes of a free editorial appeal and a separate bonded challenge appeal.
+- [x] Run six scripted cases through the local API beside the 300-person feed. Show consent to redirect, both outcomes of a free editorial appeal and separate bonded challenge appeals.
 - [x] Let authors appeal a decline once in the group queue. Exclude the author and the original reviewer from the ruling and any reopened publication decision.
 - [x] Show the two groups’ registry entries, per-account PC changes and reputation from stored records. Match the bond ledger with the treasury, verify point changes and reject inconsistent snapshots.
 - [x] Show aggregate reputation on public profiles, in the account view and beside the feed. Preserve equal voting weight.
 
 **Next decisions for a pilot**
 
-- [ ] Decide who can review a bonded appeal when the same curator could decide both rounds. Provide a fallback if a group lacks a second eligible moderator.
-- [ ] Validate economic splits for other governance settings and reconcile them with funded escrow before allowing transfers. Only the two simulated groups use the fully allocated split described here.
+- [ ] Decide whether an overturned ruling should also reverse the first payout. The current API returns the appeal bond and keeps the original slash and reward. Delaying payout until appeals finish would require a closing rule.
+- [ ] Establish separately controlled jurors and custody. Define a fallback for a missing editorial reviewer, earlier appeals without a roster and cases where no eligible juror remains after filing.
+- [ ] Validate other governance settings and design recovery from partial API and chain failures. Funded transfers currently run only on the disposable simulation chain. A mismatch stops the trial and discards its state.
 - [ ] Review consent for private participation rewards across account totals, public events, exports and protocol records. A receipt holder can currently nominate an account without that account opting into public attribution. The live trial creates no participation receipts.
 
 ### 29 December · Group moderation before posting

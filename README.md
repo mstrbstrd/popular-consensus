@@ -157,6 +157,10 @@ Group owners can set a rule and appoint reviewers. Moderators can publish,
 decline with feedback or suggest a better group for the author to consider.
 An author can appeal a decline once for free. A different group moderator
 can uphold it or reopen the draft for a fresh decision.
+For bonded appeals, owners can appoint standing jurors under **Group settings**.
+Appointments must precede the challenge. The original juror and parties
+cannot decide the appeal. Without an eligible reviewer the API declines
+the filing before taking a bond.
 [Try all three roles](http://127.0.0.1:3000/moderation?practice=1) without an
 account, or see [how group review works](docs/question-review.md).
 
@@ -164,13 +168,15 @@ account, or see [how group review works](docs/question-review.md).
 
 In [Questions](http://127.0.0.1:3000/feed?live=1), select **Start live feed**
 to watch 300 fictional neighbours vote on three polls and post 54 comments.
-Alongside them, 12 people take five new questions through two groups. Follow
-a question in **Moderation**, inspect refunds, rewards and fees in **PC ledger**,
-or open a profile under **People**. The local API applies the groups’ bond
-rules and records reputation. This exercise moves no wallet funds.
+Alongside them, 14 people take six new questions through two groups. Follow
+a question in **Moderation**, compare both rulings under **Appeals**, inspect
+test token transfers in **Wallets**, match the totals in **PC ledger** or
+open a profile under **People**. **Save record** downloads local transaction
+references and balance history. Each trial runs a separate Anvil chain
+with funded test wallets. It never connects to a personal wallet.
 Select the vote count to see participants or the comment count to read the
 thread as new comments arrive. This [two-minute exercise](docs/resilience.md#live-votes-and-comments)
-uses the same local prerequisites as the other simulations.
+uses PostgreSQL and Foundry. The local launcher builds the contracts.
 
 Select **Watch simulations** on the homepage or **Simulations** in the
 navigation. [Open the player](http://127.0.0.1:3000/simulations) to watch

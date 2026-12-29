@@ -4,6 +4,7 @@ import { localRunnerResponse } from "./simulation-manager";
 import type { CivicBond, CivicEvent, FeedRun } from "./feed-types";
 import { cast, cases, reviewTerms as rules, type CaseStep } from "./feed-cast";
 import { balances, ledger, reviewSteps } from "./civic-feed";
+import { checkedSettlement } from "./feed-wallet-validation";
 
 function launch(root: string) {
   const { PATH, HOME, TMPDIR, CROWD_PG_BIN } = process.env;
@@ -49,19 +50,22 @@ function appendReview(events: CivicEvent[], input: Record<string, unknown>) {
         has("Open"), has("Sustained"), has("Rejected") ? rules.failedChallengeProposerRewardPc : 0) ||
       !matches("Challenge", actor("Challenge"), rules.challengeBondPc,
         has("Sustained"), has("Rejected"), has("Sustained") ? rules.successfulChallengeRewardPc : 0) ||
-      !matches("Appeal", actor("BondedAppeal"), rules.appealBondPc, false, has("Upheld"), 0)) return false;
+      !matches("Appeal", actor("BondedAppeal"), rules.appealBondPc, has("Overturned"), has("Upheld"), 0)) return false;
   const current = steps[step];
   const expected = events.at(-1)?.reputation.slice() ?? cast.map(() => 0);
-  if (["Open", "Sustained", "Rejected", "Upheld"].includes(current.op)) expected[current.actor] += rules.jurorRewardWeight;
+  if (["Open", "Sustained", "Rejected", "Upheld", "Overturned"].includes(current.op)) expected[current.actor] += rules.jurorRewardWeight;
   if (current.op === "Sustained") expected[actor("Challenge")!] += rules.successfulChallengeReputation;
+  if (current.op === "Overturned") expected[actor("BondedAppeal")!] += rules.acceptedAmendmentReputation;
   if (!expected.every((value, i) => reputation[i] === value)) return false;
   const { slashed, treasury, reward } = balances(positions);
   if (treasury + reward !== slashed) return false;
-  events.push({ caseId, step, ts: Date.now(), bonds: positions, reputation: [...reputation] });
+  const settlement = checkedSettlement(events, caseId, step, positions, input);
+  if (!settlement) return false;
+  events.push({ caseId, step, ts: Date.now(), bonds: positions, reputation: [...reputation], ...settlement });
   return true;
 }
 
-// Only fixed indices into fictional content and bounded ledger values are published.
+// Publish fixed indexes, bounded ledger values and trial-only public receipts.
 // No arbitrary text, ballot choices, credentials, or raw responses cross into the browser.
 function logFor(run: FeedRun) {
   const voters = new Set<number>(), authors = new Set<number>(), lines = new Set<number>();

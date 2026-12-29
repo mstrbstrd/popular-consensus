@@ -1,0 +1,79 @@
+.trial-receipt {
+  color: var(--dim);
+  font-size: 12px;
+  line-height: 1.5;
+  margin: 7px 0 0;
+  min-width: 0;
+}
+.trial-receipt summary {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  color: #106551;
+  font-weight: 750;
+  cursor: pointer;
+  width: fit-content;
+}
+.trial-receipt summary::after { content: "＋"; }
+.trial-receipt[open] > summary::after { content: "−"; }
+.trial-receipt summary::-webkit-details-marker { display: none; }
+.trial-receipt > div { margin-top: 6px; padding: 6px 0; border-top: 1px solid #dce6eb; }
+.trial-receipt code, .civic-profile code { overflow-wrap: anywhere; user-select: all; color: #284e60; }
+.trial-receipt code { display: block; }
+.trial-title, .trial-title button, .trial-jurors, .trial-jurors > span, .trial-funding, .trial-funding :is(b,strong) {
+  display: flex; align-items: center; gap: 6px;
+}
+.trial-title, .trial-jurors, .trial-funding { flex-wrap: wrap; }
+.trial-title { justify-content: space-between; }
+.trial-title button { color: var(--blue); padding: 5px 12px; font-size: 13px; }
+.trial-funding { padding: 13px; border-radius: 12px; background: #ebfaf4; color: #11624c; gap: 6px 16px; font-size: 13px; }
+.trial-funding b { font-size: 16px; }
+.trial-recent, .trial-appeal {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  padding: 13px 15px;
+  border-radius: 14px;
+  background: #f3f8fa;
+}
+.trial-recent > .trial-receipt, .trial-appeal .civic-heading { margin: 0; }
+.trial-recent .civic-link, .trial-appeal .civic-link { width: fit-content; }
+.trial-wallets { display: grid; grid-template-columns: minmax(0, 1fr); }
+.trial-wallets > :is(button,div) {
+  display: grid; align-items: center; gap: 8px;
+  grid-template-columns: 1.5fr 1.25fr .8fr .9fr;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  padding: 7px;
+}
+.trial-column { color: var(--dim); font-size: 12px; font-weight: 650; }
+.trial-wallets button {
+  border: none;
+  border-radius: 0;
+  border-top: 1px solid var(--rule);
+  font-weight: 650;
+  font-size: 13px;
+}
+.trial-wallets button:hover:not(:disabled) { background: #f1f9ff; }
+.trial-wallets > * > :first-child { text-align: left; color: var(--blue); }
+.trial-wallets > * > :nth-child(2) { text-align: left; }
+.trial-wallets [data-sign="1"] { color: #12664d; }
+.trial-wallets [data-sign="-1"] { color: #992153; }
+.trial-wallets code { font-size: 12px; color: var(--dim); }
+.trial-appeal { gap: 9px; background: white; border: 1px solid var(--rule); }
+.trial-appeal button.civic-link { font-size: 17px; color: var(--ink); }
+.trial-jurors { background: #f3f8fa; padding: 7px; border-radius: 11px; gap: 5px 12px; }
+.trial-jurors button { background: none; border: none; text-align: left; color: var(--blue); padding: 2px 5px; }
+.trial-jurors button:hover:not(:disabled) { text-decoration: underline; }
+.trial-jurors button small { display: block; font-weight: 600; }
+.trial-jurors span { color: #236453; font-size: 12px; font-weight: 700; margin-left: auto; padding-right: 8px; }
+.trial-appeal > .trial-receipt { margin: 0; }
+.trial-result { color: var(--blue); font-weight: 750; }
+@media (max-width: 540px) {
+  .trial-wallets > :is(button,div) { grid-template-columns: 1.65fr .8fr 1fr; padding: 8px 0; font-size: 12px; }
+  .trial-wallets > * > :nth-child(2) { display: none; }
+  .trial-jurors { gap: 5px; }
+  .trial-jurors span { margin: 0; padding: 3px 5px; }
+  .trial-jurors button { font-size: 13px; }
+  .trial-appeal, .trial-recent { padding: 12px; }
+}

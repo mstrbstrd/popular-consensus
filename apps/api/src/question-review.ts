@@ -47,13 +47,13 @@ export async function withReviewErrors<T>(reply: FastifyReply, work: () => Promi
   }
 }
 
-function requireState(value: unknown, status = 409, message = stale): asserts value {
+export function requireState(value: unknown, status = 409, message = stale): asserts value {
   if (!value) throw new ReviewError(status, message);
 }
 
 // Locking the group serializes policy and assignment edits with decisions.
 // This also covers the first opt-in when no policy row exists yet.
-async function lockGroup(tx: Tx, id: string) {
+export async function lockGroup(tx: Tx, id: string) {
   await tx.$queryRaw`SELECT "id" FROM "Community" WHERE "id" = ${id} FOR UPDATE`;
   const found = await tx.community.findFirst({ where: { id, ...group }, include: { reviewPolicy: policy } });
   requireState(found, 409, "Choose an active group.");
@@ -134,7 +134,7 @@ export function registerQuestionReview(app: FastifyInstance, hooks: Hooks) {
         where: { id }, select: {
           membershipSources: { where: hooks.source, select: { userId: true } },
           memberships: { where: { role: "Member", status: "Active" }, select: {
-            user: { select: { id: true, displayName: true } }
+            user: { select: { id: true, displayName: true } }, appealJuror: { select: { userId: true } }
           } },
           questionModerators: { select: { userId: true } }
         }
@@ -142,7 +142,7 @@ export function registerQuestionReview(app: FastifyInstance, hooks: Hooks) {
       const direct = new Set(roster?.membershipSources.map(m => m.userId));
       const assigned = new Set(roster?.questionModerators.map(m => m.userId));
       const members = (roster?.memberships ?? []).filter(m => direct.has(m.user.id))
-        .map(({ user }) => ({ ...user, moderator: assigned.has(user.id) }));
+        .map(({ user, appealJuror }) => ({ ...user, moderator: assigned.has(user.id), appealJuror: !!appealJuror }));
       return { id, name, role: owner ? "Owner" : "Moderator", members,
         enabled: reviewPolicy?.enabled ?? false, rule: reviewPolicy?.rule ?? "" };
     }));

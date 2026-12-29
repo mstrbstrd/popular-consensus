@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+
+import {LiveReviewEscrow} from "../src/LiveReviewEscrow.sol";
+import {PCToken} from "../src/PCToken.sol";
+
+interface ReviewVm {
+    function prank(address sender) external;
+    function expectRevert(bytes calldata reason) external;
+    function expectEmit(bool topic1, bool topic2, bool topic3, bool data, address emitter) external;
+}
+
+contract LiveReviewEscrowTest {
+    ReviewVm constant VM = ReviewVm(address(uint160(uint256(keccak256("hevm cheat code")))));
+    address constant AUTHOR = address(0x1001);
+    address constant CHALLENGER = address(0x1002);
+    address constant CURATOR = address(0x1003);
+    address constant JUROR = address(0x1004);
+    address constant TREASURY = address(0x1005);
+    bytes32 constant Q = keccak256("water");
+    bytes32 constant SECOND = keccak256("bench");
+    PCToken token;
+    LiveReviewEscrow escrow;
+
+    event StageChanged(bytes32 indexed question, address indexed actor, LiveReviewEscrow.Stage stage, uint256 held);
+
+    function setUp() public {
+        token = new PCToken(1_000 ether);
+        escrow = new LiveReviewEscrow(token, TREASURY, CURATOR, JUROR);
+        token.transfer(AUTHOR, 200 ether);
+        token.transfer(CHALLENGER, 200 ether);
+    }
+
+    function _approve(address party, uint256 amount) private {
+        VM.prank(party);
+        token.approve(address(escrow), amount);
+    }
+
+    function _propose() private {
+        _approve(AUTHOR, 100 ether);
+        VM.prank(AUTHOR);
+        escrow.propose(Q);
+    }
+
+    function _challenge() private {
+        _propose();
+        _approve(CHALLENGER, 50 ether);
+        VM.prank(CHALLENGER);
+        escrow.challenge(Q);
+    }
+
+    function _sustain() private {
+        _challenge();
+        VM.prank(CURATOR);
+        escrow.rule(Q, true);
+    }
+
+    function _check(LiveReviewEscrow.Stage expected, uint256 locked, uint256 author, uint256 challenger, uint256 fees)
+        private
+        view
+    {
+        (address owner, address opponent, LiveReviewEscrow.Stage stage) = escrow.questions(Q);
+        require(stage == expected, "wrong stage");
+        require(owner == (expected == LiveReviewEscrow.Stage.None ? address(0) : AUTHOR), "wrong owner");
+        if (expected == LiveReviewEscrow.Stage.None || expected == LiveReviewEscrow.Stage.Proposed) {
+            require(opponent == address(0), "spurious challenger");
+        } else if (expected != LiveReviewEscrow.Stage.Open) {
+            require(opponent == CHALLENGER, "wrong challenger");
+        }
+        require(escrow.held() == locked && token.balanceOf(address(escrow)) == locked, "locked");
+        require(token.balanceOf(AUTHOR) == author, "proposer");
+        require(token.balanceOf(CHALLENGER) == challenger, "challenger");
+        require(token.balanceOf(TREASURY) == fees, "treasury");
+        require(token.balanceOf(address(this)) + locked + author + challenger + fees == token.totalSupply(), "supply");
+    }
+
+    function testDeploymentRequiresDistinctRoles() public {
+        VM.expectRevert("Review: conflict");
+        new LiveReviewEscrow(token, TREASURY, CURATOR, CURATOR);
+        VM.expectRevert("Review: conflict");
+        new LiveReviewEscrow(token, TREASURY, TREASURY, JUROR);
+        VM.expectRevert("Review: role");
+        new LiveReviewEscrow(token, TREASURY, CURATOR, address(0));
+        VM.expectRevert("Review: token");
+        new LiveReviewEscrow(PCToken(address(0)), TREASURY, CURATOR, JUROR);
+    }
+
+    function testPostingNeedsAuthorizationAndFunds() public {
+        VM.expectRevert("PC: allowance");
+        VM.prank(AUTHOR);
+        escrow.propose(Q);
+        _check(LiveReviewEscrow.Stage.None, 0, 200 ether, 200 ether, 0);
+        _propose();
+        _approve(CHALLENGER, 49 ether);
+        VM.expectRevert("PC: allowance");
+        VM.prank(CHALLENGER);
+        escrow.challenge(Q);
+        _check(LiveReviewEscrow.Stage.Proposed, 100 ether, 100 ether, 200 ether, 0);
+
+        VM.prank(CHALLENGER);
+        token.transfer(address(this), 151 ether);
+        _approve(CHALLENGER, 50 ether);
+        VM.expectRevert("PC: balance");
+        VM.prank(CHALLENGER);
+        escrow.challenge(Q);
+        require(token.allowance(CHALLENGER, address(escrow)) == 50 ether, "spent on failed post");
+        _check(LiveReviewEscrow.Stage.Proposed, 100 ether, 100 ether, 49 ether, 0);
+    }
+
+    function testOnlyCuratorCanOpenOnceAndReturnProposal() public {
+        VM.expectRevert("Review: question");
+        VM.prank(AUTHOR);
+        escrow.propose(bytes32(0));
+        _propose();
+        VM.expectRevert("Review: curator");
+        VM.prank(AUTHOR);
+        escrow.open(Q);
+        VM.expectRevert("Review: stage");
+        VM.prank(AUTHOR);
+        escrow.propose(Q);
+        VM.prank(CURATOR);
+        escrow.open(Q);
+        _check(LiveReviewEscrow.Stage.Open, 0, 200 ether, 200 ether, 0);
+        VM.expectRevert("Review: stage");
+        VM.prank(CURATOR);
+        escrow.open(Q);
+        VM.expectRevert("Review: stage");
+        VM.prank(CHALLENGER);
+        escrow.challenge(Q);
+        VM.expectRevert("Review: stage");
+        VM.prank(AUTHOR);
+        escrow.propose(Q);
+    }
+
+    function testPartiesAndDecisionMakersCannotOverlap() public {
+        address[3] memory reserved = [CURATOR, JUROR, TREASURY];
+        _propose();
+        for (uint256 i; i < reserved.length; i++) {
+            VM.expectRevert("Review: conflict");
+            VM.prank(reserved[i]);
+            escrow.propose(SECOND);
+            VM.expectRevert("Review: conflict");
+            VM.prank(reserved[i]);
+            escrow.challenge(Q);
+        }
+        VM.expectRevert("Review: party");
+        VM.prank(AUTHOR);
+        escrow.challenge(Q);
+        _check(LiveReviewEscrow.Stage.Proposed, 100 ether, 100 ether, 200 ether, 0);
+    }
+
+    function testRejectedChallengeRewardsAuthorButHoldsProposalUntilOpening() public {
+        _challenge();
+        _check(LiveReviewEscrow.Stage.Challenged, 150 ether, 100 ether, 150 ether, 0);
+        VM.expectRevert("Review: stage");
+        VM.prank(CURATOR);
+        escrow.open(Q);
+        VM.expectRevert("Review: curator");
+        VM.prank(JUROR);
+        escrow.rule(Q, false);
+        VM.prank(CURATOR);
+        escrow.rule(Q, false);
+        _check(LiveReviewEscrow.Stage.Rejected, 100 ether, 145 ether, 150 ether, 5 ether);
+        VM.expectRevert("Review: stage");
+        VM.prank(CURATOR);
+        escrow.rule(Q, true);
+        VM.expectRevert("Review: stage");
+        VM.prank(AUTHOR);
+        escrow.appeal(Q);
+        VM.prank(CURATOR);
+        escrow.open(Q);
+        _check(LiveReviewEscrow.Stage.Open, 0, 245 ether, 150 ether, 5 ether);
+    }
+
+    function testSustainedChallengeAndPaidAppealRequireDifferentAdjudicators() public {
+        _sustain();
+        _check(LiveReviewEscrow.Stage.Sustained, 0, 100 ether, 295 ether, 5 ether);
+        VM.expectRevert("Review: stage");
+        VM.prank(CURATOR);
+        escrow.open(Q);
+        VM.expectRevert("Review: appellant");
+        VM.prank(CHALLENGER);
+        escrow.appeal(Q);
+        _approve(AUTHOR, 5 ether);
+        VM.prank(AUTHOR);
+        escrow.appeal(Q);
+        _check(LiveReviewEscrow.Stage.Appealed, 5 ether, 95 ether, 295 ether, 5 ether);
+        address[4] memory excluded = [CURATOR, AUTHOR, CHALLENGER, TREASURY];
+        for (uint256 i; i < excluded.length; i++) {
+            VM.expectRevert("Review: appeal juror");
+            VM.prank(excluded[i]);
+            escrow.uphold(Q);
+        }
+        _check(LiveReviewEscrow.Stage.Appealed, 5 ether, 95 ether, 295 ether, 5 ether);
+        VM.expectEmit(true, true, false, true, address(escrow));
+        emit StageChanged(Q, JUROR, LiveReviewEscrow.Stage.Upheld, 0);
+        VM.prank(JUROR);
+        escrow.uphold(Q);
+        VM.expectRevert("Review: stage");
+        VM.prank(JUROR);
+        escrow.uphold(Q);
+        VM.expectRevert("Review: stage");
+        VM.prank(JUROR);
+        escrow.overturn(Q);
+        VM.expectRevert("Review: stage");
+        VM.prank(AUTHOR);
+        escrow.appeal(Q);
+        _check(LiveReviewEscrow.Stage.Upheld, 0, 95 ether, 295 ether, 10 ether);
+    }
+
+    function testOverturnedAppealRefundsOnlyTheAppealBondExactlyOnce() public {
+        _sustain();
+        VM.expectRevert("Review: stage");
+        VM.prank(JUROR);
+        escrow.overturn(Q);
+        _approve(AUTHOR, 5 ether);
+        VM.prank(AUTHOR);
+        escrow.appeal(Q);
+        address[4] memory excluded = [CURATOR, AUTHOR, CHALLENGER, TREASURY];
+        for (uint256 i; i < excluded.length; i++) {
+            VM.expectRevert("Review: appeal juror");
+            VM.prank(excluded[i]);
+            escrow.overturn(Q);
+        }
+        _check(LiveReviewEscrow.Stage.Appealed, 5 ether, 95 ether, 295 ether, 5 ether);
+        VM.expectEmit(true, true, false, true, address(escrow));
+        emit StageChanged(Q, JUROR, LiveReviewEscrow.Stage.Overturned, 0);
+        VM.prank(JUROR);
+        escrow.overturn(Q);
+        VM.expectRevert("Review: stage");
+        VM.prank(JUROR);
+        escrow.overturn(Q);
+        VM.expectRevert("Review: stage");
+        VM.prank(JUROR);
+        escrow.uphold(Q);
+        VM.expectRevert("Review: stage");
+        VM.prank(CURATOR);
+        escrow.open(Q);
+        VM.expectRevert("Review: stage");
+        VM.prank(AUTHOR);
+        escrow.appeal(Q);
+        _check(LiveReviewEscrow.Stage.Overturned, 0, 100 ether, 295 ether, 5 ether);
+    }
+
+    function testUnfundedAppealCannotUseAnotherQuestionsEscrow() public {
+        _sustain();
+        _approve(AUTHOR, 105 ether);
+        VM.prank(AUTHOR);
+        escrow.propose(SECOND);
+        VM.expectRevert("PC: balance");
+        VM.prank(AUTHOR);
+        escrow.appeal(Q);
+        _check(LiveReviewEscrow.Stage.Sustained, 100 ether, 0, 295 ether, 5 ether);
+        VM.prank(CURATOR);
+        escrow.open(SECOND);
+        VM.prank(AUTHOR);
+        escrow.appeal(Q);
+        _check(LiveReviewEscrow.Stage.Appealed, 5 ether, 95 ether, 295 ether, 5 ether);
+    }
+
+    function testOtherGroupCuratorHasNoAuthority() public {
+        address otherCurator = address(0x1006);
+        LiveReviewEscrow other = new LiveReviewEscrow(token, TREASURY, otherCurator, JUROR);
+        _propose();
+        VM.expectRevert("Review: curator");
+        VM.prank(otherCurator);
+        escrow.open(Q);
+        VM.expectRevert("Review: stage");
+        VM.prank(otherCurator);
+        other.open(Q);
+        require(other.held() == 0 && token.balanceOf(address(other)) == 0, "other group affected");
+        _check(LiveReviewEscrow.Stage.Proposed, 100 ether, 100 ether, 200 ether, 0);
+    }
+}

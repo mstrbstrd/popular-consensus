@@ -16,6 +16,24 @@ export type CivicBond = {
   treasury: number;
 };
 
+/** Public contract and wallet addresses from this trial only. */
+export type WalletDirectory = {
+  chainId: number;
+  addresses: string[];
+  escrowAddresses: string[];
+  treasuryAddress: string;
+  tokenAddress: string;
+};
+
+export type WalletSnapshot = {
+  balances: number[];
+  held: number;
+  treasury: number;
+  block: number;
+  tx?: string;
+  signer?: number;
+};
+
 export type CivicEvent = {
   caseId: number;
   step: number;
@@ -24,6 +42,11 @@ export type CivicEvent = {
   bonds: CivicBond[];
   /** Absolute points for the full review cast, indexed by account. */
   reputation: number[];
+  wallet: WalletSnapshot;
+  /** Announced once at the first successful funding check. */
+  directory?: WalletDirectory;
+  /** Selection, disclosure or ruling artifact for the corresponding appeal step. */
+  evidence?: string;
 };
 
 export type FeedRun = {

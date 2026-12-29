@@ -3160,6 +3160,7 @@ describe.skipIf(!runDatabaseTests)("api community poll integration", () => {
   });
 
   it("applies community governance parameters to bonds, privacy, windows, and export metadata", async () => {
+    await appointAppealMember();
     const tunedParameters = {
       proposalBondPc: 120,
       challengeBondPc: 60,
@@ -4394,7 +4395,54 @@ describe.skipIf(!runDatabaseTests)("api community poll integration", () => {
     );
   });
 
+  async function appointAppealMember() {
+    const response = await app.inject({
+      method: "POST", url: "/communities/community-vancouver/appeal-jurors",
+      payload: { actor: "demo-proposer", userId: "demo-resident", grant: true }
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ userId: "demo-resident", appealJuror: true });
+  }
+
+  async function assignIndependentJuror(appealId: string) {
+    for (const jurorId of ["demo-proposer", "demo-curator", "demo-challenger"]) {
+      const rejected = await app.inject({
+        method: "POST", url: `/challenge-appeals/${appealId}/juror-selection`,
+        payload: { selectedBy: jurorId === "demo-curator" ? "demo-proposer" : "demo-curator", jurorId, selectionReason: "Cannot hear this appeal." }
+      });
+      expect(rejected.statusCode).toBe(403);
+      const refused = await app.inject({
+        method: "POST", url: `/challenge-appeals/${appealId}/ruling`,
+        payload: { juror: jurorId, ruling: "Upheld", resolution: "Cannot hear this appeal." }
+      });
+      expect(refused.statusCode).toBe(403);
+    }
+    const selected = await app.inject({
+      method: "POST", url: `/challenge-appeals/${appealId}/juror-selection`,
+      payload: { selectedBy: "demo-curator", jurorId: "demo-resident", selectionReason: "Forward to the next standing juror." }
+    });
+    expect(selected.statusCode).toBe(200);
+    expect(selected.json().selectionArtifact.value).toMatchObject({
+      originalJuror: "demo-curator", jurorId: "demo-resident",
+      ineligibleActors: expect.arrayContaining(["demo-proposer", "demo-curator", "demo-challenger"])
+    });
+    const assignmentId = selected.json().assignment.id;
+    const pending = await app.inject({
+      method: "POST", url: `/challenge-appeals/${appealId}/ruling`,
+      payload: { juror: "demo-resident", ruling: "Upheld", conflictDisclosure: "Skip the separate disclosure.", resolution: "Too soon." }
+    });
+    expect(pending.statusCode).toBe(409);
+    const declared = await app.inject({
+      method: "POST", url: `/juror-assignments/${assignmentId}/conflict-disclosure`,
+      payload: { jurorId: "demo-resident", hasConflict: false, disclosure: "I have no connection to either party or the first ruling." }
+    });
+    expect(declared.statusCode).toBe(200);
+    expect(declared.json().assignment.conflictStatus).toBe("Clear");
+    return { jurorAssignmentId: assignmentId, conflictDisclosureHash: declared.json().assignment.conflictDisclosureHash };
+  }
+
   it("records formal challenge appeals before questions proceed", async () => {
+    await appointAppealMember();
     const created = await app.inject({
       method: "POST",
       url: "/questions",
@@ -4470,15 +4518,23 @@ describe.skipIf(!runDatabaseTests)("api community poll integration", () => {
     });
     expect(selfRuling.statusCode).toBe(403);
 
-    const upheld = await app.inject({
-      method: "POST",
-      url: `/challenge-appeals/${appealId}/ruling`,
-      payload: { juror: "demo-curator", ruling: "Upheld", resolution: "The original rejection stands." }
+    const evidence = await assignIndependentJuror(appealId);
+    const decide = () => app.inject({
+      method: "POST", url: `/challenge-appeals/${appealId}/ruling`,
+      payload: { juror: "demo-resident", ruling: "Upheld", resolution: "The original rejection stands." }
     });
+    const simultaneous = await Promise.all([decide(), decide()]);
+    expect(simultaneous.map(r => r.statusCode).sort()).toEqual([200, 409]);
+    const upheld = simultaneous.find(r => r.statusCode === 200)!;
+    expect(await prisma.reputationEvent.findMany({ where: { sourceId: appealId } })).toEqual([
+      expect.objectContaining({ account: "demo-resident", reason: "JurorService", weight: 2 })
+    ]);
+    expect(await prisma.registryEvent.count({ where: { subjectId: appealBondId, eventType: "BondSettled" } })).toBe(1);
     expect(upheld.statusCode).toBe(200);
     expect(upheld.json().resolutionArtifact.value).toMatchObject({
       artifactKind: "challenge-appeal-resolution",
       schemaVersion: "pc-challenge-appeal-resolution-v1",
+      ...evidence, originalJuror: "demo-curator", juror: "demo-resident",
       ruling: "Upheld"
     });
 
@@ -4553,13 +4609,21 @@ describe.skipIf(!runDatabaseTests)("api community poll integration", () => {
     expect(proposerAppeal.statusCode).toBe(200);
     const proposerAppealId = proposerAppeal.json().appeal.id as string;
 
+    await assignIndependentJuror(proposerAppealId);
     const overturned = await app.inject({
       method: "POST",
       url: `/challenge-appeals/${proposerAppealId}/ruling`,
-      payload: { juror: "demo-curator", ruling: "Overturned", resolution: "Appeal accepted; restore the question to acceptance review." }
+      payload: { juror: "demo-resident", ruling: "Overturned", resolution: "Appeal accepted; restore the question to acceptance review." }
     });
     expect(overturned.statusCode).toBe(200);
     expect(overturned.json().appeal).toMatchObject({ status: "Overturned", resolution: "Appeal accepted; restore the question to acceptance review." });
+    expect(await prisma.bond.findFirst({ where: { challengeAppealId: proposerAppealId } })).toMatchObject({
+      status: "Refunded", refundedPc: 50, slashedPc: 0, treasuryPc: 0
+    });
+    expect(await prisma.reputationEvent.findMany({ where: { sourceId: proposerAppealId } })).toEqual(expect.arrayContaining([
+      expect.objectContaining({ account: "demo-proposer", reason: "SuccessfulAppeal", weight: 2 }),
+      expect.objectContaining({ account: "demo-resident", reason: "JurorService", weight: 2 })
+    ]));
 
     const civicRecord = await app.inject({ method: "GET", url: `/public/questions/${overturnedQuestionId}/civic-record` });
     expect(civicRecord.statusCode).toBe(200);
@@ -4603,6 +4667,7 @@ describe.skipIf(!runDatabaseTests)("api community poll integration", () => {
   });
 
   it("records formal result challenge appeals before finalization", async () => {
+    await appointAppealMember();
     const created = await app.inject({
       method: "POST",
       url: "/questions",
@@ -4658,11 +4723,18 @@ describe.skipIf(!runDatabaseTests)("api community poll integration", () => {
     expect(resultRuling.statusCode).toBe(200);
     expect(resultRuling.json().correctedArtifact).toBeNull();
 
-    const appeal = await app.inject({
+    const file = () => app.inject({
       method: "POST",
       url: `/polls/${pollId}/results/challenges/${resultChallengeId}/appeals`,
       payload: { appellantId: "demo-challenger", appeal: "The tally proof review omitted an input commitment." }
     });
+    const source = { communityId: "community-vancouver", userId: "demo-resident" };
+    await prisma.communityMembershipSource.updateMany({ where: source, data: { status: "Inactive" } });
+    expect((await file()).statusCode).toBe(409);
+    expect(await prisma.challengeAppeal.count({ where: { resultChallengeId } })).toBe(0);
+    expect(await prisma.bond.count({ where: { resultChallengeId, bondType: "Appeal" } })).toBe(0);
+    await prisma.communityMembershipSource.updateMany({ where: source, data: { status: "Active" } });
+    const appeal = await file();
     expect(appeal.statusCode).toBe(200);
     expect(appeal.json().appealArtifact.value).toMatchObject({
       artifactKind: "challenge-appeal",
@@ -4676,10 +4748,11 @@ describe.skipIf(!runDatabaseTests)("api community poll integration", () => {
     expect(blockedFinalize.statusCode).toBe(409);
     expect(blockedFinalize.json().error).toBe("Resolve pending result challenge appeals before finalization");
 
+    await assignIndependentJuror(appealId);
     const appealRuling = await app.inject({
       method: "POST",
       url: `/challenge-appeals/${appealId}/ruling`,
-      payload: { juror: "demo-curator", ruling: "Overturned", resolution: "Appeal accepted; publish a corrected result artifact." }
+      payload: { juror: "demo-resident", ruling: "Overturned", resolution: "Appeal accepted; publish a corrected result artifact." }
     });
     expect(appealRuling.statusCode).toBe(200);
     expect(appealRuling.json().correctedArtifact.value).toMatchObject({

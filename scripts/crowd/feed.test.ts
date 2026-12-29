@@ -4,6 +4,8 @@ import { memberName, topics } from "../../apps/web/src/fictional-feed.ts";
 import { cases, cast, reviewGroups } from "../../apps/web/src/feed-cast.ts";
 import { caseBonds, checkLedger, runCases, schedule } from "./feed-cases.ts";
 import { civicFixture } from "../../e2e/fixtures/feed-fixture.ts";
+import { checkedSettlement } from "../../apps/web/src/feed-wallet-validation.ts";
+import type { CivicEvent } from "../../apps/web/src/feed-types.ts";
 import { measure } from "./metrics.ts";
 import { openPoll } from "./poll.ts";
 import { withSandbox } from "./sandbox.ts";
@@ -43,7 +45,7 @@ test("the cast is distinct from voters and each moderation step has a qualified 
   const people = Array.from({ length: 300 }, (_, index) => memberName(index));
   assert.equal(new Set([...people, ...cast.map(p => p.name)]).size, 300 + cast.length);
   assert.equal(new Set(schedule.map(s => s.event.actor)).size, cast.length);
-  assert.equal(schedule.length, 26);
+  assert.equal(schedule.length, 36);
   const next = cases.map(() => 0);
   for (const [index, { caseId, step, event }] of schedule.entries()) {
     assert.equal(event.at, index);
@@ -59,9 +61,15 @@ test("the cast is distinct from voters and each moderation step has a qualified 
         assert.notEqual(event.actor, spec.steps.find(s => s.op === "Decline")?.actor);
       }
     }
-    if (["Sustained", "Rejected", "Upheld", "Open"].includes(event.op)) assert.equal(event.actor, group.owner);
+    if (["Sustained", "Rejected", "Open", "SelectJuror"].includes(event.op)) assert.equal(event.actor, group.owner);
+    if (["ClearConflict", "Upheld", "Overturned"].includes(event.op)) {
+      assert.equal(event.actor, group.appealJuror);
+      for (const party of spec.steps.filter(s => ["Submit", "Challenge", "Sustained", "BondedAppeal"].includes(s.op))) {
+        assert.notEqual(event.actor, party.actor);
+      }
+    }
   }
-  assert.deepEqual(cases.map(c => c.steps.at(-1)?.op), ["Open", "Open", "Uphold", "Open", "Upheld"]);
+  assert.deepEqual(cases.map(c => c.steps.at(-1)?.op), ["Open", "Open", "Uphold", "Open", "Upheld", "Overturned"]);
 });
 
 test("local bond snapshots strip IDs, reject mismatched parties and reconcile the entire paid appeal", () => {
@@ -108,19 +116,32 @@ test("a failed cast setup cannot publish any scripted activity", async () => {
   assert.equal(emitted, false);
 });
 
-test("all moderation, bond and reputation notices agree with the disposable API", {
+test("all notices agree with the disposable API, original transfer receipts and funded balances", {
   skip: process.env.RUN_CROWD_SANDBOX_TESTS !== "true", timeout: 120_000
 }, async () => {
   await withSandbox(async (origin, signal) => {
     const { request, report } = measure(origin, signal);
     const poll = await openPoll(request);
-    const expected = civicFixture().map(({ ts, ...event }) => ({ kind: "civic", ...event }));
-    let sent = 0;
+    const expected = civicFixture();
+    const sent: CivicEvent[] = [];
     // Start in the past to exercise the real HTTP calls without the spectator pacing.
     await runCases(request, poll.credentialSchemaId, performance.now() - 120_000, signal, async notice => {
-      assert.deepEqual(notice, expected[sent++]);
+      const wanted = expected[sent.length];
+      const { kind, ...event } = notice;
+      assert.equal(kind, "civic");
+      // Contract addresses, block numbers, transaction and artifact hashes
+      // vary by run. Validate those before comparing the independent balances.
+      const checked = checkedSettlement(sent, event.caseId, event.step, event.bonds, notice);
+      assert.ok(checked);
+      assert.deepEqual({ ...event, wallet: { ...event.wallet, block: 0, tx: !!event.wallet.tx },
+        directory: !!event.directory, evidence: !!event.evidence, ts: 0 },
+      { ...wanted, wallet: { ...wanted.wallet, block: 0, tx: !!wanted.wallet.tx },
+        directory: !!wanted.directory, evidence: !!wanted.evidence, ts: 0 });
+      sent.push({ ...event, ts: Date.now() });
     });
-    assert.equal(sent, expected.length);
+    assert.equal(sent.length, expected.length);
+    assert.equal(sent.filter(e => e.wallet.tx).length, 18);
+    assert.equal(sent.filter(e => e.evidence).length, 6);
     assert.equal(report().unexpected, 0);
   });
 });

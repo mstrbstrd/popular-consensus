@@ -1,13 +1,17 @@
 // The feed is a spectator of a disposable local API. It never takes an actor,
-// question, amount or ruling from a browser. PC here is local bond accounting.
+// question, amount or ruling from a browser. Only local test wallets sign.
 import { setTimeout as pause } from "node:timers/promises";
 import { cases, cast, reviewGroups, reviewTerms as rules, type CaseStep } from "../../apps/web/src/feed-cast.ts";
 import type { CivicBond as Bond, CivicEvent } from "../../apps/web/src/feed-types.ts";
 import { check } from "./metrics.ts";
+import { withFeedWallets } from "./feed-wallets.ts";
 import type { Request } from "./poll.ts";
 
 export type CivicNotice = Omit<CivicEvent, "ts"> & { kind: "civic" };
-type Records = { submissionId?: string; questionId?: string; challengeId?: string; appealId?: string };
+type Records = {
+  submissionId?: string; questionId?: string; challengeId?: string; appealId?: string;
+  assignmentId?: string; selection?: string; disclosure?: string; ruling?: string;
+};
 type Setup = { users: string[]; groups: Map<string, string>; credentialSchemaId: string };
 
 function id(value: unknown) {
@@ -23,7 +27,7 @@ async function prepare(call: Request, credentialSchemaId: string): Promise<Setup
     check(user?.id === "user-" + username && user.displayName === name && user.bio === bio && user.reputation === 0, "civic-profile");
     users.push(user.id);
   }
-  for (const [index, { name, owner, moderators, rule }] of reviewGroups.entries()) {
+  for (const [index, { name, owner, moderators, rule, appealJuror }] of reviewGroups.entries()) {
     const actor = users[owner];
     const { community } = await call("group", "/communities", {
       creatorId: actor, name, slug: `review-group-${index}`, description: rule, visibility: "Public", credentialSchemaId
@@ -34,6 +38,7 @@ async function prepare(call: Request, credentialSchemaId: string): Promise<Setup
     const policy = await call("rule", path + "/question-review", { actor, enabled: true, rule });
     check(policy.enabled === true && policy.rule === rule, "civic-rule");
     const members = new Set(cases.flatMap(c => c.steps.filter(s => (s.group ?? c.group) === name).map(s => s.actor)));
+    members.add(appealJuror);
     members.delete(owner);
     for (const member of members) {
       const userId = users[member];
@@ -43,6 +48,8 @@ async function prepare(call: Request, credentialSchemaId: string): Promise<Setup
       const grant = await call("moderator", path + "/question-moderators", { actor, userId, grant: true });
       check(grant.userId === userId && grant.moderator === true, "civic-moderator");
     }
+    const appointed = await call("appoint", path + "/appeal-jurors", { actor, userId: users[appealJuror], grant: true });
+    check(appointed.userId === users[appealJuror] && appointed.appealJuror === true, "civic-appointment");
     const governance = path + "/governance/parameters";
     const proposal = await call("governance", governance + "/proposals", {
       steward: actor, rationale: "Account for every local PC in the fictional bond ledger.", ...rules
@@ -140,11 +147,46 @@ async function perform(call: Request, setup: Setup, refs: Records, caseId: numbe
       refs.appealId = id(appeal.id);
       break;
     }
-    case "Upheld": {
-      const { appeal } = await call("bonded-ruling", `/challenge-appeals/${id(refs.appealId)}/ruling`, {
+    case "SelectJuror": {
+      const groupSpec = reviewGroups.find(g => g.name === group)!;
+      const jurorId = setup.users[groupSpec.appealJuror];
+      const { assignment, selectionArtifact } = await call("assignment", `/challenge-appeals/${id(refs.appealId)}/juror-selection`, {
+        selectedBy: actor, jurorId, selectionReason: detail
+      });
+      const excluded = spec.steps.filter(s => ["Submit", "Challenge", "Sustained", "BondedAppeal"].includes(s.op))
+        .map(s => setup.users[s.actor]);
+      check(assignment?.challengeAppealId === refs.appealId && assignment.jurorId === jurorId &&
+        assignment.selectedBy === actor && assignment.status === "Selected" && assignment.conflictStatus === "PendingDisclosure" &&
+        assignment.selectionHash === selectionArtifact?.hash && !excluded.includes(jurorId) &&
+        excluded.every(user => selectionArtifact.value.ineligibleActors.includes(user)), "civic-selection");
+      refs.assignmentId = id(assignment.id);
+      refs.selection = id(selectionArtifact.hash);
+      break;
+    }
+    case "ClearConflict": {
+      const { assignment, disclosureArtifact } = await call("disclosure", `/juror-assignments/${id(refs.assignmentId)}/conflict-disclosure`, {
+        jurorId: actor, hasConflict: false, disclosure: detail
+      });
+      check(assignment?.id === refs.assignmentId && assignment.jurorId === actor && assignment.status === "Selected" &&
+        assignment.selectionHash === refs.selection && assignment.conflictStatus === "Clear" &&
+        assignment.conflictDisclosureHash === disclosureArtifact?.hash, "civic-disclosure");
+      refs.disclosure = id(disclosureArtifact.hash);
+      break;
+    }
+    case "Upheld":
+    case "Overturned": {
+      const { appeal, resolutionArtifact } = await call("bonded-ruling", `/challenge-appeals/${id(refs.appealId)}/ruling`, {
         juror: actor, ruling: op, resolution: detail
       });
-      check(appeal?.id === refs.appealId && appeal.status === op && appeal.resolvedBy === actor, "civic-bonded-ruling");
+      const proof = resolutionArtifact?.value;
+      const original = setup.users[spec.steps.find(s => s.op === "Sustained")!.actor];
+      check(appeal?.id === refs.appealId && appeal.status === op && appeal.resolvedBy === actor &&
+        actor !== original && proof?.originalJuror === original && proof.juror === actor &&
+        proof.jurorAssignmentId === id(refs.assignmentId) && proof.conflictDisclosureHash === id(refs.disclosure),
+        "civic-bonded-ruling");
+      const { question: saved } = await call("appeal-outcome", question());
+      check(saved?.id === refs.questionId && saved.status === (op === "Overturned" ? "Accepted" : "Rejected"), "civic-appeal-state");
+      refs.ruling = id(resolutionArtifact.hash);
       break;
     }
     case "Open": {
@@ -203,30 +245,40 @@ export async function runCases(call: Request, credentialSchemaId: string, start:
   const setup = await prepare(call, credentialSchemaId);
   const refs = cases.map((): Records => ({}));
   const expected = cast.map(() => 0);
-  for (const { caseId, step, event } of schedule) {
-    await pause(Math.max(0, start + event.at * 3700 - performance.now()), undefined, { signal });
-    const record = refs[caseId], spec = cases[caseId];
-    await perform(call, setup, record, caseId, step);
-    const [{ bonds: all }, { users }, { totals: scores }] = await Promise.all([
-      call("bonds", "/registry/bonds"), call("profiles", "/users"), call("reputation", "/reputation/events")
-    ]);
-    const registered = new Set(refs.map(r => r.questionId).filter(Boolean));
-    check(all.every((b: any) => !setup.users.includes(b.owner) || registered.has(b.questionId)), "civic-unpublished-bond");
-    const bonds = caseBonds(all, setup.users, record, spec.steps);
-    if (record.questionId) {
-      const group = id(setup.groups.get(event.group ?? spec.group));
-      const ledger = await call("ledger", `/communities/${group}/treasury/ledger?questionId=${record.questionId}`);
-      check(ledger.communityId === group, "civic-ledger-scope");
-      checkLedger(ledger.totals, bonds, setup.users, step === spec.steps.length - 1);
+  await withFeedWallets(signal, async wallets => {
+    for (const { caseId, step, event } of schedule) {
+      await pause(Math.max(0, start + event.at * 2900 - performance.now()), undefined, { signal });
+      const record = refs[caseId], spec = cases[caseId];
+      let reputation: number[] = [];
+      const { bonds, wallet } = await wallets.step(caseId, step, async () => {
+        await perform(call, setup, record, caseId, step);
+        const [{ bonds: all }, { users }, { totals: scores }] = await Promise.all([
+          call("bonds", "/registry/bonds"), call("profiles", "/users"), call("reputation", "/reputation/events")
+        ]);
+        const registered = new Set(refs.map(r => r.questionId).filter(Boolean));
+        check(all.every((b: any) => !setup.users.includes(b.owner) || registered.has(b.questionId)), "civic-unpublished-bond");
+        const bonds = caseBonds(all, setup.users, record, spec.steps);
+        if (record.questionId) {
+          const group = id(setup.groups.get(event.group ?? spec.group));
+          const ledger = await call("ledger", `/communities/${group}/treasury/ledger?questionId=${record.questionId}`);
+          check(ledger.communityId === group, "civic-ledger-scope");
+          checkLedger(ledger.totals, bonds, setup.users, step === spec.steps.length - 1);
+        }
+        if (["Sustained", "Rejected", "Open", "Upheld", "Overturned"].includes(event.op)) expected[event.actor] += rules.jurorRewardWeight;
+        if (event.op === "Sustained") expected[bonds.find(b => b.type === "Challenge")!.account] += rules.successfulChallengeReputation;
+        if (event.op === "Overturned") expected[spec.steps[0].actor] += rules.acceptedAmendmentReputation;
+        reputation = setup.users.map((account, index) => {
+          const profile = users.find((u: any) => u.id === account);
+          check(profile?.displayName === cast[index].name && profile.reputation === expected[index] &&
+            (scores[account] ?? 0) === profile.reputation, "civic-reputation");
+          return profile.reputation;
+        });
+        return bonds;
+      });
+      const evidence = event.op === "SelectJuror" ? record.selection : event.op === "ClearConflict" ? record.disclosure :
+        event.op === "Upheld" || event.op === "Overturned" ? record.ruling : undefined;
+      await send({ kind: "civic", caseId, step, bonds, reputation, wallet,
+        ...(event.at === 0 && { directory: wallets.info }), ...(evidence && { evidence }) });
     }
-    if (["Sustained", "Rejected", "Open", "Upheld"].includes(event.op)) expected[event.actor] += rules.jurorRewardWeight;
-    if (event.op === "Sustained") expected[bonds.find(b => b.type === "Challenge")!.account] += rules.successfulChallengeReputation;
-    const reputation = setup.users.map((account, index) => {
-      const profile = users.find((u: any) => u.id === account);
-      check(profile?.displayName === cast[index].name && profile.reputation === expected[index] &&
-        (scores[account] ?? 0) === profile.reputation, "civic-reputation");
-      return profile.reputation;
-    });
-    await send({ kind: "civic", caseId, step, bonds, reputation });
-  }
+  });
 }

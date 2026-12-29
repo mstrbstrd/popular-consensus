@@ -1,5 +1,5 @@
-// Local spectator feed. Only script indexes and verified local bond and
-// reputation figures leave this process before the three final counts pass.
+// Local spectator feed. Only fictional indexes, checked test-wallet and
+// review records and reputation leave before the final counts pass.
 import { randomInt, randomUUID } from "node:crypto";
 import { setTimeout as pause } from "node:timers/promises";
 import { pathToFileURL } from "node:url";

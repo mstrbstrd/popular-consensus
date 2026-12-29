@@ -217,8 +217,22 @@ model CommunityMember {
   createdAt   DateTime    @default(now())
   community   Community   @relation(fields: [communityId], references: [id])
   user        UserAccount @relation(fields: [userId], references: [id])
+  appealJuror AppealJuror?
 
   @@unique([communityId, userId])
+}
+
+// Standing appointment for bonded appeals only. Membership and the
+// appointment must both be active at selection, disclosure and ruling.
+model AppealJuror {
+  communityId String
+  userId      String
+  appointedBy String
+  appointedAt DateTime @default(now())
+  membership  CommunityMember @relation(fields: [communityId, userId], references: [communityId, userId], onDelete: Cascade)
+
+  @@id([communityId, userId])
+  @@index([communityId, appointedAt])
 }
 
 model CommunityMembershipSource {

@@ -12,7 +12,7 @@ type Change =
   | { action: "Appeal" | "Uphold" | "Reopen"; reason: string }
   | { action: "Decline" | "Suggest"; reason: string; code: NonNullable<Submission["code"]>; destinationId?: string }
   | { enabled: boolean; rule: string }
-  | { userId: string; grant: boolean };
+  | { userId: string; grant: boolean; position: "moderator" | "appealJuror" };
 type Write = (id: string, change: Change) => Promise<void>;
 
 const storageKey = "pc.question-review.practice.1";
@@ -99,7 +99,7 @@ function rehearse(board: ReviewBoard, id: string, change: Change, role: Role) {
   } else {
     const group = next.groups.find(g => g.id === id)!;
     if ("enabled" in change) Object.assign(group, change);
-    else group.members.find(m => m.id === change.userId)!.moderator = change.grant;
+    else if (change.position === "moderator") group.members.find(m => m.id === change.userId)!.moderator = change.grant;
   }
   return next;
 }
@@ -124,12 +124,15 @@ function path(id: string, change: Change) {
     if (change.action === "Reopen" || change.action === "Uphold") return base + "/appeal-decision";
     return base + (change.action === "Redirect" || change.action === "Withdraw" ? "/response" : "/decision");
   }
-  return "/communities/" + encodeURIComponent(id) + ("enabled" in change ? "/question-review" : "/question-moderators");
+  const group = "/communities/" + encodeURIComponent(id);
+  if ("enabled" in change) return group + "/question-review";
+  return group + (change.position === "appealJuror" ? "/appeal-jurors" : "/question-moderators");
 }
 
-function Settings({ group, write }: { group: ReviewGroup; write: Write }) {
+function Settings({ group, write, practice }: { group: ReviewGroup; write: Write; practice: boolean }) {
   const [enabled, setEnabled] = useState(group.enabled);
   const [rule, setRule] = useState(group.rule);
+  const candidates = group.members.filter(member => typeof member.appealJuror === "boolean");
   return (
     <details className="qr-settings">
       <summary><Settings2 size={17} /> Group settings</summary>
@@ -150,11 +153,26 @@ function Settings({ group, write }: { group: ReviewGroup; write: Write }) {
         <div key={member.id} className="qr-member">
           <b>{member.displayName}</b>
           <button type="button" aria-label={(member.moderator ? "Remove " : "Appoint ") + member.displayName}
-            onClick={() => void write(group.id, { userId: member.id, grant: !member.moderator })}>
+            onClick={() => void write(group.id, { userId: member.id, grant: !member.moderator, position: "moderator" })}>
             {member.moderator ? "Remove" : "Appoint"}
           </button>
         </div>
       ))}
+      {!practice && (candidates.length > 0 || !group.members.length) && <section className="qr-jurors" aria-label="Standing appeal jurors">
+        <h3>Standing appeal jurors</h3>
+        <p>Appoint members before a challenge starts. Its bonded appeal goes to the earliest eligible appointee. The original juror and the parties cannot decide it. The new juror must confirm they have no conflict.</p>
+        <p>This role grants no question moderation powers. Removing a juror ends their pending assignments.</p>
+        {!candidates.length && <p>Invite a direct member to make an appointment.</p>}
+        {candidates.map(member => (
+          <div key={member.id} className="qr-member">
+            <b>{member.displayName}</b>
+            <button type="button" aria-label={(member.appealJuror ? "Remove juror " : "Appoint juror ") + member.displayName}
+              onClick={() => void write(group.id, { userId: member.id, grant: !member.appealJuror, position: "appealJuror" })}>
+              {member.appealJuror ? "Remove juror" : "Appoint juror"}
+            </button>
+          </div>
+        ))}
+      </section>}
     </details>
   );
 }
@@ -383,7 +401,8 @@ export function Moderation({ practice, initialSection }: { practice: boolean; in
     try {
       if (practice) setPractice(rehearse(board, id, change, role));
       else {
-        const payload = "action" in change && change.action === "Appeal" ? { actor, reason: change.reason } : { actor, ...change };
+        const payload = "userId" in change ? { actor, userId: change.userId, grant: change.grant } :
+          "action" in change && change.action === "Appeal" ? { actor, reason: change.reason } : { actor, ...change };
         await request(path(id, change), payload);
         if (token !== revision.current) return;
         const updated = await request<ReviewBoard>("/question-reviews?userId=" + encodeURIComponent(actor));
@@ -391,7 +410,8 @@ export function Moderation({ practice, initialSection }: { practice: boolean; in
         setBoard(updated);
       }
       setNotice("action" in change ? feedback[change.action] :
-        "enabled" in change ? "Group settings saved." : "Question moderators updated.");
+        "enabled" in change ? "Group settings saved." : change.position === "moderator" ? "Question moderators updated." :
+        change.grant ? "Appeal juror appointed for future challenges." : "Appeal juror removed.");
     } catch (e) {
       if (token !== revision.current) return;
       if (e instanceof Error && e.message === "SignIn") { setSignedOut(true); setBoard(null); }
@@ -467,7 +487,7 @@ export function Moderation({ practice, initialSection }: { practice: boolean; in
           {group && <div className="qr-rule">
             <b><ScrollText size={16} /> {group.enabled ? "Group rule" : "New questions skip review"}</b>
             {group.rule && <p>{group.rule}</p>}
-            {owns && <Settings key={group.id + group.rule + group.enabled} group={group} write={write} />}
+            {owns && <Settings key={group.id + group.rule + group.enabled} group={group} write={write} practice={practice} />}
           </div>}
           {error && <p className="qr-error" role="alert">{error}</p>}
           {notice && <p className="qr-success" role="status">{notice}</p>}

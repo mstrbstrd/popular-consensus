@@ -106,6 +106,7 @@ test("owners can set a rule and manage question moderators in one group", async 
   await role(page, "Owner");
   const settings = page.getByText("Group settings", { exact: true });
   await settings.click();
+  await expect(page.getByRole("region", { name: "Standing appeal jurors" })).toHaveCount(0);
   await page.getByLabel("Public group rule").fill("");
   await expect(page.getByRole("button", { name: "Save settings" })).toBeDisabled();
   await page.getByLabel("Public group rule").fill("Questions about books and reading.");
@@ -119,6 +120,54 @@ test("owners can set a rule and manage question moderators in one group", async 
   await expect(page.getByRole("button", { name: /Library Friends/ })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /Picnic Club/ })).toBeVisible();
   await expect(question(page)).toHaveCount(0);
+});
+
+test("a group owner can appoint and revoke standing appeal jurors separately from question moderators", async ({ page, baseURL }) => {
+  await page.setViewportSize({ width: 360, height: 820 });
+  const member = { id: "mira", displayName: "Mira Chen", moderator: false, appealJuror: false };
+  const board: ReviewBoard = {
+    groups: [{ id: "club", name: "Reading Club", role: "Owner", enabled: true, rule: "Books", members: [member] }],
+    submissions: [], destinations: []
+  };
+  const headers = {
+    "access-control-allow-origin": new URL(baseURL!).origin,
+    "access-control-allow-credentials": "true",
+    "access-control-allow-headers": "content-type"
+  };
+  const writes: unknown[] = [];
+  await page.route("**/auth/session", route => route.fulfill({ headers, json: { user: { id: "owner" } } }));
+  await page.route("**/question-reviews?*", route => route.fulfill({ headers, json: board }));
+  await page.route(/\/communities\/club\/(appeal-jurors|question-moderators)$/, route => {
+    const request = route.request();
+    if (request.method() !== "POST") return route.fulfill({ headers });
+    const resource = new URL(request.url()).pathname.split("/").at(-1);
+    const payload = request.postDataJSON();
+    writes.push([resource, payload]);
+    const field = resource === "appeal-jurors" ? "appealJuror" : "moderator";
+    member[field] = payload.grant;
+    return route.fulfill({ headers, json: { userId: member.id, [field]: payload.grant } });
+  });
+  await page.goto("/moderation?group=club");
+  await page.getByText("Group settings", { exact: true }).click();
+  const jurors = page.getByRole("region", { name: "Standing appeal jurors" });
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await expect(jurors).toContainText("earliest eligible appointee");
+  await expect(jurors).toContainText("no conflict");
+  await button("Appoint juror Mira Chen").click();
+  await expect(page.getByRole("status")).toContainText("appointed for future challenges");
+  await expect(button("Remove juror Mira Chen")).toBeVisible();
+  await button("Appoint Mira Chen").click();
+  await expect(button("Remove Mira Chen")).toBeVisible();
+  await button("Remove juror Mira Chen").click();
+  await expect(button("Appoint juror Mira Chen")).toBeVisible();
+  await expect(button("Remove Mira Chen")).toBeVisible();
+  expect(writes).toEqual([
+    ["appeal-jurors", { actor: "owner", userId: "mira", grant: true }],
+    ["question-moderators", { actor: "owner", userId: "mira", grant: true }],
+    ["appeal-jurors", { actor: "owner", userId: "mira", grant: false }]
+  ]);
+  expect(await jurors.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  expect(await page.evaluate(() => JSON.stringify(sessionStorage))).not.toContain(member.displayName);
 });
 
 test("a live reviewer never decides their own case and logout removes all queue content", async ({ page, baseURL }) => {
@@ -141,6 +190,7 @@ test("a live reviewer never decides their own case and logout removes all queue 
   await page.route("**/question-reviews?*", route => route.fulfill({ headers, json: board }));
   await page.goto("/moderation?group=club");
   await expect(page.getByText("A second question")).toBeVisible();
+  await expect(page.getByText("Group settings", { exact: true })).toHaveCount(0);
   await expect(page.getByText(draft.title)).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Suggest another group" })).toHaveCount(0);
   await page.getByRole("button", { name: "My questions" }).click();

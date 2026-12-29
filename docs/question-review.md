@@ -65,6 +65,29 @@ decisions. A challenge against a published entry follows the separate
 bonded registry process. Discuss retention, reviewer availability and review
 of later edits before a real pilot.
 
+## Standing appeal jurors
+
+In a signed-in group’s **Group settings**, owners can appoint active
+direct members under **Standing appeal jurors**. Appoint more than one
+so a second person can take over after a recusal. This role grants no
+editorial powers. The browser’s practice queue covers free editorial
+appeals. For a demonstration of the bonded flow, use the
+[live feed](resilience.md#live-votes-and-comments) and choose **Appeals**.
+
+For a question or result challenge, the API requires a standing appointment
+that predates the challenge. It excludes the first juror, parties and
+anyone who declared a conflict. A curator can request only the earliest
+eligible appointment, with a user ID tie break. The assigned juror must
+disclose conflicts before ruling. The server checks eligibility again at
+settlement. Revoking an appointment withdraws its pending assignments.
+
+If no eligible juror exists, a new bonded filing fails with HTTP 409
+before the API takes the bond. Later appointments cannot hear earlier
+challenges. Existing appeals without a qualifying reviewer stay on hold,
+including cases where the last eligible appointee withdraws. A fallback
+or migration policy remains open. The local demonstration does not
+establish separate real-world control of these identities.
+
 The launcher uses a development API that supports fictional accounts without
 credentials. Use fictional data. Registered accounts need a valid session
 for review. The separate practice role selector does not grant account access.

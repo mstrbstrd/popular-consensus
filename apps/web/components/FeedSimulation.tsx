@@ -155,11 +155,11 @@ export function FeedControls({ demo }: { demo: Demo }) {
         <div className="feed-sim-status">
           <span role="status" className={busy && !error ? "broadcasting" : ""}>{status}</span>
           <b>{votes} votes</b><b>{comments} comments</b>
-          {run.civic && <b>{run.civic.length} review actions</b>}
+          {run.civic && <b>{run.civic.length} review {run.civic.length === 1 ? "action" : "actions"}</b>}
         </div>
-        <p>Fictional accounts and local PC only. Ballot choices stay hidden. Your saved polls are separate.</p>
+        <p>Fictional accounts and funded test wallets on a local chain. Ballot choices stay off the feed.</p>
       </> :
-        <p>{enabled ? "Watch moderators review questions, authors appeal and 300 neighbours vote in a two-minute simulation." :
+        <p>{enabled ? "Watch 300 neighbours vote while jurors review appeals and wallets settle PC bonds in a two-minute simulation." :
           visible && enabled === false ? "Start the local demo to watch simulated people vote and comment here." :
           "Ask something silly or weigh in on a local issue. Use made-up details in this demo."}</p>}
       {error && <p className="feed-sim-alert" role="alert">Updates interrupted. Reconnecting to the local feed…</p>}
@@ -204,7 +204,7 @@ export function FeedActivity({ run, onReview }: { run: FeedRun; onReview: (caseI
           const item = cases[event.caseId], step = item.steps[event.step];
           return <li key={step.at}><a href="#live-reviews" onClick={() => onReview(event.caseId)}>
             <CastFace account={step.actor} />
-            <span><b>{cast[step.actor].name}</b> {step.action.toLowerCase()}
+            <span><b>{cast[step.actor].name}</b> {step.action[0].toLowerCase() + step.action.slice(1)}
               <em>{item.title}</em>
               <small>{step.group ?? item.group} · <Stamp ts={event.ts} /></small>
             </span>

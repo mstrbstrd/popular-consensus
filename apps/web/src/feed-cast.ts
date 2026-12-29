@@ -11,16 +11,19 @@ export const cast: readonly { name: string; role: string; bio: string }[] = [
   { name: "Ivy Fox", role: "Moderator", bio: "Reviews programme ideas for the Festival Crew." },
   { name: "Dion Scott", role: "Challenger", bio: "Checks who pays for park improvements and who benefits." },
   { name: "Nell James", role: "Sceptic", bio: "Reads every proposal for fine print that might restrict access." },
-  { name: "Jo Avery", role: "Owner and juror", bio: "Runs the Park Council registry and rules on challenges and bonded appeals." },
-  { name: "Sam Ortega", role: "Group owner", bio: "Opens Festival Crew questions for a vote after review." }
+  { name: "Jo Avery", role: "Owner and juror", bio: "Rules on Park Council challenges. Cannot decide an appeal of that ruling." },
+  { name: "Sam Ortega", role: "Group owner", bio: "Opens Festival Crew questions for a vote after review." },
+  { name: "Mira Chen", role: "Appeal juror", bio: "Appointed before the challenge. Checks for conflicts before reviewing the ruling and evidence." },
+  { name: "Inez Cole", role: "Swap organiser", bio: "Collects costumes for a free exchange at the festival." }
 ];
-const [ada, felix, toby, sana, rex, robin, ana, ivy, dion, nell, jo, sam] = cast.map((_, index) => index);
+const [ada, felix, toby, sana, rex, robin, ana, ivy, dion, nell, jo, sam, mira, inez] = cast.map((_, index) => index);
 const park = "Park Council", festival = "Festival Crew";
+export const openingPc = 150;
 
 export const reviewGroups = [
-  { name: park, owner: jo, moderators: [robin, ana],
+  { name: park, owner: jo, appealJuror: mira, moderators: [robin, ana],
     rule: "Ask for a specific change to park facilities or hours. No sales pitches. Send festival ideas to the Festival Crew." },
-  { name: festival, owner: sam, moderators: [ivy],
+  { name: festival, owner: sam, appealJuror: mira, moderators: [ivy],
     rule: "Suggest a family-friendly activity for this year’s festival. Give a time and location." }
 ];
 
@@ -29,13 +32,13 @@ export const reviewGroups = [
 export const reviewTerms = {
   proposalBondPc: 100, challengeBondPc: 50, appealBondPc: 5, protocolFeePc: 5,
   successfulChallengeRewardPc: 95, failedChallengeProposerRewardPc: 45,
-  jurorRewardWeight: 2, successfulChallengeReputation: 5
+  jurorRewardWeight: 2, successfulChallengeReputation: 5, acceptedAmendmentReputation: 2
 } as const;
 
 export type CaseStep = {
   at: number;
   op: "Submit" | "Suggest" | "Redirect" | "Decline" | "Appeal" | "Uphold" | "Reopen" | "Publish" |
-      "Challenge" | "Sustained" | "Rejected" | "BondedAppeal" | "Upheld" | "Open";
+      "Challenge" | "Sustained" | "Rejected" | "BondedAppeal" | "SelectJuror" | "ClearConflict" | "Upheld" | "Overturned" | "Open";
   actor: number;
   action: string;
   stage: string;
@@ -100,13 +103,13 @@ export const cases: readonly FeedCase[] = [
         detail: "I’m asking to change the splash pad hours. Kids can still play and make noise." },
       { at: 17, op: "Reopen", actor: ana, action: "Overturned the decline", stage: "Reopened",
         detail: "The original proposal changes equipment hours, which falls under our rule. I’ve reopened it." },
-      { at: 19, op: "Publish", actor: ana, action: "Approved the question", stage: "In registry",
+      { at: 21, op: "Publish", actor: ana, action: "Approved the question", stage: "In registry",
         detail: "The draft gives the exact hours and says which facilities stay open." },
-      { at: 21, op: "Challenge", actor: nell, action: "Challenged the wording", stage: "Challenged",
+      { at: 24, op: "Challenge", actor: nell, action: "Challenged the wording", stage: "Challenged",
         detail: "The title suggests a park-wide quiet hour. Families might think the gates close until 10." },
-      { at: 23, op: "Rejected", actor: jo, action: "Rejected the challenge", stage: "Accepted",
+      { at: 27, op: "Rejected", actor: jo, action: "Rejected the challenge", stage: "Accepted",
         detail: "The first sentence names the splash pad. The next one confirms the park stays open." },
-      { at: 25, op: "Open", actor: jo, action: "Opened the poll", stage: "Open",
+      { at: 34, op: "Open", actor: jo, action: "Opened the poll", stage: "Open",
         detail: "Sana’s question is open for voting. Her proposal bond has been returned." }
     ]
   },
@@ -117,14 +120,38 @@ export const cases: readonly FeedCase[] = [
         detail: "Bluecup will install a bottle refill station at no cost. There’s no commercial sponsor." },
       { at: 15, op: "Publish", actor: robin, action: "Approved the question", stage: "In registry",
         detail: "The proposal names a facility and a location. Rex reports no sponsorship." },
-      { at: 18, op: "Challenge", actor: dion, action: "Challenged the disclosure", stage: "Challenged",
+      { at: 19, op: "Challenge", actor: dion, action: "Challenged the disclosure", stage: "Challenged",
         detail: "Bluecup’s offer gives it exclusive ad space at the gate for two years. Rex left that out." },
-      { at: 20, op: "Sustained", actor: jo, action: "Sustained the challenge", stage: "Rejected",
+      { at: 22, op: "Sustained", actor: jo, action: "Sustained the challenge", stage: "Rejected",
         detail: "The ad rights are payment for the station. The disclosure says there’s no such agreement." },
-      { at: 22, op: "BondedAppeal", actor: rex, action: "Filed a bonded appeal", stage: "TCR appeal",
+      { at: 25, op: "BondedAppeal", actor: rex, action: "Filed a bonded appeal", stage: "TCR appeal",
         detail: "Bluecup only wants its logo on the gate. The park still pays nothing." },
-      { at: 24, op: "Upheld", actor: jo, action: "Upheld the ruling", stage: "Ruling upheld",
-        detail: "Exclusive space for a logo is still advertising. The proposal stays out of the registry." }
+      { at: 29, op: "SelectJuror", actor: jo, action: "Referred the appeal to Mira Chen", stage: "Juror assigned",
+        detail: "I made the first ruling, so I can’t hear the appeal. Mira was on the appeals roster before the challenge." },
+      { at: 31, op: "ClearConflict", actor: mira, action: "Filed a conflict disclosure", stage: "Appeal review",
+        detail: "I have no connection to Bluecup or to either party. I took no part in the original decision." },
+      { at: 33, op: "Upheld", actor: mira, action: "Upheld the ruling", stage: "Ruling upheld",
+        detail: "I reviewed the offer and Rex’s appeal. Two years of exclusive ad space contradicts the disclosure. The proposal stays out." }
+    ]
+  },
+  {
+    title: "Should we host a free costume swap on Saturday?", group: festival, challengeReason: "Spam", steps: [
+      { at: 18, op: "Submit", actor: inez, action: "Submitted a question", stage: "In review",
+        detail: "Bring a costume to the east tent at 2 pm and take one home. No fee or purchase needed." },
+      { at: 20, op: "Publish", actor: ivy, action: "Approved the question", stage: "In registry",
+        detail: "The east tent is available. Families could reuse costumes for the parade." },
+      { at: 23, op: "Challenge", actor: nell, action: "Reported a duplicate", stage: "Challenged",
+        detail: "The festival already has a costume drive. Are we asking people to approve the same event twice?" },
+      { at: 26, op: "Sustained", actor: sam, action: "Sustained the challenge", stage: "Rejected",
+        detail: "The costume drive is also at the east tent. I’m treating this as a duplicate." },
+      { at: 28, op: "BondedAppeal", actor: inez, action: "Filed a bonded appeal", stage: "TCR appeal",
+        detail: "The drive collects donations on Friday. This is a Saturday swap where families trade costumes." },
+      { at: 30, op: "SelectJuror", actor: sam, action: "Referred the appeal to Mira Chen", stage: "Juror assigned",
+        detail: "I ruled on the duplicate claim. The group’s standing appeal juror will check the two event listings." },
+      { at: 32, op: "ClearConflict", actor: mira, action: "Filed a conflict disclosure", stage: "Appeal review",
+        detail: "I did not organise either event, represent either party or decide the original challenge." },
+      { at: 35, op: "Overturned", actor: mira, action: "Overturned the ruling", stage: "Appeal won",
+        detail: "The drive and swap are on different days and serve different purposes. I’ve restored the proposal to acceptance review." }
     ]
   }
 ];
