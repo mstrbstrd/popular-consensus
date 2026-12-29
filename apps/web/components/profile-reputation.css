@@ -1,0 +1,54 @@
+.profile-reputation {
+  grid-column: 1 / -1;
+  max-width: 56ch;
+  min-width: 0;
+}
+
+.profile-identity .profile-reputation {
+  margin-top: 10px;
+}
+
+.profile-reputation summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 6px 10px;
+  border: 1px solid #b9e6f8;
+  border-radius: 16px;
+  background: #f0faff;
+  color: var(--cyan-ink);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.profile-reputation summary::-webkit-details-marker {
+  display: none;
+}
+
+.profile-reputation summary strong {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.profile-reputation summary:hover {
+  border-color: var(--cyan-ink);
+}
+
+.profile-reputation[open] summary svg:last-child {
+  transform: rotate(180deg);
+}
+
+.profile-reputation p {
+  padding-top: 8px;
+  font-size: 14px;
+}
+
+@media (min-width: 561px) {
+  .social-profile .profile-metrics.compact {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+  }
+}

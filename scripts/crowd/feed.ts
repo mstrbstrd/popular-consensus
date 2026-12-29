@@ -1,9 +1,10 @@
-// A local-only spectator feed. Only fictional participant and comment indexes
-// leave this process before the three final counts have been checked.
+// Local spectator feed. Only script indexes and verified local bond and
+// reputation figures leave this process before the three final counts pass.
 import { randomInt, randomUUID } from "node:crypto";
 import { setTimeout as pause } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { memberName, topics } from "../../apps/web/src/fictional-feed.ts";
+import { runCases, type CivicNotice } from "./feed-cases.ts";
 import { check, CheckFailed, measure } from "./metrics.ts";
 import { visit } from "./participants.ts";
 import { audit } from "./plan.ts";
@@ -12,6 +13,7 @@ import { connectProgress } from "./progress.ts";
 import { withSandbox } from "./sandbox.ts";
 
 type Notice =
+  | CivicNotice
   | { kind: "open"; topic: number }
   | { kind: "vote"; topic: number; person: number }
   | { kind: "comment"; topic: number; person: number; line: number }
@@ -113,7 +115,10 @@ async function run() {
     }
     const start = performance.now();
     try {
-      const results = await Promise.all(polls.map((poll, topic) => runThread(request, poll, topic, start, stop)));
+      const [results] = await Promise.all([
+        Promise.all(polls.map((poll, topic) => runThread(request, poll, topic, start, stop))),
+        runCases(request, polls[0].credentialSchemaId, start, stop, send)
+      ]);
       const { counts } = await request("final", "/__crowd");
       check(counts?.ballots === 300 && counts.ballotAcceptedEvents === 300 && counts.participationReceipts === 0, "stored-once");
       return results;

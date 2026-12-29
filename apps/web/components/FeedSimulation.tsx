@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { BookOpen, Check, ChevronDown, ChevronUp, MessageCircle, Pizza, Radio, ShieldCheck, Square, Vote, Wrench } from "lucide-react";
 import { memberName, topics } from "../src/fictional-feed";
+import { cases, cast } from "../src/feed-cast";
+import { CivicFeed, CastFace } from "./CivicFeed";
 import type { FeedEvent, FeedRun, FeedState } from "../src/feed-types";
 import "./feed-simulation.css";
 
@@ -14,6 +16,7 @@ export function useFeedSimulation(onFeed: boolean, focus: boolean) {
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [run, setRun] = useState<FeedRun | null>(null);
   const [visible, setVisible] = useState(focus);
+  const [review, setReview] = useState<{ runId: string; caseId: number } | null>(null);
   const [error, setError] = useState(false);
   const [pending, setPending] = useState(false);
   const latest = useRef<FeedRun | null>(null);
@@ -32,7 +35,7 @@ export function useFeedSimulation(onFeed: boolean, focus: boolean) {
     const controller = new AbortController();
     request.current = controller;
     const cursor = !writing && previous ? "?" + new URLSearchParams({
-      id: previous.id, from: String(previous.events.length)
+      id: previous.id, from: String(previous.events.length), civicFrom: String(previous.civic?.length ?? 0)
     }) : "";
     const timer = setTimeout(() => controller.abort(), 7000);
     try {
@@ -56,12 +59,21 @@ export function useFeedSimulation(onFeed: boolean, focus: boolean) {
         next.events = previous.events.concat(next.events);
         next.offset = 0;
       }
+      if (next?.civicOffset) {
+        if (!previous?.civic || previous.id !== next.id || next.civicOffset !== previous.civic.length || !next.civic) {
+          latest.current = null;
+          throw new Error();
+        }
+        next.civic = previous.civic.concat(next.civic);
+        next.civicOffset = 0;
+      }
       latest.current = next;
       if (next && active(next) && next.id !== hidden.current) setVisible(true);
       setEnabled(true);
       setError(false);
       if (writing || next?.id !== previous?.id || next?.events.length !== previous?.events.length ||
-          next?.status !== previous?.status || next?.opened.length !== previous?.opened.length) setRun(next);
+          next?.status !== previous?.status || next?.opened.length !== previous?.opened.length ||
+          next?.civic?.length !== previous?.civic?.length) setRun(next);
     } catch {
       if (request.current === controller) setError(true);
     } finally {
@@ -86,10 +98,12 @@ export function useFeedSimulation(onFeed: boolean, focus: boolean) {
     const refresh = () => { if (!document.hidden) void sync("GET"); };
     void poll();
     document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("online", refresh);
     return () => {
       closed = true;
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("online", refresh);
       request.current?.abort();
       request.current = null;
     };
@@ -97,6 +111,8 @@ export function useFeedSimulation(onFeed: boolean, focus: boolean) {
 
   return {
     enabled, run, visible, error, busy, pending,
+    review: run?.id === review?.runId ? review : null,
+    focusReview: (caseId: number) => run && setReview({ runId: run.id, caseId }),
     show: () => { hidden.current = ""; setVisible(true); },
     hide: () => { hidden.current = run?.id ?? ""; setVisible(false); },
     start: () => void sync("POST"), stop: () => void sync("DELETE")
@@ -139,10 +155,11 @@ export function FeedControls({ demo }: { demo: Demo }) {
         <div className="feed-sim-status">
           <span role="status" className={busy && !error ? "broadcasting" : ""}>{status}</span>
           <b>{votes} votes</b><b>{comments} comments</b>
+          {run.civic && <b>{run.civic.length} review actions</b>}
         </div>
-        <p>Fictional people share that they voted. Their answers stay hidden. Your saved polls are separate.</p>
+        <p>Fictional accounts and local PC only. Ballot choices stay hidden. Your saved polls are separate.</p>
       </> :
-        <p>{enabled ? "Watch 300 fictional neighbours vote and comment on three polls in about two minutes." :
+        <p>{enabled ? "Watch moderators review questions, authors appeal and 300 neighbours vote in a two-minute simulation." :
           visible && enabled === false ? "Start the local demo to watch simulated people vote and comment here." :
           "Ask something silly or weigh in on a local issue. Use made-up details in this demo."}</p>}
       {error && <p className="feed-sim-alert" role="alert">Updates interrupted. Reconnecting to the local feed…</p>}
@@ -169,17 +186,31 @@ function note(event: FeedEvent) {
   return topics[event.topic].comments[event.line!];
 }
 
-export function FeedActivity({ run }: { run: FeedRun }) {
-  const [commentsOnly, setCommentsOnly] = useState(false);
-  const recent = (commentsOnly ? run.events.filter(e => e.kind === "comment") : run.events).slice(-6).reverse();
+export function FeedActivity({ run, onReview }: { run: FeedRun; onReview: (caseId: number) => void }) {
+  const [filter, setFilter] = useState("All activity");
+  const recent = [
+    ...(filter === "Reviews" ? [] : run.events.filter(e => filter !== "Comments" || e.kind === "comment")),
+    ...(filter === "Comments" ? [] : run.civic ?? [])
+  ].sort((a, b) => b.ts - a.ts).slice(0, 6);
   return (
     <section className="feed-sim-activity panel" aria-label="Recent simulated activity">
       <h2>{active(run) ? "Happening now" : "Recent activity"}</h2>
       <div className="feed-sim-filter">
-        <button type="button" aria-pressed={!commentsOnly} onClick={() => setCommentsOnly(false)}>All activity</button>
-        <button type="button" aria-pressed={commentsOnly} onClick={() => setCommentsOnly(true)}>Comments</button>
+        {["All activity", "Comments", ...(run.civic ? ["Reviews"] : [])].map(label =>
+          <button type="button" key={label} aria-pressed={filter === label} onClick={() => setFilter(label)}>{label}</button>)}
       </div>
-      <ol>{recent.map(event => (
+      <ol>{recent.map(event => {
+        if ("caseId" in event) {
+          const item = cases[event.caseId], step = item.steps[event.step];
+          return <li key={step.at}><a href="#live-reviews" onClick={() => onReview(event.caseId)}>
+            <CastFace account={step.actor} />
+            <span><b>{cast[step.actor].name}</b> {step.action.toLowerCase()}
+              <em>{item.title}</em>
+              <small>{step.group ?? item.group} · <Stamp ts={event.ts} /></small>
+            </span>
+          </a></li>;
+        }
+        return (
         <li key={event.kind + event.person}>
           <a href={"#live-poll-" + event.topic}>
             <Face person={event.person} />
@@ -189,8 +220,8 @@ export function FeedActivity({ run }: { run: FeedRun }) {
             </span>
           </a>
         </li>
-      ))}</ol>
-      {!recent.length && <p>{active(run) ? "Waiting for the first " + (commentsOnly ? "comment" : "visitor") + "…" : "No activity to show."}</p>}
+      ); })}</ol>
+      {!recent.length && <p>{active(run) ? "Waiting for the first update…" : "No activity to show."}</p>}
     </section>
   );
 }
@@ -247,9 +278,10 @@ function PollPost({ run, topic }: { run: FeedRun; topic: number }) {
   );
 }
 
-export function FeedPosts({ run }: { run: FeedRun }) {
+export function FeedPosts({ run, focus }: { run: FeedRun; focus: Demo["review"] }) {
   return (
     <section className="post-list feed-sim-posts" aria-label="Simulated polls">
+      {run.civic && <CivicFeed events={run.civic} status={run.status} focus={focus} />}
       {!run.opened.length && active(run) && <p role="status">Opening three temporary polls…</p>}
       {run.opened.map(topic => <PollPost key={topic} run={run} topic={topic} />)}
     </section>

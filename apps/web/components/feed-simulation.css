@@ -103,9 +103,9 @@
 .feed-sim-activity.panel { box-shadow: 4px 5px 0 #ebf6fa; }
 .feed-sim-activity h2 { font-size: 19px; line-height: 1.3; }
 .feed-sim-activity p { margin: 10px 0 0; font-size: 13px; color: var(--muted); }
-.feed-sim-filter { margin-bottom: 4px; }
+.feed-sim-filter { margin-bottom: 4px; gap: 4px; flex-wrap: wrap; }
 .feed-sim-filter button {
-  padding: 4px 11px;
+  padding: 4px 8px;
   border-radius: 20px;
   min-height: 34px;
   font-size: 13px;
@@ -141,6 +141,9 @@
   .with-simulation { grid-template-columns: minmax(0, 760px); }
 }
 @media (max-width: 650px) {
+  .feed-sim-actions { gap: 4px; }
+  .feed-sim-actions .review-entry { font-size: 13px; margin-right: 0; }
+  .feed-sim-actions .feed-sim-quiet { padding-inline: 6px; }
   .feed-sim-post.post { padding: 15px; gap: 7px; }
   .feed-sim-post h2 { font-size: 19px; }
   .feed-sim-stats { gap: 0 12px; }

@@ -25,6 +25,12 @@ describe.skipIf(process.env.RUN_DB_TESTS !== "true")("community question review 
     post(`/question-reviews/${id}/decision`, { actor, ...decision });
   const respond = (id: string, actor: string, action: "Redirect" | "Withdraw") =>
     post(`/question-reviews/${id}/response`, { actor, action });
+  const explanation = "The orchard committee already approved the location.";
+  const finding = "The group can decide how to run the exchange.";
+  const appeal = (id: string, actor = author, reason = explanation) =>
+    post(`/question-reviews/${id}/appeal`, { actor, reason });
+  const ruleOnAppeal = (id: string, actor: string, action = "Reopen", reason = finding) =>
+    post(`/question-reviews/${id}/appeal-decision`, { actor, action, reason });
   const submit = (fields: Record<string, unknown> = {}) =>
     post("/questions", { title, body, proposer: author, communityId: group, ...fields });
   async function pending(fields: Record<string, unknown> = {}) {
@@ -119,6 +125,92 @@ describe.skipIf(process.env.RUN_DB_TESTS !== "true")("community question review 
       expect(response.statusCode).toBe(200);
       for (const text of [title, body, decline.reason]) expect(response.body).not.toContain(text);
     }
+  });
+
+  it("accepts one free appeal, reserves it for an independent moderator and rechecks publication", async () => {
+    await settings();
+    const before = await publicState();
+    const id = await pending();
+    expect((await appeal(id)).statusCode).toBe(409);
+    await decide(id, guide, decline);
+    expect((await appeal(id, owner)).statusCode).toBe(403);
+    expect((await appeal(id, author, " no  ")).statusCode).toBe(400);
+    expect((await appeal(id, author, "a".repeat(401))).statusCode).toBe(400);
+    const filed = await Promise.all([appeal(id), appeal(id)]);
+    expect(filed.map(r => r.statusCode).sort()).toEqual([200, 409]);
+    expect(filed.find(r => r.statusCode === 200)?.json()).toEqual({ status: "Appealed" });
+    expect((await board(guide)).submissions).toHaveLength(0);
+    expect((await board(member)).submissions).toHaveLength(0);
+    expect((await board(owner)).submissions).toContainEqual(expect.objectContaining({
+      id, status: "Appealed", appeal: {
+        originalCode: decline.code, originalReason: decline.reason, reason: explanation, outcome: null, ruling: null
+      }
+    }));
+    for (const actor of [guide, author, member]) expect((await ruleOnAppeal(id, actor)).statusCode).toBe(403);
+    expect((await ruleOnAppeal(id, owner, "Publish")).statusCode).toBe(400);
+    expect((await ruleOnAppeal(id, owner, "Reopen", "  ")).statusCode).toBe(400);
+    expect((await decide(id, owner)).statusCode).toBe(409);
+    const rulings = await Promise.all([ruleOnAppeal(id, owner), ruleOnAppeal(id, owner)]);
+    expect(rulings.map(r => r.statusCode).sort()).toEqual([200, 409]);
+    expect(rulings.find(r => r.statusCode === 200)?.json()).toEqual({ status: "Pending" });
+    expect(await publicState()).toEqual(before);
+    expect((await board(guide)).submissions).toHaveLength(0);
+    expect((await decide(id, guide, decline)).statusCode).toBe(403);
+    expect((await decide(id, guide)).statusCode).toBe(403);
+    expect((await decide(id, owner)).statusCode).toBe(200);
+    expect(await publicState()).toMatchObject({
+      questions: before.questions + 1, polls: before.polls + 1, bonds: before.bonds + 1
+    });
+    expect((await board(author)).submissions).toContainEqual(expect.objectContaining({
+      id, status: "Published", reason: null, appeal: {
+        originalCode: decline.code, originalReason: decline.reason, reason: explanation, outcome: "Reopen", ruling: finding
+      }
+    }));
+    const feed = await app.inject({ method: "GET", url: `/feed?mode=community&communityId=${group}` });
+    expect(feed.body).toContain(title);
+    for (const text of [decline.reason, explanation, finding]) expect(feed.body).not.toContain(text);
+  });
+
+  it("checks current grants and keeps an upheld decline final even for an author who owns the group", async () => {
+    await settings();
+    await appoint(true);
+    const before = await publicState();
+    const id = await pending({ proposer: owner });
+    await decide(id, guide, decline);
+    expect((await appeal(id, owner)).statusCode).toBe(200);
+    expect((await ruleOnAppeal(id, owner)).statusCode).toBe(403);
+    await appoint(false);
+    expect((await ruleOnAppeal(id, member)).statusCode).toBe(403);
+    await appoint(true);
+    const reason = "Only orchard maintenance belongs in this group.";
+    expect((await ruleOnAppeal(id, member, "Uphold", reason)).json()).toEqual({ status: "Upheld" });
+    expect((await board(owner)).submissions).toContainEqual(expect.objectContaining({
+      id, status: "Upheld", appeal: expect.objectContaining({ outcome: "Uphold", ruling: reason })
+    }));
+    expect((await ruleOnAppeal(id, member)).statusCode).toBe(409);
+    expect((await decide(id, member)).statusCode).toBe(409);
+    expect((await appeal(id, owner)).statusCode).toBe(409);
+    expect(await publicState()).toEqual(before);
+  });
+
+  it("retains both explanations after another decline and lets an author withdraw an unresolved appeal", async () => {
+    await settings();
+    const id = await pending();
+    await decide(id, guide, decline);
+    await appeal(id);
+    await ruleOnAppeal(id, owner);
+    const reason = "The group has since voted to close the orchard.";
+    expect((await decide(id, owner, { ...decline, reason })).statusCode).toBe(200);
+    expect((await appeal(id)).statusCode).toBe(409);
+    expect((await board(author)).submissions).toContainEqual(expect.objectContaining({
+      id, status: "Declined", reason, appeal: expect.objectContaining({ originalReason: decline.reason, ruling: finding })
+    }));
+    const another = await pending({ title: "Should the orchard start a jam club?" });
+    await decide(another, guide, decline);
+    await appeal(another);
+    expect((await respond(another, author, "Withdraw")).statusCode).toBe(200);
+    expect((await ruleOnAppeal(another, owner)).statusCode).toBe(409);
+    expect((await board(owner)).submissions.map(s => s.id)).not.toContain(another);
   });
 
   it("forbids self-review and lets only the author withdraw", async () => {

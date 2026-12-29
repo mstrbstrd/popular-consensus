@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { memberName, topics } from "../../apps/web/src/fictional-feed.ts";
+import { cases, cast, reviewGroups } from "../../apps/web/src/feed-cast.ts";
+import { caseBonds, checkLedger, runCases, schedule } from "./feed-cases.ts";
+import { civicFixture } from "../../e2e/fixtures/feed-fixture.ts";
+import { measure } from "./metrics.ts";
+import { openPoll } from "./poll.ts";
+import { withSandbox } from "./sandbox.ts";
 import { checkDiscussion, visitors } from "./feed.ts";
 
 test("each real feed run schedules 300 different fictional voters and 54 ordered comments", () => {
@@ -31,4 +37,90 @@ test("verification requires the stored discussion to match every published comme
     const altered = [{ ...discussion[0], ...change }, ...discussion.slice(1)];
     assert.throws(() => checkDiscussion("poll", expected, { ...thread, discussion: altered }));
   }
+});
+
+test("the cast is distinct from voters and each moderation step has a qualified actor", () => {
+  const people = Array.from({ length: 300 }, (_, index) => memberName(index));
+  assert.equal(new Set([...people, ...cast.map(p => p.name)]).size, 300 + cast.length);
+  assert.equal(new Set(schedule.map(s => s.event.actor)).size, cast.length);
+  assert.equal(schedule.length, 26);
+  const next = cases.map(() => 0);
+  for (const [index, { caseId, step, event }] of schedule.entries()) {
+    assert.equal(event.at, index);
+    assert.equal(step, next[caseId]++);
+    const spec = cases[caseId], author = spec.steps[0].actor;
+    const group = reviewGroups.find(g => g.name === (event.group ?? spec.group));
+    assert.ok(group && cast[event.actor]);
+    if (["Appeal", "Redirect", "BondedAppeal"].includes(event.op)) assert.equal(event.actor, author);
+    if (["Decline", "Suggest", "Publish", "Uphold", "Reopen"].includes(event.op)) {
+      assert.ok(group.moderators.includes(event.actor));
+      assert.notEqual(event.actor, author);
+      if (["Uphold", "Reopen", "Publish"].includes(event.op)) {
+        assert.notEqual(event.actor, spec.steps.find(s => s.op === "Decline")?.actor);
+      }
+    }
+    if (["Sustained", "Rejected", "Upheld", "Open"].includes(event.op)) assert.equal(event.actor, group.owner);
+  }
+  assert.deepEqual(cases.map(c => c.steps.at(-1)?.op), ["Open", "Open", "Uphold", "Open", "Upheld"]);
+});
+
+test("local bond snapshots strip IDs, reject mismatched parties and reconcile the entire paid appeal", () => {
+  const users = cast.map((_, i) => "profile-" + i);
+  const { steps } = cases.find(c => c.steps.some(s => s.op === "BondedAppeal"))!;
+  const author = steps[0].actor, challenger = steps.find(s => s.op === "Challenge")!.actor;
+  const refs = { questionId: "question", challengeId: "challenge", appealId: "appeal" };
+  const proposal = { questionId: refs.questionId, bondType: "Proposal", owner: users[author], status: "Slashed",
+    amountPc: 100, slashedPc: 100, refundedPc: 0, rewardPc: 0, treasuryPc: 5 };
+  const challenge = { questionId: refs.questionId, challengeId: refs.challengeId, bondType: "Challenge",
+    owner: users[challenger], status: "Refunded", amountPc: 50, slashedPc: 0, refundedPc: 50, rewardPc: 95, treasuryPc: 0 };
+  const appeal = { ...proposal, challengeId: refs.challengeId, challengeAppealId: refs.appealId,
+    bondType: "Appeal", amountPc: 5, slashedPc: 5 };
+  const rows = [challenge, proposal, appeal, { ...proposal, questionId: "different" }];
+  const bonds = caseBonds(rows, users, refs, steps);
+  assert.deepEqual(bonds, [
+    { account: author, type: "Proposal", amount: 100, refunded: 0, slashed: 100, reward: 0, treasury: 5 },
+    { account: challenger, type: "Challenge", amount: 50, refunded: 50, slashed: 0, reward: 95, treasury: 0 },
+    { account: author, type: "Appeal", amount: 5, refunded: 0, slashed: 5, reward: 0, treasury: 5 }
+  ]);
+  assert.deepEqual(caseBonds(rows, users, { submissionId: "draft" }, steps), []);
+  for (const change of [{ owner: users[challenger] }, { amountPc: 0 }, { slashedPc: -5 }, { status: "Refunded" },
+    { challengeAppealId: "other" }, { challengeId: "other" }, { questionId: "other" }]) {
+    assert.throws(() => caseBonds([challenge, proposal, { ...appeal, ...change }], users, refs, steps));
+  }
+  assert.throws(() => caseBonds([...rows, appeal], users, refs, steps));
+  const participantNetPc = { [users[author]]: -105, [users[challenger]]: 95 };
+  const totals = { participantNetPc, escrowedPc: 155, refundedPc: 50, rewardedPc: 95, treasuryPc: 10, openEscrowPc: 0 };
+  checkLedger(totals, bonds, users, true);
+  for (const change of [{ participantNetPc: {} }, { participantNetPc: { ...participantNetPc, unknown: 0 } },
+    { escrowedPc: 0 }, { refundedPc: 100 }, { rewardedPc: 0 }, { treasuryPc: 0 }, { openEscrowPc: 5 }]) {
+    assert.throws(() => checkLedger({ ...totals, ...change }, bonds, users, true));
+  }
+  const pending = caseBonds([challenge, proposal, { ...appeal, status: "Escrowed", slashedPc: 0, treasuryPc: 0 }], users, refs, steps);
+  const open = { ...totals, treasuryPc: 5, openEscrowPc: 5 };
+  checkLedger(open, pending, users, false);
+  assert.throws(() => checkLedger(open, pending, users, true));
+});
+
+test("a failed cast setup cannot publish any scripted activity", async () => {
+  let emitted = false;
+  await assert.rejects(runCases(async () => ({ user: { id: "other" } }), "local-schema", performance.now(),
+    new AbortController().signal, async () => { emitted = true; }), /civic-profile/);
+  assert.equal(emitted, false);
+});
+
+test("all moderation, bond and reputation notices agree with the disposable API", {
+  skip: process.env.RUN_CROWD_SANDBOX_TESTS !== "true", timeout: 120_000
+}, async () => {
+  await withSandbox(async (origin, signal) => {
+    const { request, report } = measure(origin, signal);
+    const poll = await openPoll(request);
+    const expected = civicFixture().map(({ ts, ...event }) => ({ kind: "civic", ...event }));
+    let sent = 0;
+    // Start in the past to exercise the real HTTP calls without the spectator pacing.
+    await runCases(request, poll.credentialSchemaId, performance.now() - 120_000, signal, async notice => {
+      assert.deepEqual(notice, expected[sent++]);
+    });
+    assert.equal(sent, expected.length);
+    assert.equal(report().unexpected, 0);
+  });
 });

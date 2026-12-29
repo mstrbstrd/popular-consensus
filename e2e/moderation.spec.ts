@@ -57,6 +57,48 @@ test("phone review needs a reason and the author can read it after a reload", as
   await expect(draft.getByRole("button", { name: "Decline" })).toBeVisible();
 });
 
+for (const reopen of [true, false]) {
+  test(`an independent practice reviewer can ${reopen ? "reopen a question" : "uphold a decline"} on appeal`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/moderation?practice=1");
+    const draft = question(page);
+    const original = "This group focuses on library services.";
+    const appeal = "The cards would be part of a reading challenge.";
+    const outcome = reopen ? "A reading challenge is within the rule." : "Please ask about the reading program directly.";
+    await draft.getByRole("button", { name: "Decline" }).click();
+    await draft.getByLabel("Message to the author").fill(original);
+    await draft.getByRole("button", { name: "Decline question" }).click();
+    await role(page, "Author");
+    await draft.getByRole("button", { name: "Appeal this decision" }).click();
+    await draft.getByLabel("Why should the group reconsider?").fill("  x  ");
+    await expect(draft.getByRole("button", { name: "Send appeal" })).toBeDisabled();
+    await draft.getByLabel("Why should the group reconsider?").fill(appeal);
+    await draft.getByRole("button", { name: "Send appeal" }).click();
+    await expect(draft.getByText("Appeal in review")).toBeVisible();
+    await role(page, "Moderator");
+    await expect(draft).toHaveCount(0);
+    await role(page, "Owner");
+    await expect(draft.getByText(appeal)).toBeVisible();
+    await expect(draft.getByRole("button", { name: "Publish to feed" })).toHaveCount(0);
+    await draft.getByRole("button", { name: reopen ? "Reopen for review" : "Uphold decline" }).click();
+    await draft.getByLabel("Explanation for the author").fill(outcome);
+    await draft.getByRole("button", { name: reopen ? "Confirm reopening" : "Confirm decline" }).click();
+    if (reopen) {
+      await expect(draft.getByText("In review")).toBeVisible();
+      await role(page, "Moderator");
+      await expect(draft).toHaveCount(0);
+      await role(page, "Owner");
+      await draft.getByRole("button", { name: "Publish to feed" }).click();
+    }
+    await page.reload();
+    await role(page, "Author");
+    await expect(draft.getByText(reopen ? "Published" : "Decline upheld", { exact: true })).toBeVisible();
+    for (const message of [original, appeal, outcome]) await expect(draft.getByText(message)).toBeVisible();
+    await expect(draft.getByRole("button", { name: "Appeal this decision" })).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
+}
+
 test("owners can set a rule and manage question moderators in one group", async ({ page }) => {
   await page.goto("/moderation?practice=1");
   await expect(question(page)).toBeVisible();

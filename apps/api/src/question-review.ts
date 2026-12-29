@@ -6,7 +6,7 @@ import { z } from "zod";
 
 type Tx = Prisma.TransactionClient;
 type Draft = z.infer<typeof CreateQuestionRequestSchema>;
-export type Publication = { id: string; actor: string };
+export type Publication = { id: string; actor: string; appealedAt: Date | null };
 type Hooks = {
   actor(request: FastifyRequest, reply: FastifyReply, claimed?: string): Promise<string | null>;
   direct(userId: string): Prisma.CommunityMemberWhereInput;
@@ -27,6 +27,8 @@ const decision = z.discriminatedUnion("action", [
   z.object({ ...feedback, action: z.literal("Suggest"), destinationId: actorId }).strict()
 ]);
 const response = z.object({ actor: actorId, action: z.enum(["Redirect", "Withdraw"]) }).strict();
+const appeal = z.object({ actor: actorId, reason: feedback.reason }).strict();
+const ruling = appeal.extend({ action: z.enum(["Uphold", "Reopen"]) });
 const group = { kind: "Group", registryStatus: "Active" };
 const publicGroup = { ...group, visibility: "Public" };
 const policy = { select: { enabled: true, rule: true } };
@@ -71,6 +73,10 @@ function publicSubmission(row: QuestionSubmission, name: string, visibility: str
     id: row.id, title, body, audience, mine: row.authorId === viewer,
     communityId: row.communityId, communityName: name, rule: row.rule,
     createdAt: row.createdAt, status: row.status, reason: row.reason, code: row.code,
+    ...(row.appealedAt ? { appeal: {
+      originalCode: row.declineCode, originalReason: row.declineReason,
+      reason: row.appealReason, outcome: row.appealOutcome, ruling: row.appealRuling
+    } } : {}),
     questionId: row.questionId, destinationId: row.destinationId,
     destinationName: row.destinationId ? targets.get(row.destinationId) ?? null : null,
     canRedirect: visibility === "Public" && audience === "Public"
@@ -145,8 +151,11 @@ export function registerQuestionReview(app: FastifyInstance, hooks: Hooks) {
     const rows = await prisma.questionSubmission.findMany({
       where: { OR: [
         { authorId: viewer },
-        { communityId: { in: groups.map(g => g.id) },
-          OR: [{ status: "Pending" }, { decidedBy: viewer, status: { not: "Withdrawn" } }] }
+        { communityId: { in: groups.map(g => g.id) }, status: { not: "Withdrawn" },
+          AND: [
+            { OR: [{ declinedBy: null }, { declinedBy: { not: viewer } }] },
+            { OR: [{ status: { in: ["Pending", "Appealed"] } }, { decidedBy: viewer }, { ruledBy: viewer }] }
+          ] }
       ] },
       include: { community: { select: { name: true, visibility: true } } },
       orderBy: { createdAt: "desc" }
@@ -209,21 +218,74 @@ export function registerQuestionReview(app: FastifyInstance, hooks: Hooks) {
     const row = await prisma.questionSubmission.findUnique({ where: { id } });
     requireState(row, 404, "Submission not found.");
     requireState(row.authorId !== input.actor, 403, "A different moderator must review your question.");
+    requireState(row.declinedBy !== input.actor, 403, "A different moderator must review a reopened question.");
     const draft = CreateQuestionRequestSchema.parse(row.draft);
     if (input.action === "Publish") {
       await authorize(prisma, row.communityId, input.actor);
       requireState(row.status === "Pending");
-      return hooks.publish(draft, reply, { actor: input.actor, id });
+      return hooks.publish(draft, reply, { actor: input.actor, id, appealedAt: row.appealedAt });
     }
     const destinationId = input.action === "Suggest" ? input.destinationId : null;
     const status = destinationId ? "Suggested" : "Declined";
+    requireState(row.status === "Pending");
     await prisma.$transaction(async tx => {
       const community = await lockGroup(tx, row.communityId);
       await authorize(tx, row.communityId, input.actor);
       if (destinationId) await target(tx, destinationId, draft, community.visibility);
       const changed = await tx.questionSubmission.updateMany({
-        where: { id, status: "Pending" },
+        where: { id, status: "Pending", appealedAt: row.appealedAt },
         data: { status, destinationId, code: input.code, reason: input.reason, decidedBy: input.actor, decidedAt: new Date() }
+      });
+      requireState(changed.count === 1);
+    });
+    return { status };
+  }));
+
+  // A private editorial appeal precedes publication and never creates a bond or registry challenge.
+  app.post("/question-reviews/:id/appeal", (request, reply) => withReviewErrors(reply, async () => {
+    const parsed = appeal.safeParse(request.body);
+    requireState(parsed.success, 400, "Explain your appeal in 5 to 400 characters.");
+    const { actor, reason } = parsed.data;
+    if (!await hooks.actor(request, reply, actor)) return;
+    const { id } = request.params as { id: string };
+    await prisma.$transaction(async tx => {
+      const row = await tx.questionSubmission.findUnique({ where: { id } });
+      requireState(row, 404, "Submission not found.");
+      requireState(row.authorId === actor, 403, "Only the author can appeal.");
+      requireState(row.status === "Declined" && !row.appealedAt && row.decidedBy && row.decidedAt && row.reason && row.code);
+      await lockGroup(tx, row.communityId);
+      const changed = await tx.questionSubmission.updateMany({
+        where: { id, authorId: actor, status: "Declined", appealedAt: null },
+        data: {
+          status: "Appealed", appealedAt: new Date(), appealReason: reason,
+          declinedAt: row.decidedAt, declinedBy: row.decidedBy, declineCode: row.code, declineReason: row.reason
+        }
+      });
+      requireState(changed.count === 1);
+    });
+    return { status: "Appealed" };
+  }));
+
+  app.post("/question-reviews/:id/appeal-decision", (request, reply) => withReviewErrors(reply, async () => {
+    const parsed = ruling.safeParse(request.body);
+    requireState(parsed.success, 400, "Choose an appeal outcome and explain it in 5 to 400 characters.");
+    const { actor, action, reason } = parsed.data;
+    if (!await hooks.actor(request, reply, actor)) return;
+    const { id } = request.params as { id: string };
+    const status = action === "Reopen" ? "Pending" : "Upheld";
+    await prisma.$transaction(async tx => {
+      const row = await tx.questionSubmission.findUnique({ where: { id } });
+      requireState(row, 404, "Submission not found.");
+      requireState(actor !== row.authorId && actor !== row.declinedBy, 403, "A different moderator must decide this appeal.");
+      requireState(row.status === "Appealed");
+      await lockGroup(tx, row.communityId);
+      await authorize(tx, row.communityId, actor);
+      const changed = await tx.questionSubmission.updateMany({
+        where: { id, status: "Appealed", appealedAt: { not: null }, declinedBy: { not: actor }, appealOutcome: null },
+        data: {
+          status, appealOutcome: action, appealRuling: reason, ruledBy: actor, ruledAt: new Date(),
+          ...(action === "Reopen" ? { code: null, reason: null, decidedBy: null, decidedAt: null } : {})
+        }
       });
       requireState(changed.count === 1);
     });
@@ -242,7 +304,7 @@ export function registerQuestionReview(app: FastifyInstance, hooks: Hooks) {
     const status = action === "Withdraw" ? "Withdrawn" : "Redirected";
     return prisma.$transaction(async tx => {
       const changed = await tx.questionSubmission.updateMany({
-        where: { id, status: action === "Withdraw" ? { in: ["Pending", "Suggested"] } : "Suggested" },
+        where: { id, status: action === "Withdraw" ? { in: ["Pending", "Suggested", "Appealed"] } : "Suggested" },
         data: { status, respondedAt: new Date() }
       });
       requireState(changed.count === 1);
@@ -285,7 +347,9 @@ export function registerQuestionReview(app: FastifyInstance, hooks: Hooks) {
       await lockGroup(tx, draft.communityId);
       await authorize(tx, draft.communityId, publication.actor);
       const changed = await tx.questionSubmission.updateMany({
-        where: { id: publication.id, communityId: draft.communityId, authorId: draft.proposer, status: "Pending" },
+        // Pin the review round so an in-flight approval cannot skip an intervening appeal.
+        where: { id: publication.id, communityId: draft.communityId, authorId: draft.proposer,
+          status: "Pending", appealedAt: publication.appealedAt },
         data: { status: "Published", questionId, decidedBy: publication.actor, decidedAt: new Date() }
       });
       requireState(changed.count === 1);

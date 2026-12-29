@@ -9,6 +9,7 @@ import type { ReviewBoard, ReviewGroup, Submission } from "../../src/moderation-
 type Role = ReviewGroup["role"] | "Author";
 type Change =
   | { action: "Publish" | "Redirect" | "Withdraw" }
+  | { action: "Appeal" | "Uphold" | "Reopen"; reason: string }
   | { action: "Decline" | "Suggest"; reason: string; code: NonNullable<Submission["code"]>; destinationId?: string }
   | { enabled: boolean; rule: string }
   | { userId: string; grant: boolean };
@@ -19,7 +20,7 @@ const api = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:4000";
 const labels = { Unserious: "Unserious", OffTopic: "Off topic", Other: "Other group rule" };
 const statuses = {
   Pending: "In review", Declined: "Declined", Published: "Published", Suggested: "Group suggested",
-  Redirected: "Sent for review", Withdrawn: "Withdrawn"
+  Redirected: "Sent for review", Withdrawn: "Withdrawn", Appealed: "Appeal in review", Upheld: "Decline upheld"
 };
 
 function practiceBoard(): ReviewBoard {
@@ -50,17 +51,35 @@ function practiceBoard(): ReviewBoard {
 }
 
 // Only these fictional submissions are ever written to browser storage.
-function rehearse(board: ReviewBoard, id: string, change: Change) {
+function rehearse(board: ReviewBoard, id: string, change: Change, role: Role) {
   const next = structuredClone(board);
   if ("action" in change) {
     const draft = next.submissions.find(s => s.id === id)!;
     switch (change.action) {
       case "Publish": draft.status = "Published"; break;
       case "Withdraw": draft.status = "Withdrawn"; break;
+      case "Appeal":
+        draft.status = "Appealed";
+        draft.appeal = {
+          originalCode: draft.code!, originalReason: draft.reason!, reason: change.reason, outcome: null, ruling: null
+        };
+        draft.practiceDeclinedBy ??= "Moderator";
+        break;
+      case "Uphold":
+      case "Reopen":
+        draft.appeal!.outcome = change.action;
+        draft.appeal!.ruling = change.reason;
+        draft.status = change.action === "Reopen" ? "Pending" : "Upheld";
+        if (change.action === "Reopen") {
+          draft.reason = null;
+          draft.code = null;
+        }
+        break;
       case "Decline":
       case "Suggest": {
         const target = next.destinations.find(d => d.id === change.destinationId);
         draft.status = target ? "Suggested" : "Declined";
+        if (!target && role !== "Author" && !draft.appeal) draft.practiceDeclinedBy = role;
         draft.code = change.code;
         draft.reason = change.reason;
         draft.destinationId = target?.id ?? null;
@@ -73,7 +92,7 @@ function rehearse(board: ReviewBoard, id: string, change: Change) {
         next.submissions.unshift({
           ...draft, id: "draft-" + next.submissions.length, communityId: group.id, communityName: group.name,
           rule: group.rule, status: "Pending", createdAt: new Date().toISOString(), reason: null, code: null,
-          destinationId: null, destinationName: null
+          destinationId: null, destinationName: null, appeal: undefined, practiceDeclinedBy: undefined
         });
       }
     }
@@ -100,8 +119,10 @@ async function request<T>(path: string, payload?: object): Promise<T> {
 
 function path(id: string, change: Change) {
   if ("action" in change) {
-    const response = change.action === "Redirect" || change.action === "Withdraw";
-    return "/question-reviews/" + encodeURIComponent(id) + (response ? "/response" : "/decision");
+    const base = "/question-reviews/" + encodeURIComponent(id);
+    if (change.action === "Appeal") return base + "/appeal";
+    if (change.action === "Reopen" || change.action === "Uphold") return base + "/appeal-decision";
+    return base + (change.action === "Redirect" || change.action === "Withdraw" ? "/response" : "/decision");
   }
   return "/communities/" + encodeURIComponent(id) + ("enabled" in change ? "/question-review" : "/question-moderators");
 }
@@ -123,7 +144,7 @@ function Settings({ group, write }: { group: ReviewGroup; write: Write }) {
         <button className="qr-primary" disabled={enabled && !rule.trim()}>Save settings</button>
       </form>
       <h3>Question moderators</h3>
-      <p>Appoint a direct member to review this group’s questions. You’ll need another moderator to review your own.</p>
+      <p>Appoint a direct member to review this group’s questions. An appeal needs someone other than the author and the first reviewer.</p>
       {!group.members.length && <p>There are no eligible members yet.</p>}
       {group.members.map(member => (
         <div key={member.id} className="qr-member">
@@ -195,11 +216,48 @@ function Decision({ draft, destinations, write }: {
   );
 }
 
+function AppealActions({ draft, mine, write }: { draft: Submission; mine: boolean; write: Write }) {
+  const [reason, setReason] = useState("");
+  const [action, setAction] = useState<"Appeal" | "Reopen" | "Uphold" | null>(null);
+  if (!action) return mine ? (
+    <div className="qr-actions">
+      <button type="button" onClick={() => setAction("Appeal")}><RotateCcw size={15} /> Appeal this decision</button>
+    </div>
+  ) : (
+    <div className="qr-actions">
+      <button type="button" className="qr-primary" onClick={() => setAction("Reopen")}>Reopen for review</button>
+      <button type="button" className="qr-negative" onClick={() => setAction("Uphold")}>Uphold decline</button>
+    </div>
+  );
+  return (
+    <form className="qr-decision" onSubmit={e => {
+      e.preventDefault();
+      void write(draft.id, { action, reason: reason.trim() });
+    }}>
+      <p>{mine ? "You can appeal once at no cost. A different moderator will review your explanation privately." :
+        action === "Reopen" ? "The question will return to the queue for a separate publication decision." :
+        "This closes the appeal. The question will stay out of the feed."}</p>
+      <label>{mine ? "Why should the group reconsider?" : "Explanation for the author"}
+        <textarea required minLength={5} maxLength={400} value={reason} onChange={e => setReason(e.target.value)}
+          placeholder="Explain how the rule applies in 5–400 characters." />
+      </label>
+      <div className="qr-actions">
+        <button className={action === "Uphold" ? "qr-negative" : "qr-primary"} disabled={reason.trim().length < 5}>
+          {mine ? "Send appeal" : action === "Reopen" ? "Confirm reopening" : "Confirm decline"}
+        </button>
+        <button type="button" onClick={() => setAction(null)}>Cancel</button>
+      </div>
+    </form>
+  );
+}
+
 function Question({ draft, mine, board, write }: {
   draft: Submission; mine: boolean; board: ReviewBoard; write: Write;
 }) {
   const pending = draft.status === "Pending";
   const suggested = draft.status === "Suggested";
+  const appealed = draft.status === "Appealed";
+  const { appeal } = draft;
   const current = board.groups.find(g => g.id === draft.communityId);
   return (
     <article aria-label={draft.title} className="qr-card">
@@ -210,13 +268,28 @@ function Question({ draft, mine, board, write }: {
       <h3>{draft.title}</h3>
       <p className="qr-copy">{draft.body}</p>
       {draft.rule && (mine || draft.rule !== current?.rule) && <p>Rule at submission · {draft.rule}</p>}
-      {draft.reason && <div className="qr-note">
+      {appeal && <div className="qr-note qr-appeal">
+        <b>Original decline · {labels[appeal.originalCode]}</b>
+        <p>{appeal.originalReason}</p>
+        <b>{mine ? "Your appeal" : "Author’s appeal"}</b>
+        <p>{appeal.reason}</p>
+        {appeal.outcome && <>
+          <b>{appeal.outcome === "Reopen" ? "Reopened for review" : "Decision upheld"}</b>
+          <p>{appeal.ruling}</p>
+        </>}
+        {appealed && mine && <p>{draft.practiceDeclinedBy ?
+          "Switch to " + (draft.practiceDeclinedBy === "Moderator" ? "Owner" : "Moderator") + " to review the appeal." :
+          "Waiting for a different moderator to review your appeal."}</p>}
+      </div>}
+      {draft.reason && (!appeal || appeal.outcome === "Reopen") && <div className="qr-note">
         <b>{draft.code && labels[draft.code]}{draft.destinationName && " · " + draft.destinationName}</b>
         <p>{draft.reason}</p>
       </div>}
+      {((mine && draft.status === "Declined" && !appeal) || (!mine && appealed)) &&
+        <AppealActions draft={draft} mine={mine} write={write} />}
       {pending && !mine && !draft.canRedirect && <p>Restricted questions must stay in their original group.</p>}
       {pending && !mine && <Decision draft={draft} destinations={board.destinations} write={write} />}
-      {mine && (pending || suggested) && <>
+      {mine && (pending || suggested || appealed) && <>
         {suggested && <p>{draft.destinationName
           ? "Sending this question to " + draft.destinationName + " lets its moderators review it for their public feed."
           : "That group is no longer available."}</p>}
@@ -238,6 +311,9 @@ const feedback = {
   Publish: "Published to the group feed. Opening a vote is a separate step.",
   Suggest: "Suggestion sent. The author decides whether to send it for review.",
   Decline: "Declined. The author can read your explanation.",
+  Appeal: "Appeal sent to the group for review by a different moderator.",
+  Reopen: "Reopened. The question still needs a publication decision.",
+  Uphold: "Decline upheld. The author can read your explanation.",
   Redirect: "Sent to the new group for review.",
   Withdraw: "Question withdrawn."
 };
@@ -305,9 +381,10 @@ export function Moderation({ practice, initialSection }: { practice: boolean; in
     const token = revision.current;
     setBusy(true); setNotice(""); setError("");
     try {
-      if (practice) setPractice(rehearse(board, id, change));
+      if (practice) setPractice(rehearse(board, id, change, role));
       else {
-        await request(path(id, change), { actor, ...change });
+        const payload = "action" in change && change.action === "Appeal" ? { actor, reason: change.reason } : { actor, ...change };
+        await request(path(id, change), payload);
         if (token !== revision.current) return;
         const updated = await request<ReviewBoard>("/question-reviews?userId=" + encodeURIComponent(actor));
         if (token !== revision.current) return;
@@ -330,10 +407,12 @@ export function Moderation({ practice, initialSection }: { practice: boolean; in
   const group = mine ? undefined : groups.find(g => g.id === section) ?? groups[0];
   const owns = practice ? role === "Owner" : group?.role === "Owner";
   const all = board?.submissions ?? [];
-  const rows = all.filter(s => mine ? practice || s.mine : !s.mine && s.communityId === group?.id);
-  const open = rows.filter(s => s.status === "Pending" || (mine && s.status === "Suggested"));
+  const canReview = (s: Submission) => !s.mine && !(practice && s.appeal && s.practiceDeclinedBy === role);
+  const needsReview = (s: Submission) => s.status === "Pending" || s.status === "Appealed";
+  const rows = all.filter(s => mine ? practice || s.mine : canReview(s) && s.communityId === group?.id);
+  const open = rows.filter(s => needsReview(s) || (mine && s.status === "Suggested"));
   const history = rows.filter(s => !open.includes(s));
-  const count = (id: string) => all.filter(s => s.communityId === id && !s.mine && s.status === "Pending").length;
+  const count = (id: string) => all.filter(s => s.communityId === id && canReview(s) && needsReview(s)).length;
   const choose = (id: string) => { setSection(id); setError(""); setNotice(""); };
   const card = (draft: Submission) =>
     <Question key={draft.id} draft={draft} board={board!} write={write} mine={mine} />;
@@ -376,9 +455,9 @@ export function Moderation({ practice, initialSection }: { practice: boolean; in
           {!practice && <button type="button" aria-pressed={mine} onClick={() => choose("mine")}>
             My questions <Inbox size={17} />
           </button>}
-          {practice && <p>{mine ? "Respond here. Switch to Moderator to check the destination queue." :
+          {practice && <p>{mine ? "Respond to a suggestion or appeal a decline. A different reviewer decides the appeal." :
             owns ? "Use group settings to appoint moderators and set the rule for each group." :
-            "Switch to Author to answer a suggestion or Owner to change group settings."}</p>}
+            "Switch to Author to respond, or Owner to review an appeal and change group settings."}</p>}
         </aside>
         <section className="qr-list" key={role + section + reload}>
           <div className="qr-line">

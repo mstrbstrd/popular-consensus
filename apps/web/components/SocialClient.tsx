@@ -4,6 +4,7 @@ import { readSubmission, submissionRequest, type DemoSubmissionStatus } from "./
 import { DemoBallot, DemoVoteNotice, resultActionError, resultActionHint, useDemoDeadline } from "./DemoBallot";
 import { HelpRequest } from "./HelpRequest";
 import { FeedActivity, FeedControls, FeedPosts, useFeedSimulation } from "./FeedSimulation";
+import "./profile-reputation.css";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import {
   BuiltInAnswerSchemas,
@@ -19,9 +20,11 @@ import {
 import {
   Archive,
   ArrowLeft,
+  Award,
   BadgeCheck,
   BarChart3,
   CheckCircle2,
+  ChevronDown,
   CircleDollarSign,
   ClipboardCheck,
   FileText,
@@ -522,7 +525,9 @@ function useSocialData(defaultCommunityId = "all") {
       try {
         const sessionData = await apiCall<{ user: UserAccount }>("/auth/session");
         sessionUser = sessionData.user;
-      } catch {
+      } catch (sessionError) {
+        // A network interruption is not an authentication rejection.
+        if (sessionError instanceof TypeError) throw sessionError;
         if (window.localStorage.getItem("pc.authToken") || window.localStorage.getItem("pc.activeUserId")) clearAuth();
       }
       const effectiveUserId = sessionUser?.id ?? "";
@@ -599,6 +604,24 @@ function useSocialData(defaultCommunityId = "all") {
   };
 }
 
+function ProfileReputation({ points }: { points: number }) {
+  if (!Number.isFinite(points)) return null;
+  return (
+    <details className="profile-reputation">
+      <summary>
+        <Award aria-hidden="true" size={17} />
+        Reputation
+        <strong>{points.toLocaleString("en-US")} {points === 1 ? "point" : "points"}</strong>
+        <ChevronDown aria-hidden="true" size={15} />
+      </summary>
+      <p>
+        Members can earn points for opening polls, serving on juries and winning challenges or registry appeals.
+        Points are non-transferable and separate from PC bonds. They never give a poll vote extra weight.
+      </p>
+    </details>
+  );
+}
+
 function ProfileSummary({ user, role }: { user: UserAccount | null; role?: string }) {
   if (!user) {
     return (
@@ -622,14 +645,11 @@ function ProfileSummary({ user, role }: { user: UserAccount | null; role?: strin
         <h2>{user.displayName}</h2>
         <p className="muted">@{user.username}</p>
       </div>
+      <ProfileReputation points={user.reputation} />
       <Link className="mini-action profile-view-link" href={profileHrefForUser(user)}>
         <IconLabel icon={UserRound}>View profile</IconLabel>
       </Link>
       <dl className="profile-metrics compact">
-        <div>
-          <dt>Trust score</dt>
-          <dd>{user.reputation}</dd>
-        </div>
         <div>
           <dt>Role</dt>
           <dd>{publicRoleLabel(role ?? "Member")}</dd>
@@ -1421,6 +1441,7 @@ export function FeedPageClient({ questionId, liveFeed = false }: { questionId?: 
   const [feedScopeTouched, setFeedScopeTouched] = useState(false);
   const [feedItems, setFeedItems] = useState<FeedItem[]>([]);
   const [feedLoading, setFeedLoading] = useState(false);
+  const [feedFailed, setFeedFailed] = useState(false);
   const [feedRefreshNonce, setFeedRefreshNonce] = useState(0);
   const [selectedQuestionId, setSelectedQuestionId] = useState("");
   const [directQuestion, setDirectQuestion] = useState<Question | null>(null);
@@ -1631,9 +1652,22 @@ export function FeedPageClient({ questionId, liveFeed = false }: { questionId?: 
   }, [data.activeUser?.id, selectedQuestion?.id, selectedQuestion?.version, selectedQuestion?.poll?.id]);
 
   useEffect(() => {
+    if (questionId) return;
+    // The saved feed and spectator stream have separate requests. Recover
+    // either one after an interruption without repeating a write.
+    const reconnect = () => {
+      if (data.error) void data.refresh();
+      setFeedRefreshNonce(value => value + 1);
+    };
+    window.addEventListener("online", reconnect);
+    return () => window.removeEventListener("online", reconnect);
+  }, [questionId, data.error, data.selectedCommunityId]);
+
+  useEffect(() => {
     let active = true;
     async function loadFeed() {
       setFeedLoading(true);
+      setFeedFailed(false);
       try {
         const params = new URLSearchParams();
         params.set("mode", feedScope);
@@ -1656,10 +1690,10 @@ export function FeedPageClient({ questionId, liveFeed = false }: { questionId?: 
         const payload = await apiCall<{ items: FeedItem[] }>(`/feed?${params.toString()}`);
         if (!active) return;
         setFeedItems(payload.items ?? []);
-      } catch (feedError) {
+      } catch {
         if (!active) return;
         setFeedItems([]);
-        data.setMessage(feedError instanceof Error ? feedError.message : "Feed failed to load");
+        setFeedFailed(true);
       } finally {
         if (active) setFeedLoading(false);
       }
@@ -2659,7 +2693,7 @@ export function FeedPageClient({ questionId, liveFeed = false }: { questionId?: 
   return (
     <section className={shown ? "social-page with-simulation" : "social-page"}>
       <aside className="social-rail">
-        {shown && <FeedActivity key={shown.id} run={shown} />}
+        {shown && <FeedActivity key={shown.id} run={shown} onReview={demo.focusReview} />}
         <ProfileSummary user={data.activeUser} role={activeRole} />
         <section className="panel rail-panel">
           <div className="rail-heading">
@@ -2775,7 +2809,7 @@ export function FeedPageClient({ questionId, liveFeed = false }: { questionId?: 
 
       <div className="social-main">
         <FeedControls demo={demo} />
-        {shown && <FeedPosts key={shown.id} run={shown} />}
+        {shown && <FeedPosts key={shown.id} run={shown} focus={demo.review} />}
 
         <button className="compose-fab" type="button" aria-label="Ask a question" onClick={() => setComposeOpen(true)}>
           <IconOnly icon={Plus} />
@@ -2834,7 +2868,12 @@ export function FeedPageClient({ questionId, liveFeed = false }: { questionId?: 
             </div>
           </details>
           <div className="post-list">
-            {filteredFeedItems.length ? (
+            {feedFailed ? (
+              <div className="empty-state">
+                <strong>Saved questions couldn’t load.</strong>
+                <button type="button" onClick={() => setFeedRefreshNonce(value => value + 1)}>Retry saved feed</button>
+              </div>
+            ) : filteredFeedItems.length ? (
               filteredFeedItems.map((item) =>
                 item.itemType === "question" && item.question ? (
                   <PostCard
@@ -2993,6 +3032,7 @@ export function PublicProfilePageClient({ username }: { username: string }) {
             <h1>{profile.displayName}</h1>
             <p className="muted">@{profile.username}</p>
             {profile.bio ? <p>{profile.bio}</p> : <p className="muted">A Popular Consensus member sharing questions with the crowd.</p>}
+            <ProfileReputation points={profile.reputation} />
           </div>
         </div>
         <div className="profile-action-stack">

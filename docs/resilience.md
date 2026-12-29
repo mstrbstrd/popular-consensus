@@ -40,12 +40,53 @@ trials use disposable services separate from your saved polls.
 ### Live votes and comments
 
 Open [Questions](http://127.0.0.1:3000/feed?live=1) in the local demo.
-**Start live feed** creates three temporary communities. The library,
+**Start live feed** creates five temporary communities. The library,
 community garden and makers club each get a poll. Three groups of 100
 fictional people visit over about two minutes. Each person opens their
 community feed and votes. Eighteen people per poll also post a scripted
 comment. Each run shuffles the participants and draws fresh answers
 independently of the comment text.
+
+At the same time, 12 other accounts handle five submissions in Park Council
+and Festival Crew. The worker creates the accounts, memberships, moderator
+appointments and rules through the API. A script sets the order and content
+of the decisions. The browser only receives an update after the server
+has processed the action and the worker has checked the stored records.
+
+| Question | What to watch |
+| --- | --- |
+| Pond bench | Approval, a proposal bond and a refund when the poll opens |
+| Dinosaur parade | Suggested redirect, author consent and a new group’s review |
+| Dog treats | A sales pitch, a decline and a free appeal that fails |
+| Quiet hour | A decline overturned by another moderator, a fresh approval and a failed challenge |
+| Water station | A successful sponsorship challenge and a failed bonded appeal |
+
+**Moderation** follows the latest action. Use **Follow this question** or
+the question selector to keep one history open. Click **Follow live** to
+resume. **Reviews** in the activity list filters out votes and comments.
+The three reviewed proposals that open are separate from the three polls
+used to check the 300 votes. Unpublished drafts in this view are fictional.
+The real review queue stays private to the author and eligible reviewers.
+
+**PC ledger** reads the latest position on each bond. Both new groups
+set a 100 PC proposal bond, 50 PC challenge bond and 5 PC appeal bond.
+For this trial each losing bond sends 5 PC to the treasury. A successful
+challenger receives 95 PC, a proposer facing a failed challenge receives
+45 PC and a failed bonded appeal pays only the fee. These terms leave
+the app’s defaults unchanged. The API records the entries locally.
+There is no wallet funding check or token transfer. The same group owner
+rules on the sponsorship challenge and its bonded appeal under MVP rules.
+
+| Posted | Returned | Slashed | Rewards from slashes | Treasury from slashes | Still held |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 505 PC | 350 PC | 155 PC | 140 PC | 15 PC | 0 PC |
+
+**People** shows the 12 profiles. Each starts at zero. The worker compares
+stored account totals to reputation events. Dion earns 5 points for the
+successful challenge. Jo earns 10 and Sam earns 2 for registry rulings and
+opening polls. Points are non-transferable and do not affect a vote’s weight.
+To check the cases alone with local PostgreSQL and the regular crowd setup,
+run `RUN_CROWD_SANDBOX_TESTS=true node --import tsx --test scripts/crowd/feed.test.ts`.
 
 The cards above the saved questions show the latest voter and comment.
 Select the vote count for the full list of fictional participants, or the
@@ -56,12 +97,15 @@ an active run or select **Last run** to reopen the latest trial until the
 server restarts or a new trial replaces it.
 
 Each update corresponds to a successful local API action. The server sends
-indices into the fictional cast and script, plus timestamps. The client
+indices into the fictional cast and script, timestamps, checked bond
+amounts and reputation totals. The client
 requests changes roughly twice per second while the feed is visible and
 recovers missed events on return. Individual answers and voting credentials
 stay off this stream. After closing, the worker compares each poll's tally
 and acceptance history with the submitted votes and checks the published
-comments against their authors and text. All three results appear together
+comments against their authors and text. Each review position must agree
+with the question’s treasury ledger and all 26 actions must complete.
+All three results appear together
 after the checks and cleanup succeed. The demo operator can still read votes.
 Fictional public participation leaves the visibility rules for real users
 unchanged.

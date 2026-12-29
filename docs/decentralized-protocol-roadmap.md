@@ -132,6 +132,19 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 
 ## Current Focus
 
+### 29 December · Live moderation, curation and reputation
+
+- [x] Run [five scripted cases](resilience.md#live-votes-and-comments) through the local API beside the 300-person feed. Show consent to redirect, both outcomes of a free editorial appeal and a separate bonded challenge appeal.
+- [x] Let authors appeal a decline once in the group queue. Exclude the author and the original reviewer from the ruling and any reopened publication decision.
+- [x] Show the two groups’ registry entries, per-account PC changes and reputation from stored records. Match the bond ledger with the treasury, verify point changes and reject inconsistent snapshots.
+- [x] Show aggregate reputation on public profiles, in the account view and beside the feed. Preserve equal voting weight.
+
+**Next decisions for a pilot**
+
+- [ ] Decide who can review a bonded appeal when the same curator could decide both rounds. Provide a fallback if a group lacks a second eligible moderator.
+- [ ] Validate economic splits for other governance settings and reconcile them with funded escrow before allowing transfers. Only the two simulated groups use the fully allocated split described here.
+- [ ] Review consent for private participation rewards across account totals, public events, exports and protocol records. A receipt holder can currently nominate an account without that account opting into public attribution. The live trial creates no participation receipts.
+
 ### 29 December · Group moderation before posting
 
 - [x] Let owners opt in to [question review](question-review.md), set a public rule and appoint direct members without granting wider poll powers.
@@ -139,8 +152,8 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 - [x] Move a public draft only with author consent and a fresh destination review. Keep restricted submissions in their group and existing polls unchanged.
 - [x] Provide a practice queue for all three roles, plus database and browser checks for consent, group boundaries and duplicate decisions.
 
-**Before a pilot** agree on how authors can appeal a decline, how long to keep
-private drafts and feedback, and when later edits need a new review. The
+**Before a pilot** agree on how long to keep private drafts and feedback,
+how long an appeal can wait, and when later edits need a new review. The
 current queue covers initial publication. Voting and tally review are separate.
 
 ### 29 December · Live participation in Questions

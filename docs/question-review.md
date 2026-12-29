@@ -14,6 +14,12 @@ and open **Picnic Club** to publish or decline. Choose **Owner** to change
 the rule and manage reviewers. Reset restores the examples. Practice uses
 this tab's session storage and sends no decisions to the server.
 
+To try an appeal, decline the library question as **Moderator**. Choose
+**Author**, open **Appeal this decision** and explain why it fits the rule.
+Choose **Owner** to uphold the decline or reopen the draft for a new review.
+To watch these actions go through the local API, open the
+[live feed](http://127.0.0.1:3000/feed?live=1) and select **Start live feed**.
+
 ## Use it in your group
 
 1. Sign in and choose **Question review** from [Questions](http://127.0.0.1:3000/feed).
@@ -34,6 +40,12 @@ this tab's session storage and sends no decisions to the server.
    must have a reviewer other than that author. It receives a new submission
    under its own rule, even if its usual screening is off. Feedback from the
    first group stays behind. The new group must approve before posting.
+6. An author may appeal a decline once, at no cost, in **My questions**.
+   A different eligible reviewer must explain why the original decision
+   stands or why the draft should return to the queue. The original reviewer
+   and author cannot decide the appeal or approve the reopened draft. The
+   appeal reviewer may make the subsequent publication decision. An author
+   can withdraw a pending appeal.
 
 ## What changes when a moderator publishes
 
@@ -46,9 +58,12 @@ moderator cannot use this queue to move an open poll or change a result.
 
 The local database stores draft text, reviewer, timestamps, reasons and
 handoff references. The author can see their submissions. Current reviewers
-see pending work in their group and their own prior decisions. There is no
-independent appeal service for these editorial decisions yet. Discuss
-retention, appeals and review of later edits before a real pilot.
+see eligible work in their group. After an appeal, the original reviewer
+loses access to the case. If no other reviewer is eligible, the appeal
+waits until the owner appoints one. No external service handles these
+decisions. A challenge against a published entry follows the separate
+bonded registry process. Discuss retention, reviewer availability and review
+of later edits before a real pilot.
 
 The launcher uses a development API that supports fictional accounts without
 credentials. Use fictional data. Registered accounts need a valid session

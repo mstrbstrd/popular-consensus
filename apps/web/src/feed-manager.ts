@@ -1,7 +1,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { localRunnerResponse } from "./simulation-manager";
-import type { FeedRun } from "./feed-types";
+import type { CivicBond, CivicEvent, FeedRun } from "./feed-types";
+import { cast, cases, reviewTerms as rules, type CaseStep } from "./feed-cast";
+import { balances, ledger, reviewSteps } from "./civic-feed";
 
 function launch(root: string) {
   const { PATH, HOME, TMPDIR, CROWD_PG_BIN } = process.env;
@@ -15,16 +17,67 @@ function index(value: unknown, limit: number): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value < limit;
 }
 
-// Only fixed indices into fictional content are published. No arbitrary text,
-// ballot choices, credentials, or API responses cross into the browser.
+function appendReview(events: CivicEvent[], input: Record<string, unknown>) {
+  const { caseId, step, bonds, reputation } = input;
+  if (!index(caseId, cases.length) || !index(step, cases[caseId].steps.length) ||
+      cases[caseId].steps[step].at !== events.length ||
+      !Array.isArray(reputation) || reputation.length !== cast.length ||
+      !reputation.every((n, i) => index(n, 10001) && n >= (events.at(-1)?.reputation[i] ?? 0)) ||
+      !Array.isArray(bonds) || bonds.length > 3) return false;
+  const positions: CivicBond[] = [];
+  for (const raw of bonds) {
+    if (!raw || typeof raw !== "object") return false;
+    const { account, type, amount, refunded, slashed, reward, treasury } = raw;
+    if (!index(account, cast.length) || !["Proposal", "Challenge", "Appeal"].includes(type) ||
+        positions.some(bond => bond.type === type) || ![amount, refunded, slashed, reward, treasury].every(n => index(n, 10001)) ||
+        !amount || refunded + slashed > amount) return false;
+    positions.push({ account, type, amount, refunded, slashed, reward, treasury });
+  }
+  // Match the action to its actual paying party. A balanced ledger alone
+  // would also accept a missing bond or an award to the wrong account.
+  const steps = cases[caseId].steps.slice(0, step + 1);
+  const actor = (op: CaseStep["op"]) => steps.find(s => s.op === op)?.actor;
+  const has = (op: CaseStep["op"]) => actor(op) !== undefined;
+  const matches = (type: CivicBond["type"], owner: number | undefined, amount: number,
+    returned: boolean, lost: boolean, earned: number) => {
+    const bond = positions.find(b => b.type === type);
+    return owner === undefined ? !bond : bond?.account === owner && bond.amount === amount &&
+      bond.refunded === (returned ? amount : 0) && bond.slashed === (lost ? amount : 0) &&
+      bond.treasury === (lost ? rules.protocolFeePc : 0) && bond.reward === earned;
+  };
+  if (!matches("Proposal", has("Publish") ? actor("Submit") : undefined, rules.proposalBondPc,
+        has("Open"), has("Sustained"), has("Rejected") ? rules.failedChallengeProposerRewardPc : 0) ||
+      !matches("Challenge", actor("Challenge"), rules.challengeBondPc,
+        has("Sustained"), has("Rejected"), has("Sustained") ? rules.successfulChallengeRewardPc : 0) ||
+      !matches("Appeal", actor("BondedAppeal"), rules.appealBondPc, false, has("Upheld"), 0)) return false;
+  const current = steps[step];
+  const expected = events.at(-1)?.reputation.slice() ?? cast.map(() => 0);
+  if (["Open", "Sustained", "Rejected", "Upheld"].includes(current.op)) expected[current.actor] += rules.jurorRewardWeight;
+  if (current.op === "Sustained") expected[actor("Challenge")!] += rules.successfulChallengeReputation;
+  if (!expected.every((value, i) => reputation[i] === value)) return false;
+  const { slashed, treasury, reward } = balances(positions);
+  if (treasury + reward !== slashed) return false;
+  events.push({ caseId, step, ts: Date.now(), bonds: positions, reputation: [...reputation] });
+  return true;
+}
+
+// Only fixed indices into fictional content and bounded ledger values are published.
+// No arbitrary text, ballot choices, credentials, or raw responses cross into the browser.
 function logFor(run: FeedRun) {
   const voters = new Set<number>(), authors = new Set<number>(), lines = new Set<number>();
   const results: number[][] = [];
-  const complete = () => voters.size === 300 && authors.size === 54;
+  const reviews: CivicEvent[] = [];
+  run.civic = reviews;
+  const complete = () => {
+    if (voters.size !== 300 || authors.size !== 54 || reviews.length !== reviewSteps) return false;
+    const { totals, reputation } = ledger(reviews);
+    return totals.held === 0 && totals.reward > 0 && totals.treasury > 0 && reputation.some(n => n > 0);
+  };
 
   function append(message: unknown): boolean {
     if (!message || typeof message !== "object" || Array.isArray(message)) return false;
     const { kind, topic, person, line, counts } = message as Record<string, unknown>;
+    if (kind === "civic") return appendReview(reviews, message as Record<string, unknown>);
     if (!index(topic, 3)) return false;
     if (kind === "open") {
       if (run.opened.includes(topic)) return false;
@@ -65,9 +118,13 @@ export class FeedManager {
   read(query: URLSearchParams) {
     const run = this.current;
     if (!run) return null;
-    const from = query.get("from");
-    const offset = query.get("id") === run.id && from && /^\d{1,3}$/.test(from) && +from <= run.events.length ? +from : 0;
-    return { ...run, offset, events: run.events.slice(offset) };
+    const cursor = (key: string, length: number) => {
+      const from = query.get(key);
+      return query.get("id") === run.id && from && /^\d{1,3}$/.test(from) && +from <= length ? +from : 0;
+    };
+    const offset = cursor("from", run.events.length);
+    const civicOffset = cursor("civicFrom", run.civic?.length ?? 0);
+    return { ...run, offset, civicOffset, events: run.events.slice(offset), civic: run.civic?.slice(civicOffset) };
   }
 
   start(root: string) {

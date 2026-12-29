@@ -155,6 +155,8 @@ See the [devnet runbook](docs/local-appchain-devnet-runbook.md) to start service
 Open [Question review](http://127.0.0.1:3000/moderation) from Questions.
 Group owners can set a rule and appoint reviewers. Moderators can publish,
 decline with feedback or suggest a better group for the author to consider.
+An author can appeal a decline once for free. A different group moderator
+can uphold it or reopen the draft for a fresh decision.
 [Try all three roles](http://127.0.0.1:3000/moderation?practice=1) without an
 account, or see [how group review works](docs/question-review.md).
 
@@ -162,6 +164,10 @@ account, or see [how group review works](docs/question-review.md).
 
 In [Questions](http://127.0.0.1:3000/feed?live=1), select **Start live feed**
 to watch 300 fictional neighbours vote on three polls and post 54 comments.
+Alongside them, 12 people take five new questions through two groups. Follow
+a question in **Moderation**, inspect refunds, rewards and fees in **PC ledger**,
+or open a profile under **People**. The local API applies the groups’ bond
+rules and records reputation. This exercise moves no wallet funds.
 Select the vote count to see participants or the comment count to read the
 thread as new comments arrive. This [two-minute exercise](docs/resilience.md#live-votes-and-comments)
 uses the same local prerequisites as the other simulations.

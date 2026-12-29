@@ -1,0 +1,216 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { ArrowLeft, ArrowUpRight, Coins, History, Radio, ShieldCheck, UsersRound } from "lucide-react";
+import { cases, cast, reviewGroups, reviewTerms as terms } from "../src/feed-cast";
+import { balances, changes, ledger, previousBonds, reviewSteps } from "../src/civic-feed";
+import type { CivicEvent, FeedRun } from "../src/feed-types";
+import "./civic-feed.css";
+
+type Book = ReturnType<typeof ledger>;
+type Select = (index: number) => void;
+const signed = (n: number) => n > 0 ? "+" + n : String(n);
+
+export function CastFace({ account }: { account: number }) {
+  return <span className={"feed-face tone-" + account % 7} aria-hidden>
+    {cast[account].name.split(" ").map(word => word[0]).join("")}
+  </span>;
+}
+
+function Name({ account, show }: { account: number; show: Select }) {
+  return <button type="button" className="civic-name" onClick={() => show(account)}>
+    {cast[account].name}<ArrowUpRight size={13} aria-hidden />
+  </button>;
+}
+
+function Movement({ events, event }: { events: CivicEvent[]; event: CivicEvent }) {
+  const delta = changes(events, event);
+  const previous = previousBonds(events, event);
+  const { op } = cases[event.caseId].steps[event.step];
+  const notes: string[] = [];
+  if (op === "Appeal") notes.push("Editorial appeal · No bond");
+  for (const field of ["posted", "refunded", "slashed", "reward", "treasury"] as const) {
+    const value = delta[field];
+    if (!value) continue;
+    if (field === "treasury") {
+      notes.push(value + " PC to treasury");
+      continue;
+    }
+    const key = field === "posted" ? "amount" : field;
+    const bond = event.bonds.find(b => b[key] > (previous.find(old => old.type === b.type)?.[key] ?? 0));
+    if (bond) notes.push(cast[bond.account].name + (field === "reward" ? " +" : " · ") + value + " PC " + field);
+  }
+  delta.points.forEach((value, i) => {
+    if (value) notes.push(cast[i].name + " +" + value + " reputation");
+  });
+  return notes.length ? <div className="civic-delta">{notes.map(note => <span key={note}>{note}</span>)}</div> : null;
+}
+
+function Action({ event, events, show }: { event: CivicEvent; events: CivicEvent[]; show: Select }) {
+  const item = cases[event.caseId], step = item.steps[event.step];
+  const date = new Date(event.ts);
+  return <div className="civic-action">
+    <CastFace account={step.actor} />
+    <div>
+      <div className="civic-byline">
+        <Name account={step.actor} show={show} />
+        <span>{cast[step.actor].role}</span>
+        <time dateTime={date.toISOString()}>{date.toLocaleTimeString("en-GB")}</time>
+      </div>
+      <strong>{step.action}</strong>
+      {item.steps.some(s => s.group) && <small> · {step.group ?? item.group}</small>}
+      <p>{step.detail}</p>
+      <Movement events={events} event={event} />
+    </div>
+  </div>;
+}
+
+function Reviews({ events, book, selected, choose, show, live }: {
+  events: CivicEvent[]; book: Book; selected: number | null;
+  choose: (id: number | null) => void; show: Select; live: boolean;
+}) {
+  const current = selected === null ? events.at(-1) : book.latest.get(selected);
+  if (!current) return <p>{live ? "Setting up the review groups and local ledger…" : "No review actions recorded."}</p>;
+  const item = cases[current.caseId], step = item.steps[current.step];
+  const group = step.group ?? item.group;
+  const history = events.filter(e => e.caseId === current.caseId && e !== current).reverse();
+  const fixed = selected !== null;
+  return <>
+    <div className="civic-picker">
+      <select aria-label="Follow a question" value={selected ?? ""} onChange={e => choose(e.target.value === "" ? null : Number(e.target.value))}>
+        <option value="">{live ? "Follow live reviews" : "Latest review"}</option>
+        {Array.from(book.latest, ([id, event]) =>
+          <option value={id} key={id}>{cases[id].title} · {cases[id].steps[event.step].stage}</option>)}
+      </select>
+      {fixed && <button type="button" onClick={() => choose(null)}><Radio size={15} />{live ? "Follow live" : "Latest"}</button>}
+    </div>
+    <div className="civic-story" aria-live="polite" aria-atomic="true">
+      <div className="civic-heading">
+        <span>{group}</span>
+        <b data-op={step.op}>{step.stage}</b>
+      </div>
+      <h2>{item.title}</h2>
+      <Action key={step.at} event={current} events={events} show={show} />
+    </div>
+    {!fixed ? <button type="button" className="civic-track" onClick={() => choose(current.caseId)}>
+      <History size={15} /> Follow this question · {current.step + 1} {current.step ? "actions" : "action"}
+    </button> : <div className="civic-history">
+      <p><b>{group} rule</b> · {reviewGroups.find(g => g.name === group)?.rule}</p>
+      {history.map(event => <Action key={event.step} event={event} events={events} show={show} />)}
+    </div>}
+  </>;
+}
+
+function Registry({ book, show, choose }: { book: Book; show: Select; choose: Select }) {
+  const { totals } = book;
+  return <div className="civic-book">
+    <h2>Token-curated registry (TCR)</h2>
+    <p>These groups require {terms.proposalBondPc} PC to publish, {terms.challengeBondPc} to challenge and {terms.appealBondPc} to appeal a registry ruling. Editorial appeals are free.</p>
+    <p><b>{totals.posted} PC posted</b> · {totals.refunded} returned · {totals.slashed} slashed · {totals.held} held</p>
+    {Array.from(book.latest, ([id, event]) => event.bonds.length > 0 && <div key={id} className="civic-position">
+      <button type="button" className="civic-link" onClick={() => choose(id)}>{cases[id].title} <ArrowUpRight size={14} /></button>
+      {event.bonds.map(bond => {
+        const { held, net } = balances([bond]);
+        return <div key={bond.type} className="civic-bond">
+          <div><Name account={bond.account} show={show} /> <small>{bond.type} · {bond.amount} PC</small></div>
+          <span>{held ? held + " held" : bond.slashed ? bond.slashed + " slashed" : bond.refunded + " returned"}
+            {bond.reward > 0 && " · " + bond.reward + " reward"}
+            {bond.treasury > 0 && " · " + bond.treasury + " fee"}</span>
+          <b data-positive={net > 0}>{signed(net)} PC net</b>
+        </div>;
+      })}
+    </div>)}
+    {!book.bonds.length && <p>The first bond appears when a moderator approves a question.</p>}
+    <p className="civic-note">Net change is refunds plus rewards minus posted bonds. Slashed PC funds rewards and treasury fees in these groups. The local API tracks entries without wallet transfers.</p>
+  </div>;
+}
+
+function People({ book, events, account, show, choose }: {
+  book: Book; events: CivicEvent[]; account: number | null;
+  show: (account: number | null) => void; choose: Select;
+}) {
+  const note = <p className="civic-note">Successful challengers earn {terms.successfulChallengeReputation} points. Jurors earn {terms.jurorRewardWeight} for each ruling or poll opening. Reputation stays with the account and never increases voting weight.</p>;
+  if (account === null) return <>
+    <h2>People in review</h2>
+    {note}
+    <div className="civic-cast">
+      {cast.map((person, i) => <button type="button" key={i} onClick={() => show(i)}>
+        <CastFace account={i} />
+        <span>{person.name}<small>{person.role}</small></span>
+        <b>{book.reputation[i] ?? 0} pts</b>
+      </button>)}
+    </div>
+  </>;
+  const person = cast[account];
+  const position = balances(book.bonds.filter(b => b.account === account));
+  const activity = events.filter(e => cases[e.caseId].steps[e.step].actor === account ||
+    changes(events, e).points[account]).reverse();
+  return <div className="civic-profile">
+    <button type="button" className="civic-track" onClick={() => show(null)}><ArrowLeft size={15} /> All people</button>
+    <div className="civic-identity"><CastFace account={account} /><h2>{person.name}</h2><span>{person.role}</span></div>
+    <p>{person.bio}</p>
+    <div className="civic-person-stats">
+      <b>{book.reputation[account] ?? 0} reputation points</b>
+      <b>{signed(position.net)} PC net change</b>
+      <b>{position.held} PC held</b>
+    </div>
+    {position.posted > 0 && <p>{position.posted} PC posted · {position.refunded} returned · {position.slashed} slashed · {position.reward} in rewards</p>}
+    {note}
+    {activity.map(e => {
+      const item = cases[e.caseId], action = item.steps[e.step], points = changes(events, e).points[account];
+      return <button type="button" className="civic-link" key={action.at} onClick={() => choose(e.caseId)}>
+        <span>{action.actor === account ? action.action : "Won a challenge"}{points > 0 && " · +" + points + " points"}
+          <small>{item.title}</small></span><ArrowUpRight size={15} />
+      </button>;
+    })}
+    {!activity.length && <p>No actions yet in this run.</p>}
+  </div>;
+}
+
+const views = [["Moderation", ShieldCheck], ["PC ledger", Coins], ["People", UsersRound]] as const;
+
+export function CivicFeed({ events, status, focus }: {
+  events: CivicEvent[]; status: FeedRun["status"]; focus: { caseId: number } | null;
+}) {
+  const [tab, setTab] = useState<typeof views[number][0]>("Moderation");
+  const [selected, setSelected] = useState<number | null>(null);
+  const [account, setAccount] = useState<number | null>(null);
+  const book = ledger(events);
+  const { totals } = book;
+  const live = status === "running";
+  function reveal() {
+    const panel = document.getElementById("live-reviews");
+    if (panel && panel.getBoundingClientRect().top < 0) panel.scrollIntoView({ block: "start" });
+  }
+  function choose(id: number | null) {
+    setSelected(id);
+    setTab("Moderation");
+    reveal();
+  }
+  function show(id: number | null) {
+    setAccount(id);
+    setTab("People");
+    reveal();
+  }
+  useEffect(() => { if (focus) choose(focus.caseId); }, [focus]);
+  return <section id="live-reviews" className="civic" aria-label="Live question review">
+    <div className="civic-tabs">
+      {views.map(([label, Icon]) =>
+        <button key={label} type="button" aria-pressed={tab === label}
+          onClick={() => { setTab(label); setAccount(null); }}>
+          <Icon size={17} aria-hidden />{label}
+        </button>)}
+      <span>{events.length} / {reviewSteps} actions</span>
+    </div>
+    <dl className="civic-metrics" aria-label="Local PC totals">
+      {[["Held", totals.held], ["Refunded", totals.refunded], ["Slashed", totals.slashed],
+        ["Rewards", totals.reward], ["Treasury", totals.treasury]].map(([title, value]) =>
+        <div key={title}><dt>{title}</dt><dd>{value} <small>PC</small></dd></div>)}
+    </dl>
+    <div className="civic-content">
+      {tab === "Moderation" && <Reviews {...{ events, book, selected, choose, show, live }} />}
+      {tab === "PC ledger" && <Registry {...{ book, show, choose }} />}
+      {tab === "People" && <People {...{ book, events, account, show, choose }} />}
+    </div>
+  </section>;
+}

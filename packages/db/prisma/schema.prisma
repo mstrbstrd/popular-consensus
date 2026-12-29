@@ -326,6 +326,17 @@ model QuestionSubmission {
   decidedBy      String?
   reason         String?
   code           String?
+  // Snapshot the original decline before reopening for another decision.
+  declinedBy     String?
+  declinedAt     DateTime?
+  declineCode    String?
+  declineReason  String?
+  appealedAt     DateTime?
+  appealReason   String?
+  appealOutcome  String?
+  appealRuling   String?
+  ruledBy        String?
+  ruledAt        DateTime?
   destinationId  String?
   respondedAt    DateTime?
   sourceId       String?  @unique

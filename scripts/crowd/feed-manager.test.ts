@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { ChildProcess } from "node:child_process";
 import { test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
+import { balances, changes, ledger, reviewSteps } from "../../apps/web/src/civic-feed.ts";
+import { cases, cast } from "../../apps/web/src/feed-cast.ts";
 import { FeedManager, feedResponse } from "../../apps/web/src/feed-manager.ts";
+import { civicFixture } from "../../e2e/fixtures/feed-fixture.ts";
 
 const host = "127.0.0.1:3000";
 const headers = { host, origin: "http://" + host, "content-type": "application/json", "x-pc-simulation": "1" };
@@ -21,9 +24,13 @@ function fixture(timeout?: number) {
   const cancel = (id: string) => feedResponse(request("DELETE", { id }), manager, root);
   const read = () => manager.read(new URLSearchParams())!;
   const send = (input: unknown) => child.emit("message", input);
-  const fill = () => {
+  const fill = (reviews = civicFixture()) => {
     for (let topic = 0; topic < 3; topic++) send({ kind: "open", topic });
+    let review = 0;
     for (let person = 0; person < 300; person++) {
+      if (review < reviews.length && person === Math.floor(300 * review / reviews.length)) {
+        send({ kind: "civic", ...reviews[review++] });
+      }
       const topic = person % 3;
       send({ kind: "vote", topic, person });
       if (person < 54) send({ kind: "comment", topic, person, line: Math.floor(person / 3) });
@@ -50,22 +57,43 @@ test("reading the feed never starts a trial, and only the local preset may launc
   assert.deepEqual(launches, []);
 });
 
-test("resuming needs a matching run and offset and emits only sanitized activity", async () => {
+test("resuming needs a matching run, advances each cursor independently and sanitizes both streams", async () => {
   const { manager, send, child, start } = fixture();
   const { run } = await (await start()).json();
   send({ kind: "open", topic: 2 });
   send({ kind: "vote", person: 5, topic: 2, choice: "hidden", ts: 0 });
   send({ kind: "comment", person: 5, topic: 2, line: 0, body: "hidden" });
+  const [first, second, published] = civicFixture();
+  send({ kind: "civic", ...first });
+  send({ kind: "civic", ...second });
+  const raw = {
+    kind: "civic", ...published, ts: 0, reason: "hidden", accountId: "hidden",
+    bonds: [{ ...published.bonds[0], owner: "hidden" }]
+  };
+  send(raw);
+  raw.bonds[0].amount = 0;
+  raw.reputation[0] = 999;
   const get = async (suffix: string) => (await (await feedResponse(request("GET", undefined, suffix), manager, root)).json()).run;
   const current = await get("");
   assert.deepEqual(current.opened, [2]);
   assert.equal(current.events.length, 2);
   assert.ok(current.events[0].ts >= run.startedAt);
+  assert.equal(current.civicOffset, 0);
+  assert.equal(current.civic.length, 3);
+  assert.ok(current.civic[2].ts >= run.startedAt);
+  assert.deepEqual({ ...current.civic[2], ts: published.ts }, civicFixture()[2]);
   assert.doesNotMatch(JSON.stringify(current), /hidden/);
   const query = "?id=" + run.id + "&from=";
   assert.deepEqual(await get(query + 1), { ...current, offset: 1, events: current.events.slice(1) });
-  assert.deepEqual((await get(query + 2)).events, []);
-  for (const suffix of [query + 3, query + "-1", query + "1.5", "?id=stale&from=1", "?from=1"]) {
+  assert.deepEqual(await get(query + "1&civicFrom=2"), {
+    ...current, offset: 1, events: current.events.slice(1), civicOffset: 2, civic: current.civic.slice(2)
+  });
+  assert.deepEqual(await get(query + "2&civicFrom=3"), { ...current, offset: 2, events: [], civicOffset: 3, civic: [] });
+  assert.deepEqual(await get(query + "3&civicFrom=1"), { ...current, civicOffset: 1, civic: current.civic.slice(1) });
+  for (const bad of ["-1", "4", "1.5", "1e0", "0001"]) {
+    assert.deepEqual(await get(query + "1&civicFrom=" + bad), { ...current, offset: 1, events: current.events.slice(1) });
+  }
+  for (const suffix of [query + 3, query + "-1", query + "1.5", "?id=stale&from=1&civicFrom=1", "?from=1&civicFrom=1"]) {
     assert.deepEqual(await get(suffix), current);
   }
   child.emit("close", 0);
@@ -86,6 +114,111 @@ test("only a complete, successful run publishes three aggregate results after wo
     assert.equal(read().status, mode === "success" ? "passed" : "failed");
     assert.deepEqual(read().counts, mode === "success" ? [counts, counts, counts] : undefined);
     assert.equal(read().events.length, 354);
+    assert.equal(read().civic?.length, reviewSteps);
+  }
+});
+
+test("a complete vote and comment stream cannot publish results without the final civic settlement", () => {
+  for (const incomplete of [[], civicFixture().slice(0, -1)]) {
+    const { manager, send, fill, read, child, signals } = fixture();
+    manager.start(root);
+    fill(incomplete);
+    assert.equal(read().status, "running");
+    assert.equal(read().events.length, 354);
+    for (const topic of [0, 1, 2]) send({ kind: "result", topic, counts: [55, 35, 10] });
+    assert.deepEqual(signals, ["SIGTERM"]);
+    child.emit("close", 0);
+    assert.equal(read().status, "failed");
+    assert.equal(read().counts, undefined);
+  }
+});
+
+test("out-of-order, duplicated or invalid civic snapshots stop the run at the last valid step", () => {
+  const reviews = civicFixture();
+  const reject = (at: number, invalid: object) => {
+    const { manager, send, read, signals, child } = fixture();
+    manager.start(root);
+    for (const event of reviews.slice(0, at)) send({ kind: "civic", ...event });
+    assert.equal(read().status, "running");
+    send({ kind: "civic", ...reviews[at], ...invalid });
+    assert.deepEqual(signals, ["SIGTERM"], JSON.stringify(invalid));
+    send({ kind: "civic", ...reviews[at] });
+    child.emit("close", 0);
+    assert.equal(read().status, "failed");
+    assert.equal(read().civic?.length, at);
+    assert.equal(read().counts, undefined);
+  };
+  reject(0, reviews[1]);
+  reject(1, reviews[0]);
+  reject(1, reviews[2]);
+  for (const invalid of [
+    { caseId: -1 }, { caseId: cases.length }, { step: "0" }, { step: 1.5 }, { step: 3 },
+    { reputation: null }, { reputation: [] }, { bonds: null }, { bonds: [null] }, { bonds: reviews[2].bonds }
+  ]) reject(0, invalid);
+
+  const published = reviews[2].bonds[0];
+  reject(2, { bonds: [] });
+  reject(2, { bonds: [published, published] });
+  for (const invalid of [
+    { account: 1 }, { account: cast.length }, { type: "Challenge" }, { type: "Other" },
+    { amount: 1 }, { amount: 100.5 }, { amount: 10001 }, { refunded: 101 }, { slashed: -1 }, { treasury: 5 }
+  ]) reject(2, { bonds: [{ ...published, ...invalid }] });
+
+  const ruling = reviews.findIndex(e => cases[e.caseId].steps[e.step].op === "Sustained");
+  const { reputation, bonds: [proposal, challenge] } = reviews[ruling];
+  for (const value of [0, 4, 6, -1, 5.1, "5", 10001]) {
+    const points: unknown[] = [...reputation];
+    points[challenge.account] = value;
+    reject(ruling, { reputation: points });
+  }
+  reject(ruling, { reputation: reviews[ruling - 1].reputation });
+  reject(ruling, { bonds: [proposal] });
+  reject(ruling, { bonds: [proposal, { ...challenge, reward: 94 }] });
+  // Still balances, but pays the wrong fee or person.
+  reject(ruling, { bonds: [{ ...proposal, treasury: 6 }, { ...challenge, reward: 94 }] });
+  reject(ruling, { bonds: [{ ...proposal, reward: 95 }, { ...challenge, reward: 0 }] });
+  const appeal = reviews.findIndex(e => cases[e.caseId].steps[e.step].op === "BondedAppeal");
+  reject(appeal, { bonds: [proposal, challenge] });
+  reject(appeal, { bonds: [{ ...proposal, slashed: 0, treasury: 0 }, { ...challenge, reward: 0 }, reviews[appeal].bonds[2]] });
+});
+
+test("civic ledger uses the latest positions per question and the latest reputation across questions", () => {
+  const reviews = civicFixture();
+  const { latest, bonds, reputation, totals } = ledger(reviews);
+  assert.equal(reviews.length, 26);
+  assert.equal(latest.size, cases.length);
+  assert.equal(bonds.length, 7);
+  assert.deepEqual(totals, { posted: 505, refunded: 350, slashed: 155, reward: 140, treasury: 15, held: 0, net: -15 });
+  assert.deepEqual(reputation, [0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 10, 2]);
+  assert.deepEqual(latest.get(2)?.bonds, []); // A moderation appeal has no bond.
+  assert.deepEqual(balances(bonds.filter(b => b.caseId === 3)), {
+    posted: 150, refunded: 100, slashed: 50, reward: 45, treasury: 5, held: 0, net: -5
+  });
+  assert.deepEqual(balances(bonds.filter(b => b.caseId === 4)), {
+    posted: 155, refunded: 50, slashed: 105, reward: 95, treasury: 10, held: 0, net: -10
+  });
+  for (const [name, expected] of [["Rex Hart", -105], ["Dion Scott", 95], ["Nell James", -50], ["Sana Malik", 45]] as const) {
+    assert.equal(balances(bonds.filter(b => cast[b.account].name === name)).net, expected);
+  }
+});
+
+test("changes compares bonds to the previous step of that case and points to the previous global snapshot", () => {
+  const reviews = civicFixture();
+  const movements: Record<string, Partial<ReturnType<typeof changes>>> = {
+    Publish: { posted: 100 }, Open: { refunded: 100 }, Challenge: { posted: 50 },
+    Rejected: { slashed: 50, reward: 45, treasury: 5 },
+    Sustained: { refunded: 50, slashed: 100, reward: 95, treasury: 5 },
+    BondedAppeal: { posted: 5 }, Upheld: { slashed: 5, treasury: 5 }
+  };
+  for (const [index, event] of reviews.entries()) {
+    const { op, actor, at } = cases[event.caseId].steps[event.step];
+    assert.equal(at, index);
+    const points = cast.map(() => 0);
+    if (["Open", "Rejected", "Sustained", "Upheld"].includes(op)) points[actor] = 2;
+    if (op === "Sustained") points[cast.findIndex(user => user.name === "Dion Scott")] = 5;
+    assert.deepEqual(changes(reviews, event), {
+      posted: 0, refunded: 0, slashed: 0, reward: 0, treasury: 0, points, ...movements[op]
+    }, op);
   }
 });
 

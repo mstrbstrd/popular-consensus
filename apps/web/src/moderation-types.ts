@@ -14,13 +14,21 @@ export type Submission = {
   title: string;
   body: string;
   audience: "Public" | "Followers" | "Members";
-  status: "Pending" | "Published" | "Declined" | "Suggested" | "Redirected" | "Withdrawn";
+  status: "Pending" | "Published" | "Declined" | "Appealed" | "Upheld" | "Suggested" | "Redirected" | "Withdrawn";
   mine: boolean;
   canRedirect: boolean;
   rule: string;
   createdAt: string;
   reason: string | null;
   code: "Unserious" | "OffTopic" | "Other" | null;
+  appeal?: {
+    originalCode: NonNullable<Submission["code"]>;
+    originalReason: string;
+    reason: string;
+    outcome: "Reopen" | "Uphold" | null;
+    ruling: string | null;
+  };
+  practiceDeclinedBy?: ReviewGroup["role"];
   destinationId: string | null;
   destinationName: string | null;
   questionId: string | null;
