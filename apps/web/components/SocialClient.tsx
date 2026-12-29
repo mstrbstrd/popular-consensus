@@ -3,7 +3,7 @@
 import { readSubmission, submissionRequest, type DemoSubmissionStatus } from "./demo-submission";
 import { DemoBallot, DemoVoteNotice, resultActionError, resultActionHint, useDemoDeadline } from "./DemoBallot";
 import { HelpRequest } from "./HelpRequest";
-import { fundingDeadline, PollFunding } from "./PollFunding";
+import { fundingDeadline, PollFunding, releaseFirst, type FundingCheck, type FundingReview } from "./PollFunding";
 import { SettlementPanel, type ReviewChallenge, awaitingSettlement } from "./SettlementPanel";
 import { FeedActivity, FeedControls, FeedPosts, useFeedSimulation } from "./FeedSimulation";
 import "./profile-reputation.css";
@@ -158,10 +158,10 @@ type ChildProposal = {
 
 type Question = {
   id: string;
-  funding?: {
+  funding?: FundingReview & {
     goalPc: number; committedPc: number; requirePassingVote?: boolean;
     status: "Open" | "Funded" | "Expired" | "AwaitingVote" | "VoteFailed" | "Released";
-    closedAt?: string | null; releaseAt?: string | null;
+    closedAt?: string | null;
   };
   title: string;
   status: string;
@@ -805,6 +805,11 @@ function fundingLabel(goal: NonNullable<Question["funding"]>) {
   if (goal.status === "Released") return "Pledges released · Deadline passed";
   if (goal.status === "VoteFailed") return "Pledges released · Vote did not pass";
   if (goal.status === "AwaitingVote" && goal.closedAt && goal.releaseAt) {
+    if (releaseFirst(goal)) return "Review exceeds deadline · Pledges release " + fundingDeadline(goal.releaseAt);
+    if (goal.challengeBlockedBy) return "Finalization blocked · Release deadline " + fundingDeadline(goal.releaseAt);
+    if (goal.challengeOpen && goal.challengeEndsAt) {
+      return (goal.revised ? "Revised result" : "Result under review") + " · Earliest finalization " + fundingDeadline(goal.challengeEndsAt);
+    }
     return "Awaiting final vote · Release deadline " + fundingDeadline(goal.releaseAt);
   }
   const action = goal.status === "AwaitingVote" ? "Awaiting final vote" : goal.status === "Funded" ? "Funded" :
@@ -1492,6 +1497,7 @@ export function FeedPageClient({ questionId, liveFeed = false }: { questionId?: 
   const [feedRefreshNonce, setFeedRefreshNonce] = useState(0);
   const [selectedQuestionId, setSelectedQuestionId] = useState("");
   const [directQuestion, setDirectQuestion] = useState<Question | null>(null);
+  const [fundingCheck, setFundingCheck] = useState<FundingCheck>();
   const [directQuestionLoading, setDirectQuestionLoading] = useState(Boolean(questionId));
   const [discussion, setDiscussion] = useState<DiscussionPost[]>([]);
   const [discussionDraft, setDiscussionDraft] = useState("");
@@ -1588,14 +1594,16 @@ export function FeedPageClient({ questionId, liveFeed = false }: { questionId?: 
       ["Submitted", "Accepted"].includes(selectedQuestion.status) &&
       !pendingChallenge && !heldChallenge
   );
-  const canChallengeResult = Boolean(selectedQuestion?.poll?.result && data.activeUser && !pendingResultChallenge && !heldResult);
-  const canRuleResultChallenge = Boolean(pendingResultChallenge && data.activeUser && canCurateSelectedQuestion);
-  const canFinalizeAndArchive = Boolean(
-    selectedQuestion?.poll?.result &&
-      !pendingResultChallenge && !heldResult &&
-      canCurateSelectedQuestion &&
-      ["Published", "Corrected"].includes(selectedQuestion.poll.result.finalStatus ?? "Published")
-  );
+  const review = fundingCheck?.pollId === selectedQuestion?.poll?.id ? fundingCheck : undefined;
+  const reviewable = Boolean(selectedQuestion?.poll?.result && !pendingResultChallenge && !heldResult &&
+    !review?.blockedBy && !review?.decided &&
+    ["Published", "Corrected"].includes(selectedQuestion.poll.result.finalStatus ?? "Published"));
+  const canChallengeResult = Boolean(reviewable && data.activeUser);
+  const canRuleResultChallenge = Boolean(pendingResultChallenge && data.activeUser && canCurateSelectedQuestion &&
+    !isActiveUserProposer && pendingResultChallenge.challenger !== data.activeUser.id);
+  const fundingHold = review?.hold ?? (!review && selectedQuestion?.poll?.result && selectedQuestion.audience === "Public" &&
+    selectedQuestionCommunity?.visibility === "Public" ? "Checking the funding rules." : null);
+  const canFinalizeAndArchive = reviewable && canCurateSelectedQuestion && !fundingHold;
   const ballotDisabledReason = selectedQuestion?.poll
     ? !isPollOpen
       ? pollStatus === "Closed"
@@ -1695,7 +1703,7 @@ export function FeedPageClient({ questionId, liveFeed = false }: { questionId?: 
     return () => {
       active = false;
     };
-  }, [data.activeUser?.id, questionId, feedRefreshNonce]);
+  }, [data.activeUser?.id, questionId, feedRefreshNonce, review?.publishedAt ?? null, review?.blockedBy ?? null, Boolean(review?.decided)]);
 
   useEffect(() => {
     setCredential(null);
@@ -1756,8 +1764,13 @@ export function FeedPageClient({ questionId, liveFeed = false }: { questionId?: 
 
   useEffect(() => {
     if (questionId) return;
-    const deadlines = feedQuestions.flatMap(q => q.funding?.status === "AwaitingVote" && q.funding.releaseAt
-      ? [Date.parse(q.funding.releaseAt)] : []).filter(Number.isFinite);
+    const deadlines = feedQuestions.flatMap(q => {
+      const goal = q.funding;
+      if (goal?.status !== "AwaitingVote" || !goal.releaseAt) return [];
+      const times = [Date.parse(goal.releaseAt)];
+      if (goal.challengeOpen && goal.challengeEndsAt) times.push(Date.parse(goal.challengeEndsAt));
+      return times;
+    }).filter(Number.isFinite);
     if (!deadlines.length) return;
     // Refresh once at the closest deadline. Avoid assuming a payment or
     // release from a client-side clock that may be ahead of the API.
@@ -2171,7 +2184,7 @@ export function FeedPageClient({ questionId, liveFeed = false }: { questionId?: 
   }
 
   async function finalizeAndArchive() {
-    if (!selectedQuestion?.poll || !data.activeUser) return;
+    if (!selectedQuestion?.poll || !data.activeUser || !canFinalizeAndArchive) return;
     await apiCall(`/polls/${selectedQuestion.poll.id}/finalize`, { method: "POST", body: JSON.stringify({ curator: data.activeUser.id }) });
     await apiCall(`/questions/${selectedQuestion.id}/archive`, { method: "POST", body: JSON.stringify({ curator: data.activeUser.id }) });
     data.setMessage("Final result saved to the public record.");
@@ -2505,7 +2518,10 @@ export function FeedPageClient({ questionId, liveFeed = false }: { questionId?: 
   }
 
   function renderQuestionDetail() {
-    if (directQuestionLoading && questionId) {
+    // Keep open review controls mounted during background updates on the
+    // same public poll. Always hide a previous or restricted question.
+    if (directQuestionLoading && questionId && (directQuestion?.id !== questionId ||
+      directQuestion.audience !== "Public" || directQuestion.community?.visibility !== "Public")) {
       return (
         <div className="empty-state">
           <strong>Loading question</strong>
@@ -2594,7 +2610,8 @@ export function FeedPageClient({ questionId, liveFeed = false }: { questionId?: 
 
         {selectedQuestion.poll && selectedQuestion.poll.status !== "Configured" && selectedQuestion.audience === "Public" && (
           <PollFunding key={`${selectedQuestion.poll.id}:${selectedQuestion.poll.status}:${data.activeUser?.id}`}
-            actor={data.activeUser?.id} pollId={selectedQuestion.poll.id} closesAt={selectedQuestion.closesAt} apiCall={apiCall} />
+            actor={data.activeUser?.id} pollId={selectedQuestion.poll.id} closesAt={selectedQuestion.closesAt} apiCall={apiCall}
+            onCheck={setFundingCheck} refreshNonce={feedRefreshNonce} />
         )}
 
         <section className="panel thread-panel">
@@ -2663,7 +2680,7 @@ export function FeedPageClient({ questionId, liveFeed = false }: { questionId?: 
                 <SettlementPanel challenge={heldChallenge} canSettle={canCurateSelectedQuestion} pending={pending}
                   onSettle={() => void runCivicAction(() => settleBonds())} />
               </section>
-              <section className="action-group">
+              <section className="action-group" id="result-actions">
                 <div className="group-heading">
                   <h3>Results</h3>
                   <p>{resultActionHint(pollStatus)}</p>
@@ -2681,11 +2698,16 @@ export function FeedPageClient({ questionId, liveFeed = false }: { questionId?: 
                   <button type="button" onClick={() => void runCivicAction(() => ruleResultChallenge("Rejected"))} disabled={!canRuleResultChallenge || pending}>
                     <IconLabel icon={CheckCircle2}>Clear result flag</IconLabel>
                   </button>
+                  {canRuleResultChallenge && <button type="button" onClick={() => void runCivicAction(() => ruleResultChallenge("Sustained"))} disabled={pending}>
+                    <IconLabel icon={ShieldCheck}>Keep result flag</IconLabel>
+                  </button>}
                   <button type="button" onClick={() => void runCivicAction(finalizeAndArchive)} disabled={!canFinalizeAndArchive || pending}>
                     <IconLabel icon={Archive}>Save final result</IconLabel>
                   </button>
                 </div>
                 {pendingResultChallenge ? <small className="action-hint">Result flag open: {pendingResultChallenge.reasonCode}</small> : null}
+                {fundingHold && canCurateSelectedQuestion &&
+                  <small className="action-hint" role="status">{fundingHold} <a href="#funding">View pledge deadlines</a></small>}
                 <SettlementPanel result challenge={heldResult} canSettle={canCurateSelectedQuestion} pending={pending}
                   onSettle={() => void runCivicAction(() => settleBonds(true))} />
               </section>

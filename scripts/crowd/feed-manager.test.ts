@@ -27,7 +27,7 @@ function fixture(timeout?: number) {
   const send = (input: unknown) => child.emit("message", input);
   const fill = (reviews = civicFixture()) => {
     for (let topic = 0; topic < 4; topic++) send({ kind: "open", topic });
-    for (const event of fundingFixture().filter(e => !e.resultArtifactHash && e.day === undefined)) send({ kind: "funding", ...event });
+    for (const event of fundingFixture().filter(e => e.hour === undefined && e.day === undefined)) send({ kind: "funding", ...event });
     let review = 0;
     for (let person = 0; person < 400; person++) {
       if (review < reviews.length && person === Math.floor(400 * review / reviews.length)) {
@@ -37,7 +37,7 @@ function fixture(timeout?: number) {
       send({ kind: "vote", topic, person });
       if (person < 72) send({ kind: "comment", topic, person, line: Math.floor(person / 4) });
     }
-    if (reviews.length === reviewSteps) for (const event of fundingFixture().filter(e => e.resultArtifactHash || e.day !== undefined)) send({ kind: "funding", ...event });
+    if (reviews.length === reviewSteps) for (const event of fundingFixture().filter(e => e.hour !== undefined || e.day !== undefined)) send({ kind: "funding", ...event });
   };
   return { manager, child, send, fill, signals, launches, start, cancel, read };
 }
@@ -497,7 +497,7 @@ test("funding snapshots require verified totals, no early collections and no sup
       const { manager, send, signals, read, child } = fixture();
       manager.start(root);
       for (const topic of [0, 1, 2, 3]) send({ kind: "open", topic });
-      if (e.resultArtifactHash || e.day !== undefined) {
+      if (e.hour !== undefined || e.day !== undefined) {
         for (let person = 0; person < 400; person++) send({ kind: "vote", person, topic: person % 4 });
         for (const review of civicFixture()) send({ kind: "civic", ...review });
       }
@@ -536,7 +536,7 @@ test("only a majority can close each three-seat panel, with one verified ballot 
   }
 });
 
-test("a release requires a full uninterrupted week, then a separate late result that cannot collect", () => {
+test("funding requires 48 hours for review or a seven-day release with no late collection", () => {
   const events: FundingEvent[] = [];
   const fixture = fundingFixture();
   for (const e of fixture) {
@@ -545,6 +545,22 @@ test("a release requires a full uninterrupted week, then a separate late result 
       assert.equal(appendFunding(events, { ...e, ...patch }), false);
       assert.equal(events.length, before);
     };
+    if (e.hour !== undefined) {
+      invalid({ hour: e.hour + 1 });
+      invalid({ publishedAt: e.publishedAt! - 1 });
+      invalid({ challengeEndsAt: e.challengeEndsAt! - 1 });
+      invalid({ earlyBlocked: e.earlyBlocked ? undefined : true });
+      invalid({ challengeEvidenceHash: e.challengeEvidenceHash ? undefined : "sha256:" + "b".repeat(64) });
+      invalid({ challengeResolutionHash: e.challengeResolutionHash ? undefined : "sha256:" + "b".repeat(64) });
+      invalid({ decidedAt: e.challengeEndsAt! - 1 });
+      if (e.hour < 48) {
+        invalid({ status: "Funded", collectedPc: e.committedPc, resultArtifactHash: "sha256:" + "1".repeat(64) });
+        invalid({ status: "VoteFailed", resultArtifactHash: "sha256:" + "2".repeat(64) });
+      } else {
+        invalid({ resultArtifactHash: "sha256:" + "4".repeat(64) });
+        invalid({ resultArtifactHash: undefined });
+      }
+    } else invalid({ hour: 0 });
     if (e.day === undefined) invalid({ day: 0 });
     else {
       invalid({ day: e.day + 1 });
@@ -561,6 +577,6 @@ test("a release requires a full uninterrupted week, then a separate late result 
       } else invalid({ lateResultArtifactHash: "sha256:" + "b".repeat(64) });
     }
     assert.equal(appendFunding(events, { ...e }), true);
-    if (e.day !== undefined) invalid({});
+    if (e.day !== undefined || e.hour !== undefined) invalid({});
   }
 });

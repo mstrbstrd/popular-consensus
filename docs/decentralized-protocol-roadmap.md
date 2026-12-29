@@ -132,6 +132,12 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 
 ## Current Focus
 
+### 29 December · Mandatory challenge period for conditional pledges
+
+- [x] Require at least [48 hours after publication](poll-funding.md#finalization-and-disputes) to challenge the result of a fully pledged vote-dependent campaign. Start from the server’s publication record. Honor longer community periods. Restart review for a corrected or restored result. A rejection that leaves the count unchanged does not shorten or restart review.
+- [x] Show the publication time, earliest finalization and seven-day release deadline to authors, curators and backers. Keep dispute and appeal checks in force after hour 48. If review ends at or beyond the release deadline, return the credits. A late result cannot collect them.
+- [x] In the [live feed](resilience.md#live-votes-and-comments), file an oven tally challenge at hour 24 and reject it at hour 36. Verify that both the oven and the uncontested café block finalization at publication and hour 47. Finalize at hour 48. Save the review times, evidence, rulings and outcomes in the trial record.
+
 ### 29 December · Seven-day release for conditional pledges
 
 - [x] Return all reserved credits to backers [seven days after voting closes](poll-funding.md#finalization-and-disputes) if a full conditional campaign has no verified final result. The earlier of actual closure and the announced close starts the 168-hour period. A pending dispute, missing tally or absent curator cannot extend it.
@@ -182,7 +188,6 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 **Next decisions for a pilot**
 
 - [ ] Define recovery if a primary goes silent, the council cannot seat three eligible members or reach a majority, or the curator is offline. Escrow remains locked without a decision.
-- [ ] Decide whether to guarantee time for an initial result challenge before allowing finalization. Currently an undisputed result can be finalized immediately. The seven-day limit on conditional pledges applies even during review.
 - [ ] Before real payments, agree on recipients, dispute and refund rules and custody. All current campaigns use demo credits.
 - [ ] Review badge thresholds, correction requests and conduct expiry with pilot groups. Evaluate whether two completed appeals are enough evidence for the reviewer milestone.
 - [ ] Establish separately controlled jurors and custody. Define a fallback for a missing editorial reviewer and earlier appeals without a roster.

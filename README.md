@@ -177,10 +177,12 @@ As the signed-in author of an open public poll, choose **Add a funding goal**
 below the ballot. By default pledges transfer as soon as the goal is
 met. On eligible Support / Oppose polls you can instead choose **Require
 a passing vote before collection**. In that case reaching the goal
-reserves each authorized pledge until the result is final. More support
+reserves the pledges. A published result must remain open to challenges
+for at least **48 hours**. A correction restarts the review. A curator
+can finalize after review and resolution of all disputes. More support
 than opposition collects the funds. A loss or tie releases the pledges.
 Seven days after voting closes, any unresolved pledges automatically
-release. Late approval cannot trigger payment.
+release, even when review is still underway. Late approval cannot trigger payment.
 An unmet goal expires without a charge.
 See [poll crowdfunding](docs/poll-funding.md) for eligibility and examples.
 
@@ -188,12 +190,14 @@ See [poll crowdfunding](docs/poll-funding.md) for eligibility and examples.
 
 In [Questions](http://127.0.0.1:3000/feed?live=1), select **Start live feed**
 to watch 400 fictional neighbours vote on four polls and post 72 comments.
-Open **Funding** and follow River Friends. Three backers pledge 80 PC.
-After the hearings, watch the simulated week advance. On day seven
-all 80 PC return to the backers’ available balances. The vote passes
-an hour late on the simulation clock and the author receives zero.
-The library collects at its goal, the oven passes and collects 120 PC
-and the repair café loses and releases 100 PC.
+Open **Funding** after the appeals. Follow the garden pizza oven from
+publication to collection. A voter challenges the count at hour 24.
+A curator rejects the challenge at hour 36. An early attempt to finalize
+still fails at hour 47. The oven collects 120 PC at hour 48. Open
+**Funding history** for the evidence. The repair café loses and releases
+100 PC. The library collected at its goal. Follow River Friends through
+day seven to see all 80 PC released before a late result. Only the
+disposable simulation advances its clock.
 In **Moderation**, 21 accounts across three groups
 handle six new questions. About a minute in, select **Appeals**. Watch the
 eight-second reserve countdown, then the separate 12-second council clock.

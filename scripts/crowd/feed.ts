@@ -3,9 +3,8 @@
 import { randomInt, randomUUID } from "node:crypto";
 import { setTimeout as pause } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { releaseTopic } from "../../apps/web/src/feed-funding.ts";
 import { feedVoters, memberName, topics, votesPerTopic } from "../../apps/web/src/fictional-feed.ts";
-import { openFunding, type FundingNotice } from "./feed-funding.ts";
+import { openFunding, runFundingTimeline, type FundingNotice } from "./feed-funding.ts";
 import { runCases, type CivicNotice } from "./feed-cases.ts";
 import { check, CheckFailed, measure } from "./metrics.ts";
 import { visit } from "./participants.ts";
@@ -70,6 +69,7 @@ export function rehearsalBallots(topic: number): (0 | 1 | 2)[] {
 async function runThread(call: Request, poll: Poll, topic: number, start: number, signal: AbortSignal) {
   const plan = visitors(topic), choices = rehearsalBallots(topic);
   const funding = await openFunding(call, poll, topic, send);
+  check(funding, "missing-campaign");
   const commitments: string[] = [];
   const expected = [0, 0, 0];
   const comments: Comment[] = [];
@@ -100,7 +100,7 @@ async function runThread(call: Request, poll: Poll, topic: number, start: number
     expected[choice]++;
     commitments.push(receipt.ballotCommitment);
     await send({ kind: "vote", topic, person });
-    await funding?.visit(index, user.id);
+    await funding.visit(index, user.id);
     if (line !== undefined) {
       await pause(200, undefined, { signal });
       const body = topics[topic].comments[line];
@@ -118,12 +118,10 @@ async function runThread(call: Request, poll: Poll, topic: number, start: number
     check(Object.values(audit(commitments, events, expected, counts)).every(Boolean), "acceptance-history");
     return counts;
   }
-  // The footbridge gets no published tally until after the release deadline.
-  const counts = topic === releaseTopic ? undefined : await publish();
-  await funding?.close();
+  await funding.close();
   check(comments.length === topics[topic].comments.length, "missing-comments");
   checkDiscussion(poll.questionId, comments, await call("discussion", discussion));
-  return { counts, funding, publish };
+  return { funding, publish };
 }
 
 async function run() {
@@ -143,18 +141,7 @@ async function run() {
         Promise.all(polls.map((poll, topic) => runThread(request, poll, topic, start, stop))),
         runCases(request, polls[0].credentialSchemaId, start, stop, send)
       ]);
-      const tallies: number[][] = [];
-      // Finish all timely results before advancing the disposable API clock.
-      for (const [topic, { funding, counts, publish }] of threads.entries()) {
-        check(funding, "missing-campaign");
-        await pause(2100, undefined, { signal: stop });
-        if (topic === releaseTopic) {
-          await funding.waitForRelease(advanceTo, () => pause(1650, undefined, { signal: stop }));
-        }
-        const votes = counts ?? await publish();
-        await funding.finalize(votes);
-        tallies.push(votes);
-      }
+      const tallies = await runFundingTimeline(threads, advanceTo, ms => pause(ms, undefined, { signal: stop }));
       const { counts } = await request("final", "/__crowd");
       check(counts?.ballots === feedVoters && counts.ballotAcceptedEvents === feedVoters && counts.participationReceipts === 0, "stored-once");
       return tallies;

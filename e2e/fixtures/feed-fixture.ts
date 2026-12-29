@@ -1,4 +1,4 @@
-import { dayMs, releaseDays, releaseTopic, type FundingEvent } from "../../apps/web/src/feed-funding.ts";
+import { challengeHours, challengeTopic, dayMs, hourMs, releaseDays, releaseTopic, reviewHours, type FundingEvent } from "../../apps/web/src/feed-funding.ts";
 import { cases, cast, reviewIntervalMs } from "../../apps/web/src/feed-cast.ts";
 import type { CivicBond, CivicEvent, WalletDirectory } from "../../apps/web/src/feed-types.ts";
 
@@ -126,18 +126,38 @@ export function fundingFixture(startedAt = 0): FundingEvent[] {
   });
   const closedAt = startedAt + 134000;
   const releaseAt = closedAt + releaseDays * dayMs;
-  const dayEvent = (day: number): FundingEvent => ({
-    ...snapshot(releaseTopic, 3, 80, 134 + day * 1.65, day === releaseDays ? "Released" : "AwaitingVote"),
+  const publishedAt = closedAt + hourMs;
+  const challengeEndsAt = publishedAt + challengeHours * hourMs;
+  const dayEvent = (day: number, seconds: number): FundingEvent => ({
+    ...snapshot(releaseTopic, 3, 80, seconds, day === releaseDays ? "Released" : "AwaitingVote"),
     day, closedAt, releaseAt, ...(day === releaseDays && { releasedAt: releaseAt })
   });
+  const reviewEvent = (topic: number, hour: number, seconds: number): FundingEvent => {
+    const oven = topic === challengeTopic;
+    return {
+      ...snapshot(topic, 4, oven ? 120 : 100, seconds, hour < challengeHours ? "AwaitingVote" : oven ? "Funded" : "VoteFailed"),
+      hour, publishedAt, challengeEndsAt,
+      ...((hour === 0 || hour === 47) && { earlyBlocked: true }),
+      ...(oven && hour === 24 && { challengeEvidenceHash: "sha256:" + "4".repeat(64) }),
+      ...(oven && hour === 36 && { challengeResolutionHash: "sha256:" + "5".repeat(64) }),
+      ...(hour === challengeHours && { decidedAt: challengeEndsAt })
+    };
+  };
   return [
     snapshot(0, 0, 0, 0), snapshot(1, 0, 0, 0), snapshot(2, 0, 0, 0), snapshot(releaseTopic, 0, 0, 0),
     snapshot(1, 1, 20, 7), snapshot(0, 1, 25, 9), snapshot(2, 1, 15, 9), snapshot(releaseTopic, 1, 20, 9),
     snapshot(1, 2, 55, 20), snapshot(0, 2, 60, 32, "Funded"), snapshot(2, 2, 45, 32),
     snapshot(1, 3, 95, 35), snapshot(releaseTopic, 2, 55, 35), snapshot(1, 4, 120, 53, "AwaitingVote"),
     snapshot(2, 3, 70, 60), snapshot(releaseTopic, 3, 80, 60, "AwaitingVote"), snapshot(2, 4, 100, 75, "AwaitingVote"),
-    snapshot(1, 4, 120, 131, "Funded"), snapshot(2, 4, 100, 133, "VoteFailed"),
-    ...Array.from({ length: releaseDays + 1 }, (_, day) => dayEvent(day)),
-    { ...dayEvent(releaseDays), ts: startedAt + 148000, lateResultArtifactHash: "sha256:" + "3".repeat(64) }
+    dayEvent(0, 135),
+    ...reviewHours.flatMap((hour, i) => {
+      const observed = 135 + i * 3;
+      return [
+        ...(hour === 24 || hour === 47 ? [dayEvent(hour === 24 ? 1 : 2, observed - 0.1)] : []),
+        reviewEvent(challengeTopic, hour, observed), reviewEvent(2, hour, observed)
+      ];
+    }),
+    ...Array.from({ length: releaseDays - 2 }, (_, i) => dayEvent(i + 3, 150 + (i + 1) * 1.65)),
+    { ...dayEvent(releaseDays, 160), lateResultArtifactHash: "sha256:" + "3".repeat(64) }
   ];
 }

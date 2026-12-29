@@ -9,8 +9,8 @@ import "./civic-feed.css";
 import { BadgePreview, ProfileBadges } from "./ProfileBadges";
 import { liveProfileBadges } from "../src/live-profile-badges";
 import { Appeals, EscrowStatus, Receipt, Wallets } from "./FeedSettlement";
-import { campaigns, releaseDays, releaseTopic, type FundingEvent } from "../src/feed-funding";
-import { FeedFunding } from "./FeedFunding";
+import { campaigns, challengeTopic, releaseDays, releaseTopic, type FundingEvent } from "../src/feed-funding";
+import { FeedFunding, reviewCue } from "./FeedFunding";
 import { JuryTimeline } from "./JuryTimeline";
 
 type Book = ReturnType<typeof ledger>;
@@ -208,6 +208,7 @@ export function CivicFeed({ events, status, focus, funding = [], counts }: {
   const release = [...conditional.values()].find(e => e.status === "VoteFailed");
   const collection = [...conditional.values()].find(e => e.status === "Funded");
   const bridge = conditional.get(releaseTopic);
+  const challenge = reviewCue(conditional.get(challengeTopic));
   function reveal() {
     const panel = document.getElementById("live-reviews");
     if (panel && panel.getBoundingClientRect().top < 0) panel.scrollIntoView({ block: "start" });
@@ -244,7 +245,7 @@ export function CivicFeed({ events, status, focus, funding = [], counts }: {
       {tab === "Moderation" && (live || status === "passed") && (reserved > 0 || release || bridge?.status === "Released") &&
         <button type="button" className="civic-funding-link" onClick={() => { setTab("Funding"); reveal(); }}>
           <PiggyBank size={17} aria-hidden />
-          {bridge?.day !== undefined ?
+          {challenge ? <span>{challenge}</span> : bridge?.day !== undefined ?
             <span>Footbridge · Day {bridge.day} of {releaseDays} · {bridge.committedPc} PC {bridge.status === "Released" ? "released" : "reserved"}</span> :
             <span>{collection && collection.collectedPc + " PC collected · "}
               {release ? release.committedPc + " PC released after the vote" : reserved + " PC waiting for a passing vote"}</span>}

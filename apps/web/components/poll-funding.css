@@ -33,7 +33,7 @@
 .fund-heading strong[data-status="Released"] { color: #075844; background: #e6f8f1; }
 .poll-funding .fund-rule { padding: 10px 14px; color: #344866; background: #eff5fb; border-radius: 12px; }
 .fund-rule p + p { margin-top: 6px; }
-.fund-deadline {
+.fund-deadline, .fund-review {
   display: grid;
   gap: 4px 12px;
   grid-template-columns: auto 1fr;
@@ -42,11 +42,16 @@
   margin-top: 10px;
   padding-top: 10px;
 }
-.fund-deadline > .icon-label, .fund-deadline > time { font-weight: 750; }
-.fund-deadline > small { grid-column: 1 / -1; }
+.fund-deadline > .icon-label, .fund-deadline > time, .fund-review > .icon-label, .fund-review > time { font-weight: 750; }
+.fund-review > .icon-label, .fund-deadline > .icon-label { justify-self: start; }
+.fund-deadline > small, .fund-review > small, .fund-review > strong { grid-column: 1 / -1; }
+.fund-review > strong { color: #773a0b; }
+.fund-review-link { justify-self: start; color: var(--cyan-ink); font-weight: 700; }
+#result-actions { scroll-margin-top: 90px; }
 .fund-receipt > p { margin-top: 4px; }
 @media (max-width: 700px) {
-  .fund-deadline { grid-template-columns: minmax(0, 1fr); }
+  .fund-deadline, .fund-review { grid-template-columns: minmax(0, 1fr); }
+  .fund-review > b { margin-top: 4px; }
 }
 .poll-funding code { overflow-wrap: anywhere; font-size: 12px; }
 .fund-heading strong[data-status="Funded"], .fund-receipt { color: #075844; background: #e6f8f1; }
@@ -66,5 +71,5 @@
 .poll-funding [role="alert"] { color: var(--red); }
 .fund-post { display: grid; min-width: 0; }
 .fund-post .post { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
-.fund-link { padding: 8px 14px; background: #e6f8f1; color: #075844; text-decoration: none; border-radius: 0 0 14px 14px; font-size: 14px; font-weight: 750; }
+.fund-link { padding: 8px 14px; background: #e6f8f1; color: #075844; text-decoration: none; border-radius: 0 0 14px 14px; font-size: 14px; font-weight: 750; overflow-wrap: anywhere; }
 .fund-link:hover, .fund-link:focus { text-decoration: underline; }

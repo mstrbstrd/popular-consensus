@@ -2,7 +2,11 @@
 // No ballot, credential, account or individual wallet leaves the sandbox.
 export const releaseTopic = 3;
 export const releaseDays = 7;
-export const dayMs = 86_400_000;
+export const hourMs = 3_600_000;
+export const dayMs = 24 * hourMs;
+export const challengeTopic = 1;
+export const challengeHours = 48;
+export const reviewHours = [0, 12, 24, 36, 47, challengeHours] as const;
 export const campaigns = [
   { topic: 0, goalPc: 60, purpose: "Cover the library’s evening desk costs.", requirePassingVote: false,
     pledges: [[8, 25], [29, 35]] },
@@ -21,6 +25,14 @@ export type FundingEvent = {
   committedPc: number;
   collectedPc: number;
   resultArtifactHash?: string;
+  /** Hours since publication in the isolated trial. Never compare these to browser time. */
+  hour?: number;
+  publishedAt?: number;
+  challengeEndsAt?: number;
+  earlyBlocked?: boolean;
+  challengeEvidenceHash?: string;
+  challengeResolutionHash?: string;
+  decidedAt?: number;
   /** Simulated days after close. These timestamps use the disposable API clock, unlike ts. */
   day?: number;
   closedAt?: number;
@@ -33,7 +45,8 @@ export type FundingEvent = {
 
 function freshHash(events: FundingEvent[], hash: unknown): hash is string {
   return typeof hash === "string" && /^sha256:[0-9a-f]{64}$/.test(hash) && !/^sha256:0+$/.test(hash) &&
-    !events.some(e => e.resultArtifactHash === hash || e.lateResultArtifactHash === hash);
+    !events.some(e => e.resultArtifactHash === hash || e.lateResultArtifactHash === hash ||
+      e.challengeEvidenceHash === hash || e.challengeResolutionHash === hash);
 }
 
 export function appendFunding(events: FundingEvent[], input: Record<string, unknown>) {
@@ -47,6 +60,35 @@ export function appendFunding(events: FundingEvent[], input: Record<string, unkn
   const base = { topic: plan.topic, backers, committedPc, ts: Date.now() };
   const { day, closedAt, releaseAt, releasedAt, lateResultArtifactHash, resultArtifactHash } = input;
 
+  const { hour, publishedAt, challengeEndsAt, earlyBlocked, challengeEvidenceHash, challengeResolutionHash, decidedAt } = input;
+  const review = [hour, publishedAt, challengeEndsAt, earlyBlocked, challengeEvidenceHash, challengeResolutionHash, decidedAt];
+  const deadline = [day, closedAt, releaseAt, releasedAt, lateResultArtifactHash];
+  if (plan.topic !== releaseTopic && previous?.status === "AwaitingVote") {
+    const bridge = events.find(e => e.topic === releaseTopic && e.day === 0);
+    const i = history.length - plan.pledges.length - 1;
+    const oven = plan.topic === challengeTopic;
+    if (deadline.some(v => v !== undefined) || !bridge?.closedAt || typeof hour !== "number" ||
+        hour !== reviewHours[i] || publishedAt !== bridge.closedAt + hourMs ||
+        challengeEndsAt !== publishedAt + challengeHours * hourMs ||
+        earlyBlocked !== (hour === 0 || hour === 47 ? true : undefined)) return false;
+    // Only accept a challenge followed by its resolution on the oven. No
+    // private filing text or account details may enter the spectator feed.
+    if (oven && hour === 24 ? !freshHash(events, challengeEvidenceHash) : challengeEvidenceHash !== undefined) return false;
+    if (oven && hour === 36 ? !freshHash(events, challengeResolutionHash) : challengeResolutionHash !== undefined) return false;
+    const final = hour === challengeHours;
+    const status = !final ? "AwaitingVote" : oven ? "Funded" : "VoteFailed";
+    const collectedPc = status === "Funded" ? plan.goalPc : 0;
+    if (input.status !== status || input.collectedPc !== collectedPc ||
+        decidedAt !== (final ? challengeEndsAt : undefined) ||
+        (final ? !freshHash(events, resultArtifactHash) : resultArtifactHash !== undefined)) return false;
+    events.push({ ...base, status, collectedPc, hour, publishedAt, challengeEndsAt,
+      ...(earlyBlocked === true && { earlyBlocked: true }),
+      ...(typeof challengeEvidenceHash === "string" && { challengeEvidenceHash }),
+      ...(typeof challengeResolutionHash === "string" && { challengeResolutionHash }),
+      ...(typeof resultArtifactHash === "string" && { resultArtifactHash, decidedAt: challengeEndsAt }) });
+    return true;
+  }
+  if (review.some(v => v !== undefined)) return false;
   if (plan.topic === releaseTopic && previous && previous.status !== "Open") {
     const late = previous.status === "Released";
     const expectedDay = late ? releaseDays : (previous.day ?? -1) + 1;
@@ -63,17 +105,10 @@ export function appendFunding(events: FundingEvent[], input: Record<string, unkn
     return true;
   }
 
-  if ([day, closedAt, releaseAt, releasedAt, lateResultArtifactHash].some(v => v !== undefined)) return false;
-  if (previous && !["Open", "AwaitingVote"].includes(previous.status)) return false;
-  const full = committedPc === plan.goalPc;
-  const finalized = previous?.status === "AwaitingVote";
-  if (finalized) {
-    if (!freshHash(events, resultArtifactHash) || !["Funded", "VoteFailed"].includes(String(input.status))) return false;
-  } else if (resultArtifactHash !== undefined) return false;
-  const status = !full ? (history.length > plan.pledges.length ? "Expired" : "Open") :
-    !plan.requirePassingVote ? "Funded" : !finalized ? "AwaitingVote" : input.status === "Funded" ? "Funded" : "VoteFailed";
+  if (deadline.some(v => v !== undefined) || resultArtifactHash !== undefined || (previous && previous.status !== "Open")) return false;
+  const status = committedPc !== plan.goalPc ? "Open" : plan.requirePassingVote ? "AwaitingVote" : "Funded";
   const collectedPc = status === "Funded" ? plan.goalPc : 0;
   if (input.collectedPc !== collectedPc || input.status !== status) return false;
-  events.push({ ...base, collectedPc, status, ...(typeof resultArtifactHash === "string" && { resultArtifactHash }) });
+  events.push({ ...base, collectedPc, status });
   return true;
 }

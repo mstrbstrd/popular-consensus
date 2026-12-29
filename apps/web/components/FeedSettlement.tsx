@@ -3,7 +3,7 @@ import { ArrowRight, ArrowUpRight, CheckCircle2, Download, LockKeyhole, ShieldCh
 import { appealWindowSeconds, cases, cast, councilEscalationSeconds, openingPc, reserveEscalationSeconds, reviewGroups, type CaseStep } from "../src/feed-cast";
 import { balances } from "../src/civic-feed";
 import { liveProfileBadges } from "../src/live-profile-badges";
-import { campaigns, releaseDays, releaseTopic, type FundingEvent } from "../src/feed-funding";
+import { campaigns, challengeHours, releaseDays, type FundingEvent } from "../src/feed-funding";
 import { topics } from "../src/fictional-feed";
 import type { CivicEvent } from "../src/feed-types";
 import "./feed-settlement.css";
@@ -56,13 +56,19 @@ function saveRecord(events: CivicEvent[], status: string, funding: FundingEvent[
     appealWindowSeconds, reserveEscalationSeconds, councilEscalationSeconds,
     crowdfunding: {
       scope: "Separate local demo ledger. Public campaign totals only.",
+      clock: "Each time field records when the demo observed an update. Funding deadlines use simulated UTC.",
       goals: campaigns.map(({ topic, goalPc, purpose, requirePassingVote }) => ({
         question: topics[topic].title, goalPc, purpose, requirePassingVote,
-        ...(topic === releaseTopic && { simulatedTime: true, releaseAfterDays: releaseDays }),
+        ...(requirePassingVote && { simulatedTime: true, challengeWindowHours: challengeHours, releaseAfterDays: releaseDays }),
         finalTally: counts?.[topic] && { support: counts[topic][0], oppose: counts[topic][1], abstain: counts[topic][2] },
         history: funding.filter(e => e.topic === topic)
           .map(e => ({ time: new Date(e.ts).toISOString(), status: e.status, backers: e.backers,
             committedPc: e.committedPc, collectedPc: e.collectedPc, resultArtifactHash: e.resultArtifactHash,
+            hour: e.hour, earlyBlocked: e.earlyBlocked,
+            publishedAt: e.publishedAt !== undefined ? new Date(e.publishedAt).toISOString() : undefined,
+            challengeEndsAt: e.challengeEndsAt !== undefined ? new Date(e.challengeEndsAt).toISOString() : undefined,
+            challengeEvidenceHash: e.challengeEvidenceHash, challengeResolutionHash: e.challengeResolutionHash,
+            decidedAt: e.decidedAt !== undefined ? new Date(e.decidedAt).toISOString() : undefined,
             day: e.day, closedAt: e.closedAt !== undefined ? new Date(e.closedAt).toISOString() : undefined,
             releaseAt: e.releaseAt !== undefined ? new Date(e.releaseAt).toISOString() : undefined,
             ...(e.releasedAt !== undefined && { releasedAt: new Date(e.releasedAt).toISOString(), releasedPc: e.committedPc }),

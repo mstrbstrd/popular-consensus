@@ -4,9 +4,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowDownRight, BookOpen, Check, ChevronDown, ChevronUp, MessageCircle, Pizza, Radio, ShieldCheck, Square, Vote, Waves, Wrench } from "lucide-react";
 import { feedVoters, memberName, topics } from "../src/fictional-feed";
-import { releaseDays, releaseTopic } from "../src/feed-funding";
+import { challengeHours, challengeTopic, releaseDays, releaseTopic } from "../src/feed-funding";
 import { cases, cast } from "../src/feed-cast";
-import { FundingProgress } from "./FeedFunding";
+import { FundingProgress, reviewCue } from "./FeedFunding";
 import { CivicFeed, CastFace } from "./CivicFeed";
 import type { FeedEvent, FeedRun, FeedState } from "../src/feed-types";
 import "./feed-simulation.css";
@@ -130,9 +130,12 @@ export function FeedControls({ demo }: { demo: Demo }) {
   const votes = run?.events.filter(e => e.kind === "vote").length ?? 0;
   const comments = (run?.events.length ?? 0) - votes;
   const campaign = run?.funding?.filter(e => e.topic === releaseTopic).at(-1);
+  const oven = run?.funding?.filter(e => e.topic === challengeTopic).at(-1);
+  const challenge = reviewCue(oven);
+  const ovenCue = challenge ?? (oven?.status === "AwaitingVote" ? "Pizza oven · " + oven.committedPc + " PC reserved · Waiting for publication" : null);
   const status = run?.status === "passed" ? "Counts checked" : stopping ? "Stopping" :
     run?.status === "failed" ? "Run failed" : run?.status === "cancelled" ? "Stopped" :
-    error ? "Reconnecting" : campaign?.day !== undefined ? "Checking pledges" :
+    error ? "Reconnecting" : challenge ? "Result review" : campaign?.day !== undefined ? "Checking pledges" :
     votes === feedVoters ? "Finishing reviews" : "Live simulation";
   return (
     <section className="feed-hero feed-sim-hero">
@@ -161,14 +164,15 @@ export function FeedControls({ demo }: { demo: Demo }) {
           <b>{votes} {votes === 1 ? "vote" : "votes"}</b><b>{comments} {comments === 1 ? "comment" : "comments"}</b>
           {run.civic && <b>{run.civic.length} review {run.civic.length === 1 ? "action" : "actions"}</b>}
         </div>
-        {run.civic && campaign && campaign.status !== "Open" &&
+        {run.civic && (ovenCue || campaign && campaign.status !== "Open") &&
           <a className="feed-sim-deadline" href="#live-reviews" onClick={() => demo.focusReview("funding")}>
-            <Waves size={18} aria-hidden />
-            <span>{topics[releaseTopic].community} · {campaign.day === undefined ? "Goal met" : "Simulated day " + campaign.day + " of " + releaseDays}
-              {" · "}{campaign.committedPc} PC {campaign.status === "Released" ? "released" : "reserved"}</span>
+            {ovenCue ? <><Pizza size={18} aria-hidden /><span>{ovenCue}</span></> :
+              campaign && <><Waves size={18} aria-hidden />
+                <span>{topics[releaseTopic].community} · {campaign.day === undefined ? "Goal met" : "Simulated day " + campaign.day + " of " + releaseDays}
+                  {" · "}{campaign.committedPc} PC {campaign.status === "Released" ? "released" : "reserved"}</span></>}
             <b>View Funding <ArrowDownRight size={15} aria-hidden /></b>
           </a>}
-        <p>Follow three council votes in Appeals and conditional pledges in Funding. All accounts and funds are simulated.</p>
+        <p>Follow council votes in Appeals and the {challengeHours}-hour challenge window in Funding. All accounts and funds are simulated.</p>
       </> :
         <p>{enabled ? "Watch " + feedVoters + " neighbours vote, fund projects and refer two appeals to a three-member council." :
           visible && enabled === false ? "Start the local demo to watch simulated people vote and comment here." :

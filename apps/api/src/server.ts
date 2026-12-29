@@ -1,7 +1,7 @@
 import cors from "@fastify/cors";
 import { pathToFileURL } from "node:url";
 import { registerHelpRequestRoutes } from "./help-requests";
-import { feedFunding, registerPollFunding, settleVoteFunding } from "./poll-funding";
+import { feedFunding, registerPollFunding, settleVoteFunding, startFundingReview } from "./poll-funding";
 import { lockGroup, registerQuestionReview, requireState, withReviewErrors, type Publication } from "./question-review";
 import { eligibleCouncil } from "./appeal-council";
 import { z } from "zod";
@@ -3985,13 +3985,6 @@ export function buildServer() {
       })
     );
 
-    const resultPublishedEvent = prepareProtocolEvent({
-      eventType: "ResultPublished",
-      subjectId: poll.questionId,
-      actor: "demo-coordinator",
-      previousHash: null,
-      newHash: resultArtifact.hash
-    });
     const result = await prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "Question" WHERE "id" = ${poll.questionId} FOR UPDATE`;
       const current = await tx.poll.findUnique({ where: { id: pollId }, include: { question: true } });
@@ -3999,10 +3992,15 @@ export function buildServer() {
           !readPollRoundSnapshot(current) || await tx.ballot.count({ where: { pollId } }) !== poll.ballots.length) return null;
       const publishing = await tx.poll.updateMany({ where: { id: pollId, status: "Closed" }, data: { status: "ResultPublished" } });
       if (publishing.count !== 1) return null;
-      const protocolEvent = await ingestProtocolEvent(tx, resultPublishedEvent);
+      const protocolEvent = await ingestProtocolEvent(tx, prepareProtocolEvent({
+        eventType: "ResultPublished", subjectId: poll.questionId, actor: "demo-coordinator",
+        previousHash: null, newHash: resultArtifact.hash
+      }));
+      await startFundingReview(tx, pollId, protocolEvent.emittedAt);
       const published = await tx.result.upsert({
         where: { pollId },
         update: {
+          publishedAt: protocolEvent.emittedAt,
           resultArtifactHash: resultArtifact.hash,
           aggregateCountsHash,
           individualResultHash,
@@ -4017,6 +4015,7 @@ export function buildServer() {
         create: {
           id: `result-${nanoid(10)}`,
           pollId,
+          publishedAt: protocolEvent.emittedAt,
           resultArtifactHash: resultArtifact.hash,
           aggregateCountsHash,
           individualResultHash,
@@ -4109,6 +4108,7 @@ export function buildServer() {
           id: challengeId,
           pollId,
           resultId: poll.result!.id,
+          createdAt: resultChallengedEvent.emittedAt,
           reasonCode: input.reasonCode,
           evidenceHash: evidenceArtifact.hash,
           challenger: input.challenger,
@@ -4168,16 +4168,6 @@ export function buildServer() {
       await storeArtifact(correctedArtifact, "result-artifact-correction");
     }
 
-    const resultCorrectedEvent =
-      input.ruling !== "Rejected"
-        ? prepareProtocolEvent({
-            eventType: "ResultCorrected",
-            subjectId: resultChallenge.poll.questionId,
-            actor: input.juror,
-            previousHash: resultChallenge.result.resultArtifactHash,
-            newHash: correctedArtifact!.hash
-          })
-        : null;
     const result = await prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "Question" WHERE "id" = ${resultChallenge.poll.questionId} FOR UPDATE`;
       if (!await tx.resultChallenge.findFirst({ where: { id: challengeId, ruling: "Pending" } })) return null;
@@ -4200,6 +4190,11 @@ export function buildServer() {
       });
       if (!ruled) return null;
       await storeArtifact(resolutionArtifact, "result-challenge-resolution", tx);
+      const resultCorrectedEvent = correctedArtifact && prepareProtocolEvent({
+        eventType: "ResultCorrected", subjectId: resultChallenge.poll.questionId, actor: input.juror,
+        previousHash: resultChallenge.result.resultArtifactHash, newHash: correctedArtifact.hash
+      });
+      if (resultCorrectedEvent) await startFundingReview(tx, pollId, resultCorrectedEvent.emittedAt);
       const protocolEvents = [
         ...(resultCorrectedEvent ? [await ingestProtocolEvent(tx, resultCorrectedEvent)] : []),
         await ingestProtocolEvent(tx, prepareProtocolEvent({
@@ -4595,6 +4590,7 @@ export function buildServer() {
         }
         if (appeal.targetType === "ResultChallenge" && appeal.resultChallenge) {
           const overturnsRejectedResultChallenge = appeal.appealedRuling === "Rejected";
+          await startFundingReview(tx, appeal.resultChallenge.pollId, appealResultCorrectedEvent?.emittedAt ?? resolvedAt);
           await tx.result.update({
             where: { id: appeal.resultChallenge.resultId },
             data: {
@@ -4713,13 +4709,6 @@ export function buildServer() {
     if (!["Published", "Corrected"].includes(poll.result.finalStatus)) {
       return reply.code(409).send({ error: "Result is not ready for finalization" });
     }
-    const resultFinalizedEvent = prepareProtocolEvent({
-      eventType: "ResultFinalized",
-      subjectId: poll.questionId,
-      actor: input.curator,
-      previousHash: poll.result.resultArtifactHash,
-      newHash: hashJson({ pollId, finalStatus: "Finalized" })
-    });
     const finalized = await prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "Question" WHERE "id" = ${poll.questionId} FOR UPDATE`;
       const current = await tx.poll.findUniqueOrThrow({ where: { id: pollId }, include: {
@@ -4729,10 +4718,13 @@ export function buildServer() {
           !["Published", "Corrected"].includes(current.result.finalStatus) ||
           current.resultChallenges.some(challenge => outstandingChallenge(challenge) ||
             challenge.appeals.some(appeal => appeal.status === "Pending"))) return null;
-      const protocolEvent = await ingestProtocolEvent(tx, resultFinalizedEvent);
       const result = await tx.result.update({ where: { id: poll.result!.id }, data: { finalStatus: "Finalized" } });
       const question = await tx.question.update({ where: { id: poll.questionId }, data: { status: "Finalized" } });
       await settleVoteFunding(tx, pollId, artifactStore);
+      const protocolEvent = await ingestProtocolEvent(tx, prepareProtocolEvent({
+        eventType: "ResultFinalized", subjectId: poll.questionId, actor: input.curator,
+        previousHash: current.result.resultArtifactHash, newHash: hashJson({ pollId, finalStatus: "Finalized" })
+      }));
       await recordProtocolCommitments(protocolEvent, tx);
       return { result, question };
     });

@@ -13,6 +13,7 @@ type Hooks = {
 };
 const openingBalance = 150;
 const releaseDelaySeconds = 7 * 24 * 60 * 60;
+const minimumReviewSeconds = 48 * 60 * 60;
 const amount = z.number().int().min(1).max(1_000_000);
 const actor = z.string().min(1).max(256);
 const requirePassingVote = z.boolean().default(false);
@@ -76,10 +77,19 @@ const pollView = {
   } }
 } satisfies Prisma.PollSelect;
 
+const reviewView = {
+  resultChallengeEndsAt: true,
+  result: { select: { resultArtifactHash: true } },
+  resultChallenges: { select: {
+    ruling: true, appealClosesAt: true, settledAt: true,
+    appeals: { select: { status: true, resolvedAt: true } }
+  } }
+} satisfies Prisma.PollSelect;
+
 async function publicPoll(tx: Tx, pollId: string) {
   const poll = await tx.poll.findUnique({
     where: { id: pollId }, select: {
-      ...pollView, funding: { include: {
+      ...pollView, ...reviewView, funding: { include: {
         beneficiary: { select: { displayName: true, username: true } },
         pledges: { where: { cancelledAt: null }, select: { id: true, userId: true, amountPc: true } }
       } }
@@ -121,6 +131,81 @@ async function recordedClosures(tx: Tx, polls: PollView[]) {
 function timing(closesAt: Date, recorded?: Date) {
   const end = recorded && recorded < closesAt ? recorded : closesAt;
   return { end, releaseAt: new Date(end.getTime() + releaseDelaySeconds * 1000) };
+}
+
+// Match the active governance set used by the review routes. Batch previews
+// across communities so a feed page needs only one policy lookup.
+async function reviewPeriods(tx: Tx, communities: string[], at: Date) {
+  const periods = new Map<string, number>();
+  if (!communities.length) return periods;
+  const rules = await tx.governanceParameterSet.findMany({
+    where: { communityId: { in: communities }, status: "Active", effectiveAt: { lte: at } },
+    distinct: ["communityId"], orderBy: [{ effectiveAt: "desc" }, { createdAt: "desc" }],
+    select: { communityId: true, resultChallengeWindowHours: true }
+  });
+  for (const rule of rules) periods.set(rule.communityId, Math.max(minimumReviewSeconds, rule.resultChallengeWindowHours * 3600));
+  return periods;
+}
+
+// Invoked under the question lock on publication, correction or restoration.
+// Keep a longer announced deadline, even if governance changes later.
+export async function startFundingReview(tx: Tx, pollId: string, publishedAt: Date) {
+  const funding = await tx.pollFunding.findFirst({
+    where: { pollId, requirePassingVote: true, goalReachedAt: { not: null }, cancelledAt: null, decidedAt: null },
+    select: { poll: { select: { question: { select: { communityId: true } } } } }
+  });
+  const communityId = funding?.poll.question.communityId;
+  if (!communityId) return;
+  const periods = await reviewPeriods(tx, [communityId], publishedAt);
+  const seconds = periods.get(communityId) ?? minimumReviewSeconds;
+  const deadline = new Date(publishedAt.getTime() + seconds * 1000);
+  await tx.poll.updateMany({
+    where: { id: pollId, resultChallengeEndsAt: { lt: deadline } }, data: { resultChallengeEndsAt: deadline }
+  });
+}
+
+type ReviewPoll = PollView & Prisma.PollGetPayload<{ select: typeof reviewView }>;
+
+// A correction must be linked to the current artifact. A successful appeal
+// can instead restore an earlier artifact, republishing it at resolvedAt.
+async function reviewClocks(tx: Tx, polls: ReviewPoll[], now: Date) {
+  const previews = polls.flatMap(p => !p.result && p.question.community ? [p.question.community.id] : []);
+  const periods = await reviewPeriods(tx, previews, now);
+  const published = polls.filter(p => p.result);
+  const records = published.length ? await tx.registryEvent.findMany({
+    where: {
+      eventType: { in: ["ResultPublished", "ResultCorrected"] },
+      subjectId: { in: published.map(p => p.question.id) }, newHash: { in: published.map(p => p.result!.resultArtifactHash) }
+    },
+    select: { eventType: true, subjectId: true, newHash: true, emittedAt: true }, orderBy: { emittedAt: "asc" }
+  }) : [];
+  const latest = new Map(records.map(e => [e.subjectId, e]));
+  return (poll: ReviewPoll, awaiting: boolean) => {
+    const event = latest.get(poll.question.id);
+    let publishedAt = event && event.newHash === poll.result?.resultArtifactHash ? event.emittedAt : null;
+    let revised = event?.eventType === "ResultCorrected";
+    const disputes = poll.resultChallenges;
+    for (const challenge of disputes) {
+      if (challenge.ruling === "Rejected") continue;
+      for (const appeal of challenge.appeals) {
+        if (publishedAt && appeal.status === "Overturned" && appeal.resolvedAt && appeal.resolvedAt >= publishedAt) {
+          publishedAt = appeal.resolvedAt;
+          revised = true;
+        }
+      }
+    }
+    const challengeBlockedBy = disputes.some(c => c.ruling === "Pending") ? "Challenge"
+      : disputes.some(c => c.appeals.some(a => a.status === "Pending")) ? "Appeal"
+      : disputes.some(c => c.appealClosesAt && !c.settledAt) ? "Settlement" : null;
+    // Apply the minimum even to a still-live publication from before the upgrade.
+    const challengeEndsAt = publishedAt && new Date(Math.max(poll.resultChallengeEndsAt.getTime(),
+      publishedAt.getTime() + minimumReviewSeconds * 1000));
+    const challengeWindowSeconds = publishedAt && challengeEndsAt
+      ? (challengeEndsAt.getTime() - publishedAt.getTime()) / 1000
+      : periods.get(poll.question.community?.id ?? "") ?? minimumReviewSeconds;
+    const challengeOpen = awaiting && !!challengeEndsAt && now < challengeEndsAt;
+    return { publishedAt, challengeEndsAt, challengeOpen, challengeWindowSeconds, challengeBlockedBy, revised };
+  };
 }
 
 function state(funding: Pick<Funding, keyof typeof fundingState>, poll: PollView, now: Date, recorded?: Date) {
@@ -182,10 +267,13 @@ async function snapshot(tx: Tx, pollId: string, userId: string | null, now = new
   const poll = await publicPoll(tx, pollId);
   const funding = poll.funding;
   const closed = await recordedClosures(tx, funding ? [poll] : []);
+  const progress = funding && state(funding, poll, now, closed.get(poll.question.id));
+  const review = (await reviewClocks(tx, [poll], now))(poll, progress?.status === "AwaitingVote");
   const wallet = userId ? await walletFor(tx, userId, pollId, now) : null;
   return {
     campaign: funding && {
-      pollId, goalPc: funding.goalPc, purpose: funding.purpose, ...state(funding, poll, now, closed.get(poll.question.id)),
+      pollId, goalPc: funding.goalPc, purpose: funding.purpose, ...progress,
+      ...(funding.requirePassingVote && review),
       requirePassingVote: funding.requirePassingVote, goalReachedAt: funding.goalReachedAt ?? funding.fundedAt,
       decidedAt: funding.decidedAt, resultArtifactHash: funding.resultArtifactHash,
       finalSupport: funding.finalSupport, finalOppose: funding.finalOppose,
@@ -193,7 +281,7 @@ async function snapshot(tx: Tx, pollId: string, userId: string | null, now = new
       committedPc: total(funding.pledges), collectedPc: funding.fundedAt ? funding.goalPc : 0,
       backers: funding.pledges.length, closesAt: funding.closesAt, fundedAt: funding.fundedAt
     },
-    wallet, releaseDelaySeconds,
+    wallet, releaseDelaySeconds, challengeWindowSeconds: review.challengeWindowSeconds,
     canRequirePassingVote: voteEligible(poll),
     canStart: !funding && open(poll, now) && poll.question.proposer === userId
   };
@@ -271,16 +359,21 @@ export async function feedFunding(pollIds: string[]) {
     },
     select: {
       pollId: true, goalPc: true, ...fundingState,
-      poll: { select: pollView }, pledges: { where: { cancelledAt: null }, select: { amountPc: true } }
+      poll: { select: { ...pollView, ...reviewView } }, pledges: { where: { cancelledAt: null }, select: { amountPc: true } }
     }
   });
   const now = new Date();
-  const closed = await recordedClosures(prisma, campaigns.filter(c => c.requirePassingVote).map(c => c.poll));
-  return new Map(campaigns.map(c => [c.pollId, {
-    goalPc: c.goalPc, committedPc: total(c.pledges),
-    ...(c.requirePassingVote ? { requirePassingVote: true, ...state(c, c.poll, now, closed.get(c.poll.question.id)) }
-      : { status: state(c, c.poll, now).status })
-  }]));
+  const conditional = campaigns.filter(c => c.requirePassingVote).map(c => c.poll);
+  const closed = await recordedClosures(prisma, conditional);
+  const review = await reviewClocks(prisma, conditional, now);
+  return new Map(campaigns.map(c => {
+    const progress = state(c, c.poll, now, closed.get(c.poll.question.id));
+    return [c.pollId, {
+      goalPc: c.goalPc, committedPc: total(c.pledges),
+      ...(c.requirePassingVote ? { requirePassingVote: true, ...progress, ...review(c.poll, progress.status === "AwaitingVote") }
+        : { status: progress.status })
+    }] as const;
+  }));
 }
 
 const tallyCount = z.number().int().nonnegative().safe();
@@ -313,7 +406,9 @@ export async function settleVoteFunding(tx: Tx, pollId: string, store: ArtifactS
   if (!funding) return;
   const hold = "Could not verify this campaign’s final result. Pledges remain reserved.";
   const poll = await tx.poll.findUniqueOrThrow({
-    where: { id: pollId }, include: { result: true, question: { include: { community: true } } }
+    where: { id: pollId }, include: {
+      result: true, question: { include: { community: true } }, resultChallenges: reviewView.resultChallenges
+    }
   });
   const { question, result } = poll;
   const closed = await recordedClosures(tx, [poll]);
@@ -321,6 +416,11 @@ export async function settleVoteFunding(tx: Tx, pollId: string, store: ArtifactS
   // Voting can still be finalized after the financial authorization has
   // expired. Never revive an expired pledge, even for a passing result.
   if (new Date() >= releaseAt) return;
+  const now = new Date();
+  const review = (await reviewClocks(tx, [poll], now))(poll, true);
+  requireState(review.challengeEndsAt, 409, "The result needs a verified publication timestamp before finalization.");
+  requireState(!review.challengeOpen, 409,
+    `The result challenge window is still open. Finalize after ${review.challengeEndsAt.toISOString()}.`);
   requireState(result?.finalStatus === "Finalized" && poll.status === "ResultPublished" &&
     question.status === "Finalized" && question.audience === "Public" && question.community?.visibility === "Public" &&
     voteEligible(poll) && readPollRoundSnapshot(poll) && result.tallyPublicationProofHash &&

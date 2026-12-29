@@ -10,7 +10,8 @@ describe.skipIf(process.env.RUN_DB_TESTS !== "true")("public poll funding", () =
   const app = buildServer(), poll = "poll-geese-demo", second = "poll-picnic-demo";
   const author = "demo-proposer", amy = "demo-resident", bob = "demo-challenger", cal = "demo-curator";
   const headers = new Map<string, { authorization: string }>();
-  const week = 7 * 24 * 3600_000;
+  const hour = 3600_000, week = 7 * 24 * hour;
+  const iso = (ms: number) => new Date(ms).toISOString();
   function moveClock(timestamp: number) {
     if (!vi.isFakeTimers()) vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(timestamp);
@@ -33,7 +34,7 @@ describe.skipIf(process.env.RUN_DB_TESTS !== "true")("public poll funding", () =
   const coordinate = (op: string, extra: Record<string, unknown> = {}) => app.inject({
     method: "POST", url: "/polls/" + poll + "/" + op, headers: headers.get(cal), payload: { curator: cal, ...extra }
   });
-  async function publish(choices: string[]) {
+  async function publish(choices: string[], delay = 0) {
     for (const [i, choice] of choices.entries()) {
       const issued = await app.inject({ method: "POST", url: "/credentials/demo-resident", payload: { holderAlias: "pledgervote-" + i } });
       const { credentialId, secret } = issued.json().credential;
@@ -43,8 +44,16 @@ describe.skipIf(process.env.RUN_DB_TESTS !== "true")("public poll funding", () =
       expect(cast.statusCode).toBe(200);
     }
     expect((await coordinate("close", { simulateDeadline: true })).statusCode).toBe(200);
+    if (delay) moveClock(Date.parse((await get()).json().campaign.closedAt) + delay);
     return coordinate("tally");
   }
+  const challenge = () => app.inject({ method: "POST", url: "/polls/" + poll + "/results/challenges", payload: {
+    challenger: bob, reasonCode: "TallyProofFailure", evidence: "Review the announcement."
+  } });
+  const rule = (id: string, ruling: "Sustained" | "Rejected") => app.inject({ method: "POST",
+    url: "/polls/" + poll + "/results/challenges/" + id + "/ruling",
+    payload: { juror: cal, ruling, resolution: "Reviewed the publication." }
+  });
   async function open(question = "question-geese-demo") {
     expect((await app.inject({
       method: "POST", url: "/questions/" + question + "/accept", payload: { curator: cal }, headers: headers.get(cal)
@@ -212,6 +221,7 @@ describe.skipIf(process.env.RUN_DB_TESTS !== "true")("public poll funding", () =
     expect((await wallet(author)).balancePc).toBe(150);
     const unauthenticated = await app.inject({ method: "POST", url: "/polls/" + poll + "/finalize", payload: { curator: cal } });
     expect(unauthenticated.statusCode).toBe(403);
+    moveClock(Date.parse(publication.json().result.publishedAt) + 48 * hour);
     const race = await Promise.all([coordinate("finalize"), coordinate("finalize")]);
     expect(race.map(r => r.statusCode).sort()).toEqual([200, 409]);
     expect((await get()).json().campaign).toMatchObject({
@@ -231,34 +241,202 @@ describe.skipIf(process.env.RUN_DB_TESTS !== "true")("public poll funding", () =
     await conditional();
     await reserve(amy, 100);
     expect((await publish(choices)).statusCode).toBe(200);
+    expect((await coordinate("finalize")).statusCode).toBe(409);
+    moveClock(Date.parse((await get()).json().campaign.challengeEndsAt));
     expect((await coordinate("finalize", { passed: true, support: 10000, oppose: 0 })).statusCode).toBe(200);
     expect((await get()).json().campaign).toMatchObject({ status: "VoteFailed", fundedAt: null, collectedPc: 0 });
     expect(await wallet(amy)).toMatchObject({ balancePc: 150, availablePc: 150, reservedPc: 0, paidPc: 0 });
     expect((await wallet(author)).balancePc).toBe(150);
   });
 
-  it("keeps a conditional goal reserved through a challenged and corrected published result", async () => {
+  it("starts review at publication, rolls back early finalization and allows a decision at exactly 48 hours", async () => {
+    expect((await get()).json().challengeWindowSeconds).toBe(172800);
+    await conditional();
+    await reserve(amy, 100);
+    expect((await get()).json().campaign).toMatchObject({ publishedAt: null, challengeEndsAt: null, challengeOpen: false });
+    const publication = await publish(["support"], 12 * hour);
+    const initial = (await get()).json().campaign;
+    const start = Date.parse(initial.closedAt) + 12 * hour, end = start + 48 * hour;
+    const clock = {
+      publishedAt: iso(start), challengeEndsAt: iso(end), challengeWindowSeconds: 172800, revised: false,
+      challengeOpen: true, challengeBlockedBy: null
+    };
+    expect(publication.json().result.publishedAt).toBe(clock.publishedAt);
+    expect(initial).toMatchObject(clock);
+    const feed = (await app.inject({ method: "GET", url: "/feed?mode=global" })).json();
+    const card = feed.items.find((row: { question?: { poll?: { id: string } } }) => row.question?.poll?.id === poll);
+    expect(card.question.funding).toMatchObject(clock);
+    expect((await coordinate("finalize")).statusCode).toBe(409);
+    moveClock(end - 1);
+    const blocked = await coordinate("finalize", { now: end, challengeEndsAt: start, simulateDeadline: true });
+    expect(blocked.statusCode).toBe(409);
+    expect(blocked.json().error).toContain(clock.challengeEndsAt);
+    expect(await prisma.registryEvent.count({ where: { eventType: "ResultFinalized" } })).toBe(0);
+    expect((await prisma.result.findUniqueOrThrow({ where: { pollId: poll } })).finalStatus).toBe("Published");
+    expect((await wallet(amy)).reservedPc).toBe(100);
+    moveClock(end);
+    expect((await coordinate("finalize")).statusCode).toBe(200);
+    expect((await get()).json().campaign).toMatchObject({
+      ...clock, status: "Funded", challengeOpen: false, decidedAt: iso(end), collectedPc: 100
+    });
+    expect(await prisma.registryEvent.count({ where: { eventType: "ResultFinalized" } })).toBe(1);
+  });
+
+  it("keeps a longer community review rule through a rejected challenge without restarting the clock", async () => {
+    await prisma.governanceParameterSet.create({ data: {
+      id: "review-rule", communityId: "community-vancouver", status: "Active", effectiveAt: new Date(Date.now() - 1000),
+      proposalHash: "proposal-hash", proposedBy: author, proposalBondPc: 100, challengeBondPc: 50, appealBondPc: 50,
+      protocolFeePc: 5, successfulChallengeRewardPc: 45, failedChallengeProposerRewardPc: 20, jurorRewardWeight: 2,
+      successfulChallengeReputation: 5, acceptedAmendmentReputation: 2, privacyThreshold: 1, challengeWindowHours: 1,
+      resultChallengeWindowHours: 72, pollDurationHours: 24, reputationDecayRule: "none-in-mvp"
+    } });
+    expect((await conditional()).json().campaign.challengeWindowSeconds).toBe(72 * 3600);
+    await reserve(amy, 100);
+    const published = Date.parse((await publish(["support"])).json().result.publishedAt);
+    const end = published + 72 * hour;
+    await prisma.governanceParameterSet.update({ where: { id: "review-rule" }, data: { status: "Inactive" } });
+    moveClock(published + 49 * hour);
+    expect((await coordinate("finalize")).statusCode).toBe(409);
+    const id = (await challenge()).json().resultChallenge.id;
+    expect((await rule(id, "Rejected")).statusCode).toBe(200);
+    expect((await get()).json().campaign.challengeBlockedBy).toBe("Settlement");
+    moveClock(end - 1);
+    expect((await coordinate("results/challenges/" + id + "/settle")).statusCode).toBe(200);
+    expect((await get()).json().campaign).toMatchObject({
+      publishedAt: iso(published), revised: false, challengeEndsAt: iso(end), challengeWindowSeconds: 72 * 3600,
+      challengeBlockedBy: null, challengeOpen: true
+    });
+    expect((await coordinate("finalize")).statusCode).toBe(409);
+    moveClock(end);
+    expect((await coordinate("finalize")).statusCode).toBe(200);
+    expect((await wallet(author)).balancePc).toBe(250);
+  });
+
+  it.each([120, 144])("releases on day seven when publication at hour %i leaves no time to collect", async hours => {
+    await conditional();
+    await reserve(amy, 100);
+    expect((await publish(["support"], hours * hour)).statusCode).toBe(200);
+    const initial = (await get()).json().campaign;
+    const release = Date.parse(initial.releaseAt);
+    expect(Date.parse(initial.challengeEndsAt)).toBeGreaterThanOrEqual(release);
+    moveClock(release - 1);
+    expect((await coordinate("finalize")).statusCode).toBe(409);
+    expect((await wallet(amy)).availablePc).toBe(50);
+    moveClock(release);
+    expect((await coordinate("finalize")).statusCode).toBe(200);
+    expect((await get()).json().campaign).toMatchObject({
+      status: "Released", challengeOpen: false, collectedPc: 0, decidedAt: null, releasedAt: initial.releaseAt
+    });
+    expect((await wallet(amy)).availablePc).toBe(150);
+    expect((await wallet(author)).balancePc).toBe(150);
+  });
+
+  it.each([true, false])("keeps ordinary finalization unchanged with goal-only funding=%s", async funded => {
+    if (funded) {
+      await goal();
+      await pledge(amy, 100);
+    }
+    const original = (await prisma.poll.findUniqueOrThrow({ where: { id: poll } })).resultChallengeEndsAt;
+    expect((await publish(["support"])).statusCode).toBe(200);
+    expect((await coordinate("finalize")).statusCode).toBe(200);
+    expect((await prisma.poll.findUniqueOrThrow({ where: { id: poll } })).resultChallengeEndsAt).toEqual(original);
+    expect((await wallet(author)).balancePc).toBe(funded ? 250 : 150);
+  });
+
+  it("withholds a decision when the registry has no publication for the current result", async () => {
+    await conditional();
+    await reserve(amy, 100);
+    await publish(["support"]);
+    const clock = (await get()).json().campaign;
+    await prisma.registryEvent.updateMany({ where: { subjectId: "question-geese-demo", eventType: "ResultPublished" },
+      data: { newHash: "different-artifact" } });
+    moveClock(Date.parse(clock.challengeEndsAt));
+    expect((await get()).json().campaign).toMatchObject({ publishedAt: null, challengeEndsAt: null });
+    expect((await coordinate("finalize")).statusCode).toBe(409);
+    expect((await wallet(amy)).reservedPc).toBe(100);
+    moveClock(Date.parse(clock.releaseAt));
+    expect((await wallet(amy)).reservedPc).toBe(0);
+  });
+
+  it("accepts a challenge one millisecond before the deadline and restarts review on a correction", async () => {
     await conditional();
     await reserve(amy, 100);
     expect((await publish(["support"])).statusCode).toBe(200);
-    const target = "/polls/" + poll + "/results/challenges";
-    const dispute = await app.inject({ method: "POST", url: target, payload: {
-      challenger: bob, reasonCode: "TallyProofFailure", evidence: "Review the announcement."
-    } });
+    const initial = (await get()).json().campaign;
+    const end = Date.parse(initial.challengeEndsAt);
+    moveClock(end - 1);
+    const dispute = await challenge();
     expect(dispute.statusCode).toBe(200);
     const id = dispute.json().resultChallenge.id;
+    expect((await get()).json().campaign.challengeBlockedBy).toBe("Challenge");
+    moveClock(end + hour);
     expect((await coordinate("finalize")).statusCode).toBe(409);
-    const ruling = await app.inject({ method: "POST", url: target + "/" + id + "/ruling", payload: {
-      juror: cal, ruling: "Sustained", resolution: "Record the correction."
-    } });
+    const ruling = await rule(id, "Sustained");
     expect(ruling.statusCode).toBe(200);
+    const reset = end + 49 * hour;
+    expect((await get()).json().campaign).toMatchObject({
+      revised: true, publishedAt: iso(end + hour), challengeOpen: true, challengeBlockedBy: "Settlement",
+      challengeEndsAt: iso(reset), releaseAt: initial.releaseAt
+    });
     expect((await coordinate("finalize")).statusCode).toBe(409);
     expect((await wallet(amy)).reservedPc).toBe(100);
-    await prisma.resultChallenge.update({ where: { id }, data: { appealClosesAt: new Date(Date.now() - 1000) } });
+    moveClock(reset - 1);
     expect((await coordinate("results/challenges/" + id + "/settle")).statusCode).toBe(200);
+    expect((await coordinate("finalize")).statusCode).toBe(409);
+    expect((await get()).json().campaign.challengeBlockedBy).toBeNull();
+    moveClock(reset);
     expect((await coordinate("finalize")).statusCode).toBe(200);
     expect((await get()).json().campaign.resultArtifactHash).toBe(ruling.json().correctedArtifact.hash);
     expect((await wallet(author)).balancePc).toBe(250);
+  });
+
+  it.each(["Rejected", "Sustained"] as const)("reopens review when an appeal overturns a %s ruling", async ruling => {
+    const submit = (url: string, payload: Record<string, unknown>) => app.inject({ method: "POST", url, payload });
+    const community = "/communities/community-vancouver";
+    const juror = "user-appeal_review";
+    expect((await submit("/users", { username: "appeal_review", displayName: "Appeal reviewer" })).statusCode).toBe(200);
+    expect((await submit(community + "/join", { userId: juror })).statusCode).toBe(200);
+    expect((await submit(community + "/appeal-jurors", { actor: author, userId: juror, grant: true })).statusCode).toBe(200);
+    await conditional();
+    await reserve(amy, 100);
+    const initial = (await publish(["support"])).json().result;
+    const published = Date.parse(initial.publishedAt);
+    moveClock(published + hour);
+    const id = (await challenge()).json().resultChallenge.id;
+    expect((await rule(id, ruling)).statusCode).toBe(200);
+    const appeal = await submit("/polls/" + poll + "/results/challenges/" + id + "/appeals", {
+      appellantId: ruling === "Rejected" ? bob : author, appeal: "Review the record before settlement."
+    });
+    expect(appeal.statusCode).toBe(200);
+    const path = "/challenge-appeals/" + appeal.json().appeal.id;
+    const selected = await submit(path + "/juror-selection", {
+      selectedBy: cal, jurorId: juror, selectionReason: "Select the next standing juror."
+    });
+    expect(selected.statusCode).toBe(200);
+    expect((await submit("/juror-assignments/" + selected.json().assignment.id + "/conflict-disclosure", {
+      jurorId: juror, hasConflict: false, disclosure: "No connection with the parties."
+    })).statusCode).toBe(200);
+    const restored = published + 50 * hour;
+    moveClock(restored);
+    expect((await get()).json().campaign).toMatchObject({ challengeBlockedBy: "Appeal", challengeOpen: false });
+    expect((await coordinate("finalize")).statusCode).toBe(409);
+    const decision = await submit(path + "/ruling", {
+      juror, ruling: "Overturned", resolution: "The earlier ruling missed a supporting record."
+    });
+    expect(decision.statusCode).toBe(200);
+    expect((await coordinate("results/challenges/" + id + "/settle")).statusCode).toBe(200);
+    const deadline = restored + 48 * hour;
+    expect((await get()).json().campaign).toMatchObject({
+      publishedAt: iso(restored), challengeEndsAt: iso(deadline), revised: true,
+      challengeBlockedBy: null, challengeOpen: true
+    });
+    moveClock(deadline - 1);
+    expect((await coordinate("finalize")).statusCode).toBe(409);
+    moveClock(deadline);
+    expect((await coordinate("finalize")).statusCode).toBe(200);
+    expect((await get()).json().campaign).toMatchObject({
+      status: "Funded", resultArtifactHash: ruling === "Sustained" ? initial.resultArtifactHash : decision.json().correctedArtifact.hash
+    });
   });
 
   it("rolls back result finalization if the persisted count reference differs from the publication", async () => {
@@ -266,6 +444,7 @@ describe.skipIf(process.env.RUN_DB_TESTS !== "true")("public poll funding", () =
     await reserve(amy, 100);
     const publication = await publish(["support"]);
     const original = publication.json().result.aggregateCountsHash;
+    moveClock(Date.parse(publication.json().result.publishedAt) + 48 * hour);
     await prisma.result.update({ where: { pollId: poll }, data: { aggregateCountsHash: "changed-reference" } });
     expect((await coordinate("finalize")).statusCode).toBe(409);
     expect((await prisma.result.findUniqueOrThrow({ where: { pollId: poll } })).finalStatus).toBe("Published");
@@ -278,7 +457,9 @@ describe.skipIf(process.env.RUN_DB_TESTS !== "true")("public poll funding", () =
     await conditional();
     await reserve(amy, 100);
     expect((await publish([])).statusCode).toBe(409);
-    expect((await get()).json().campaign.status).toBe("AwaitingVote");
+    expect((await get()).json().campaign).toMatchObject({
+      status: "AwaitingVote", publishedAt: null, challengeEndsAt: null, challengeOpen: false
+    });
     expect((await wallet(amy)).reservedPc).toBe(100);
     expect((await wallet(author)).balancePc).toBe(150);
     moveClock(Date.parse((await get()).json().campaign.releaseAt));

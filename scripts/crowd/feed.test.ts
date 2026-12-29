@@ -8,8 +8,8 @@ import { checkedSettlement } from "../../apps/web/src/feed-wallet-validation.ts"
 import type { CivicEvent } from "../../apps/web/src/feed-types.ts";
 import { measure } from "./metrics.ts";
 import { visit } from "./participants.ts";
-import { closeAndCount, closeVoting, publishCount, openPoll } from "./poll.ts";
-import { openFunding, type FundingNotice } from "./feed-funding.ts";
+import { closeVoting, publishCount, openPoll } from "./poll.ts";
+import { openFunding, runFundingTimeline, type FundingNotice } from "./feed-funding.ts";
 import { fundingFixture } from "../../e2e/fixtures/feed-fixture.ts";
 import { withSandbox } from "./sandbox.ts";
 import { checkDiscussion, rehearsalBallots, visitors } from "./feed.ts";
@@ -180,19 +180,20 @@ test("all notices agree with the disposable API, original transfer receipts and 
   });
 });
 
-test("goal-only collection and two full goals wait for the correct finalized result", {
+test("a real result challenge, two early refusals, collection after 48h and a seven-day timeout share one clock", {
   skip: process.env.RUN_CROWD_SANDBOX_TESTS !== "true", timeout: 60_000
 }, async () => {
-  await withSandbox(async (origin, signal) => {
-    const { request } = measure(origin, signal);
-    for (const topic of [0, 1, 2]) {
+  await withSandbox(async (origin, signal, { advanceTo }) => {
+    const { request, report } = measure(origin, signal);
+    const messages: FundingNotice[] = [];
+    const threads = [];
+    for (const topic of [0, 1, 2, 3]) {
       const poll = await openPoll(request);
-      const messages: FundingNotice[] = [];
-      const campaign = await openFunding(request, poll, topic, async event => { messages.push(event); });
-      assert.ok(campaign);
+      const funding = await openFunding(request, poll, topic, async e => { messages.push(e); });
+      assert.ok(funding);
       for (const i of [6, 8, 18, 29, 32, 48, 55, 68]) {
         const { user } = await request("backer", "/users", { username: "supporter_" + topic + "_" + i, displayName: "Test supporter" });
-        await campaign.visit(i, user.id);
+        await funding.visit(i, user.id);
       }
       const choices = rehearsalBallots(topic);
       assert.equal(choices.length, 100);
@@ -201,55 +202,47 @@ test("goal-only collection and two full goals wait for the correct finalized res
         await visit(request, poll, { id: topic * 10 + n, role: "vote", action: "once", choice: topic === 2 ? 1 : 0,
           returning: false, arriveMs: 0, readMs: 0, decideMs: 0, checkMs: 0, revisit: false }, new Map(), signal);
       }
-      const counts = await closeAndCount(request, poll);
-      await campaign.close();
+      await closeVoting(request, poll);
+      await funding.close();
       assert.equal(messages.at(-1)?.status, topic === 0 ? "Funded" : "AwaitingVote");
-      await campaign.finalize(counts);
-      const expected = fundingFixture().filter(e => e.topic === topic);
-      if (topic) assert.match(messages.at(-1)!.resultArtifactHash!, /^sha256:[0-9a-f]{64}$/);
-      assert.deepEqual(messages.map(({ resultArtifactHash, ...rest }) => rest),
-        expected.map(({ ts, resultArtifactHash, ...e }) => ({ ...e, kind: "funding" })));
+      threads.push({ funding, publish: () => publishCount(request, poll) });
     }
-  });
-});
-
-test("seven days without publication releases all three pledges before a late passing result", {
-  skip: process.env.RUN_CROWD_SANDBOX_TESTS !== "true", timeout: 60_000
-}, async () => {
-  await withSandbox(async (origin, signal, { advanceTo }) => {
-    const { request } = measure(origin, signal);
-    const poll = await openPoll(request);
-    const messages: FundingNotice[] = [];
-    const campaign = await openFunding(request, poll, 3, async e => { messages.push(e); });
-    assert.ok(campaign);
-    for (const index of [8, 32, 55]) {
-      const { user } = await request("backer", "/users", { username: "bridge_" + index, displayName: "Bridge supporter" });
-      await campaign.visit(index, user.id);
-      await visit(request, poll, { id: index, role: "vote", action: "once", choice: 0, returning: false,
-        arriveMs: 0, readMs: 0, decideMs: 0, checkMs: 0, revisit: false }, new Map(), signal);
-    }
-    await closeVoting(request, poll);
-    await campaign.close();
-    await campaign.waitForRelease(advanceTo, async () => {});
-    assert.equal(messages.at(-1)?.status, "Released");
-    assert.equal(messages.at(-1)?.lateResultArtifactHash, undefined);
-    const counts = await publishCount(request, poll);
-    assert.deepEqual(counts, [3, 0, 0]);
-    await campaign.finalize(counts);
-    const expected = fundingFixture().filter(e => e.topic === 3);
-    assert.equal(messages.length, expected.length);
+    const observed = await runFundingTimeline(threads, advanceTo, async () => {});
+    assert.deepEqual(observed, [[3, 0, 0], [3, 0, 0], [0, 3, 0], [3, 0, 0]]);
+    const { operations, unexpected } = report();
+    assert.equal(unexpected, 0);
+    assert.equal(operations["early-finalize"].statuses["409"], 4);
+    assert.equal(operations["file-result-challenge"].attempts, 1);
     const closedAt = messages.at(-1)!.closedAt!;
-    for (const [i, e] of messages.entries()) {
-      assert.equal(e.status, expected[i].status);
-      assert.equal(e.committedPc, expected[i].committedPc);
-      assert.equal(e.collectedPc, 0);
-      assert.equal(e.day, expected[i].day);
-      if (e.day === undefined) continue;
-      assert.equal(e.closedAt, closedAt);
-      assert.equal(e.releaseAt, closedAt + 604_800_000);
-      assert.equal(e.releasedAt, e.day === 7 ? e.releaseAt : undefined);
-      assert.equal(e.resultArtifactHash, undefined);
+    const expected = fundingFixture();
+    for (const topic of [0, 1, 2, 3]) {
+      const history = messages.filter(m => m.topic === topic);
+      const wanted = expected.filter(m => m.topic === topic);
+      assert.equal(history.length, wanted.length);
+      for (const [i, e] of history.entries()) {
+        const entry = wanted[i];
+        assert.equal(e.status, entry.status);
+        assert.equal(e.committedPc, entry.committedPc);
+        assert.equal(e.collectedPc, entry.collectedPc);
+        assert.equal(e.backers, entry.backers);
+        assert.equal(e.day, entry.day);
+        assert.equal(e.hour, entry.hour);
+        assert.equal(e.earlyBlocked, entry.earlyBlocked);
+        for (const key of ["challengeEvidenceHash","challengeResolutionHash","resultArtifactHash","lateResultArtifactHash"] as const) {
+          if (entry[key]) assert.match(e[key]!, /^sha256:[0-9a-f]{64}$/);
+          else assert.equal(e[key], undefined);
+        }
+        if (e.day !== undefined) {
+          assert.equal(e.closedAt, closedAt);
+          assert.equal(e.releaseAt, closedAt + 604_800_000);
+          assert.equal(e.releasedAt, e.day === 7 ? e.releaseAt : undefined);
+        }
+        if (e.hour !== undefined) {
+          assert.equal(e.publishedAt, closedAt + 3_600_000);
+          assert.equal(e.challengeEndsAt, e.publishedAt! + 172_800_000);
+          assert.equal(e.decidedAt, e.hour === 48 ? e.challengeEndsAt : undefined);
+        }
+      }
     }
-    assert.match(messages.at(-1)!.lateResultArtifactHash!, /^sha256:[0-9a-f]{64}$/);
   });
 });

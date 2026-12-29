@@ -67,10 +67,31 @@ verified final result or the release deadline. The worker compares each
 published count against the accepted ballots. Reloading cannot trigger a
 second collection.
 
-**Watch the seven-day release.** Select the River Friends shortcut above
-the feed after the footbridge reaches its goal. Voting closes with no
-published tally. After the appeals and the other two funding votes, the
-simulator advances the disposable API clock by one day about every 1.65
+**Watch the 48-hour challenge period.** Open **Funding** after the
+council decisions. The pizza oven and repair café results are published
+one simulated hour after the footbridge poll closes. Each row below takes
+about three seconds in the rehearsal. The API records a real publication,
+challenge, ruling and settlement for the fictional participants.
+
+| Time since publication | What the worker checks |
+| --- | --- |
+| Hour 0 | The API refuses early finalization for both polls. The author of each receives zero. |
+| Hour 12 | The oven’s 120 PC and the café’s 100 PC remain reserved. |
+| Hour 24 | A backer challenges the oven count. The café has no challenge. |
+| Hour 36 | The curator rejects the challenge after the count matches the accepted ballots. The result has not changed. |
+| Hour 47 | The time for appeal has elapsed. The curator settles the challenge. Another attempt to finalize either poll still fails. |
+| Hour 48 | The API verifies each result. The oven author receives 120 PC. The café loses and the backers regain access to all 100 PC. |
+
+Open **Funding history** to inspect the filing, ruling and decision.
+**Wallets → Save record** includes simulated UTC deadlines, early
+refusals, evidence hashes and the first successful finalization time.
+Observation times record the updates on the spectator’s clock. Only
+the isolated API clock advances. A correction would restart the minimum
+review, leaving the original release deadline in place.
+
+**Watch the seven-day release.** Follow River Friends in **Funding**.
+Voting closes with no published tally. The first two days elapse during
+the other campaigns’ review. After that, each day takes about 1.65
 seconds. The voting close and the release deadline stay fixed. Day six
 still shows 80 PC reserved. On day seven all three backers regain their
 available credits. One simulated hour later, the tally is published and

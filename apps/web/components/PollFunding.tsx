@@ -6,7 +6,16 @@ import { CheckCircle2, CircleDollarSign, Clock3, Wallet } from "lucide-react";
 import { IconLabel } from "./IconLabel";
 import "./poll-funding.css";
 
-type Campaign = {
+export type FundingReview = {
+  publishedAt: string | null;
+  revised: boolean;
+  challengeWindowSeconds: number;
+  challengeEndsAt: string | null;
+  challengeOpen: boolean;
+  challengeBlockedBy: "Challenge" | "Appeal" | "Settlement" | null;
+  releaseAt: string | null;
+};
+type Campaign = FundingReview & {
   purpose: string;
   goalPc: number;
   beneficiaryId: string;
@@ -16,7 +25,6 @@ type Campaign = {
   collectedPc: number;
   closesAt: string;
   closedAt: string | null;
-  releaseAt: string | null;
   releasedAt: string | null;
   releaseDelaySeconds: number;
   fundedAt: string | null;
@@ -41,13 +49,22 @@ type WalletView = {
 };
 type Snapshot = {
   campaign: Campaign | null; wallet: WalletView | null;
-  canStart: boolean; canRequirePassingVote: boolean; releaseDelaySeconds: number;
+  canStart: boolean; canRequirePassingVote: boolean; releaseDelaySeconds: number; challengeWindowSeconds: number;
+};
+export type FundingCheck = {
+  pollId: string;
+  hold: string | null;
+  publishedAt: string | null;
+  blockedBy: FundingReview["challengeBlockedBy"];
+  decided: boolean;
 };
 type Props = {
   pollId: string;
   actor?: string;
   closesAt?: string;
   apiCall: <T>(path: string, init?: RequestInit) => Promise<T>;
+  onCheck: (check: FundingCheck) => void;
+  refreshNonce: number;
 };
 const pc = (amount: number) => amount.toLocaleString("en-US") + " PC";
 const date = (value: string) => new Date(value).toLocaleString(undefined,
@@ -57,10 +74,50 @@ export const fundingDeadline = (value: string) => new Date(value).toLocaleString
 function releaseDelay(seconds = 604800) {
   return seconds === 604800 ? "seven days" : seconds.toLocaleString("en-US") + " seconds";
 }
+function challengeDuration(seconds = 172800) {
+  return seconds % 3600 === 0 ? (seconds / 3600).toLocaleString("en-US") + " hours" : seconds.toLocaleString("en-US") + " seconds";
+}
+export function releaseFirst(review: FundingReview) {
+  return !!review.releaseAt && !!review.challengeEndsAt && Date.parse(review.releaseAt) <= Date.parse(review.challengeEndsAt);
+}
+const blockReason = {
+  Challenge: "A result challenge needs a ruling.",
+  Appeal: "An appeal is still open.",
+  Settlement: "The challenge bonds must settle after the appeal period."
+};
+function fundingHold(review: FundingReview) {
+  if (review.challengeBlockedBy) return blockReason[review.challengeBlockedBy];
+  if (!review.publishedAt || !review.challengeEndsAt) return "Waiting for a verified publication time.";
+  if (releaseFirst(review)) return "Pledges will release before collection is possible. You can save the result without payment after " +
+    fundingDeadline(review.releaseAt!) + ".";
+  return review.challengeOpen ? "The result must stay open to challenges until " + fundingDeadline(review.challengeEndsAt) + "." : null;
+}
+
+function ChallengePeriod({ review }: { review: FundingReview }) {
+  const { publishedAt, challengeEndsAt, challengeOpen, challengeBlockedBy, revised } = review;
+  const duration = challengeDuration(review.challengeWindowSeconds);
+  if (!publishedAt || !challengeEndsAt) return (
+    <p>Every published or revised result gets <b>{duration}</b> for challenges before collection.</p>
+  );
+  const overlap = releaseFirst(review);
+  return (
+    <div className="fund-review">
+      <IconLabel icon={Clock3}>{revised ? "Revised result" : "Result published"}</IconLabel>
+      <time dateTime={publishedAt}>{fundingDeadline(publishedAt)}</time>
+      <b>{overlap ? "Review would end" : challengeOpen ? "Earliest finalization" : "Minimum review ended"}</b>
+      <time dateTime={challengeEndsAt}>{fundingDeadline(challengeEndsAt)}</time>
+      <small>{revised ? "Review restarted for the revised result." : "The result is open to challenges."} Minimum review time is {duration}.{" "}
+        {overlap ? "The release deadline comes first. These pledges cannot be collected."
+          : challengeOpen ? "No collection during review."
+          : "A curator still has to finalize the result."}</small>
+      {challengeBlockedBy && <strong>Finalization blocked. {blockReason[challengeBlockedBy]}</strong>}
+    </div>
+  );
+}
 const valid = (amount: string, limit: number) =>
   /^\d+$/.test(amount) && Number(amount) >= 1 && Number(amount) <= limit;
 
-export function PollFunding({ pollId, closesAt, actor, apiCall }: Props) {
+export function PollFunding({ pollId, closesAt, actor, apiCall, onCheck, refreshNonce }: Props) {
   const path = "/polls/" + encodeURIComponent(pollId) + "/funding";
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [pending, setPending] = useState(false);
@@ -79,11 +136,22 @@ export function PollFunding({ pollId, closesAt, actor, apiCall }: Props) {
   const open = campaign?.status === "Open";
   const awaiting = campaign?.status === "AwaitingVote";
   const delay = releaseDelay(campaign?.releaseDelaySeconds ?? snapshot?.releaseDelaySeconds);
+  const reviewDuration = challengeDuration(campaign?.challengeWindowSeconds ?? snapshot?.challengeWindowSeconds);
   const author = campaign?.beneficiaryId === actor;
   const current = campaign?.committedPc ?? 0;
   const remaining = (campaign?.goalPc ?? 0) - current;
   const limit = Math.min(remaining, wallet?.availablePc ?? 0);
   const canPledge = valid(amount, limit);
+
+  // Keep finalization controls in sync with the same server response as the backer's receipt.
+  const hold = awaiting ? stale ? "Waiting for the latest challenge status." : fundingHold(campaign) : null;
+  const blockedBy = awaiting ? campaign.challengeBlockedBy : null;
+  const publishedAt = campaign?.publishedAt ?? null;
+  const decided = Boolean(campaign?.decidedAt);
+  const checked = Boolean(snapshot);
+  useEffect(() => {
+    if (checked) onCheck({ pollId, hold, publishedAt, blockedBy, decided });
+  }, [checked, pollId, hold, publishedAt, blockedBy, decided, onCheck]);
 
   useEffect(() => {
     if (pending || (campaign && !open && !awaiting)) return;
@@ -103,9 +171,12 @@ export function PollFunding({ pollId, closesAt, actor, apiCall }: Props) {
         if (next.campaign && !["Open", "AwaitingVote"].includes(next.campaign.status)) return;
         // The server owns the deadline and the wallet. Ask for confirmation
         // just after the boundary instead of inferring a release locally.
-        const deadline = next.campaign?.status === "AwaitingVote" ? next.campaign.releaseAt : next.campaign?.closesAt;
-        const remaining = deadline ? Date.parse(deadline) - Date.now() : 0;
-        if (remaining > 0) wait = Math.min(wait, remaining + 100);
+        const deadlines = next.campaign?.status === "AwaitingVote"
+          ? [next.campaign.releaseAt, next.campaign.challengeEndsAt] : [next.campaign?.closesAt];
+        for (const deadline of deadlines) {
+          const remaining = deadline ? Date.parse(deadline) - Date.now() : 0;
+          if (remaining > 0) wait = Math.min(wait, remaining + 100);
+        }
       } catch {
         if (generation.current !== token) return;
         setStale(true);
@@ -124,7 +195,7 @@ export function PollFunding({ pollId, closesAt, actor, apiCall }: Props) {
       document.removeEventListener("visibilitychange", resume);
       window.removeEventListener("online", resume);
     };
-  }, [apiCall, actor, path, pending, campaign?.status, open, awaiting]);
+  }, [apiCall, actor, path, pending, campaign?.status, open, awaiting, refreshNonce]);
 
   useEffect(() => {
     if (panel.current && window.location.hash === "#funding") panel.current.scrollIntoView({ block: "start" });
@@ -180,6 +251,7 @@ export function PollFunding({ pollId, closesAt, actor, apiCall }: Props) {
             )}
             <div className="fund-rule">{conditional ? <>
               <p>Support must exceed opposition in the verified final vote. Abstentions are excluded. A tie or loss releases all pledges.</p>
+              <p>Allow <b>{reviewDuration}</b> for challenges after publication. A corrected or restored result restarts review. All disputes must be settled before collection.</p>
               <p>Credits lock at the goal. If the result is still pending <b>{delay} after voting closes</b>, backers can use their credits again. A late result cannot trigger collection.</p>
             </> : "Collect automatically when the goal is met, regardless of the vote."}</div>
             <small>Choose 1 to 1,000,000 whole PC. The purpose, goal and payment rule stay fixed after publication.
@@ -191,7 +263,8 @@ export function PollFunding({ pollId, closesAt, actor, apiCall }: Props) {
         <>
           <div className="fund-heading">
             <h2><IconLabel icon={CircleDollarSign}>Crowdfunding</IconLabel></h2>
-            <strong data-status={campaign.status}>{statusLabels[campaign.status]}</strong>
+            <strong data-status={campaign.status}>{blockedBy ? "Finalization blocked" :
+              awaiting && campaign.challengeOpen ? "Under review" : statusLabels[campaign.status]}</strong>
           </div>
           <p className="fund-purpose">{campaign.purpose}</p>
           <div className="fund-totals">
@@ -208,13 +281,14 @@ export function PollFunding({ pollId, closesAt, actor, apiCall }: Props) {
               <b>{awaiting ? "Goal met · No payment yet" : "Goal and passing vote required"}</b>
               <p>Support must exceed opposition in the verified final vote. Abstentions are excluded.
                 A tie or loss releases every pledge.</p>
+              <ChallengePeriod review={campaign} />
               {awaiting && campaign.releaseAt ? (
                 <div className="fund-deadline">
                   <IconLabel icon={Clock3}>{campaign.closedAt ? "Release deadline" : "Scheduled release deadline"}</IconLabel>
                   <time dateTime={campaign.releaseAt}>{fundingDeadline(campaign.releaseAt)}</time>
                   <small>{campaign.closedAt
                     ? <>Voting closed <time dateTime={campaign.closedAt}>{date(campaign.closedAt)}</time>.</>
-                    : "Closing early shortens the wait."} If the result is still pending {delay} after voting closes, all credits become available again.</small>
+                    : "Closing early shortens the wait."} If the result is still pending {delay} after voting closes, all credits become available again. A challenge cannot extend this deadline.</small>
                 </div>
               ) : (
                 <p>Credits lock at the goal. If the result is still pending <b>{delay} after voting closes</b>, we release every pledge automatically.</p>
@@ -240,9 +314,16 @@ export function PollFunding({ pollId, closesAt, actor, apiCall }: Props) {
               campaign.status === "VoteFailed" ? "Support did not exceed opposition." : "The goal was not met in time."}
               {" "}No credits were withdrawn. All reservations have been released.</p>
           )}
+          {actor && awaiting && campaign.publishedAt && <a className="fund-review-link" href="#result-actions">
+            {blockedBy ? "View result actions" : "Review or flag this result"}
+          </a>}
           {campaign.resultArtifactHash && <details>
             <summary>Final result · {campaign.finalSupport} support · {campaign.finalOppose} oppose</summary>
-            <small>Individual votes, excluding abstentions. {campaign.decidedAt && "Finalized " + date(campaign.decidedAt) + "."}</small>
+            <small>Individual votes, excluding abstentions. {campaign.decidedAt && "Finalized " + fundingDeadline(campaign.decidedAt) + "."}</small>
+            {campaign.publishedAt && campaign.challengeEndsAt && <p>
+              {campaign.revised ? "Revised result posted" : "Published"} <time dateTime={campaign.publishedAt}>{fundingDeadline(campaign.publishedAt)}</time>.
+              {" "}Minimum review ended <time dateTime={campaign.challengeEndsAt}>{fundingDeadline(campaign.challengeEndsAt)}</time>.
+            </p>}
             <p>Result record <code>{campaign.resultArtifactHash}</code></p>
           </details>}
           {wallet && <div className="fund-wallet">
@@ -266,7 +347,7 @@ export function PollFunding({ pollId, closesAt, actor, apiCall }: Props) {
                 <input type="checkbox" required disabled={!canPledge} checked={canPledge && consent} onChange={e => setConsent(e.target.checked)} />
                 <span>I authorize {canPledge ? pc(Number(amount)) : "this amount"} to be withdrawn from my demo wallet
                   {" "}{campaign.requirePassingVote
-                    ? <>only if the goal is met and the final vote passes. At the goal my credits lock until a verified result or <b>{delay} after voting closes</b>, whichever comes first.</>
+                    ? <>only if the goal is met and the final vote passes. My credits lock at the goal. Each published or revised result gets <b>{reviewDuration}</b> for challenges. Without a final result, my credits return <b>{delay} after voting closes</b>.</>
                     : canPledge && Number(amount) === remaining ? "immediately. This pledge completes the goal." : "when the goal is met."}</span>
               </label>
               <button className="fund-main" disabled={pending || !consent || !canPledge || stale}>

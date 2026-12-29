@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 /** The caller supplies the disposable sandbox's HTTP adapter. No URL or DB
  * connection belongs here. Missing body means GET; otherwise use POST.
  */
-export type Request = (label: string, path: string, body?: unknown) => Promise<any>;
+export type Request = (label: string, path: string, body?: unknown, expectedConflict?: boolean) => Promise<any>;
 
 export type Poll = {
   runId: string;

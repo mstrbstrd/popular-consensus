@@ -46,10 +46,12 @@
 .trial-release-stage strong { font-size: 16px; color: var(--accent); }
 .trial-release-stage span { display: flex; gap: 5px; align-items: center; }
 .trial-release-stage svg { flex: none; color: var(--accent); }
-.trial-release-track { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
+.trial-release-track { display: grid; grid-auto-columns: 1fr; grid-auto-flow: column; gap: 4px; }
 .trial-release-track span { border-radius: 3px; height: 7px; background: var(--line); }
 .trial-release-track [data-elapsed=true] { background: var(--accent); }
 .trial-release-dates time { display: block; font-weight: 700; }
+.trial-challenge-clock b { color: var(--accent); font-size: 13px; }
+.trial-challenge-clock progress { height: 7px; }
 .trial-late-result { font-size: 13px; color: #334e5b; padding: 0 3px; }
 .funding-rule, .funding-votes { font-size: 12px; font-weight: 700; color: var(--accent); }
 .funding-votes { display: flex; gap: 4px 16px; flex-wrap: wrap; align-items: center; }

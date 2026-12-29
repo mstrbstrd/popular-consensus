@@ -291,7 +291,7 @@ test("funding goals progress separately from voting and TCR rewards, even after 
   await panel.getByRole("button", { name: "Funding", exact: true }).click();
   const oven = panel.locator('.trial-goal[data-topic="1"]');
   const tools = panel.locator('.trial-goal[data-topic="2"]');
-  await expect(panel.locator(".trial-goal").first()).toContainText("River Friends");
+  await expect(panel.locator(".trial-goal").first()).toContainText("Orchard Garden");
   await expect(panel.locator(".trial-goal").last()).toContainText("60 PC automatically collected");
   await expect(oven).toContainText("95 of 120 PC pledged");
   await expect(oven).toContainText("Nothing charged yet");
@@ -318,8 +318,8 @@ test("funding goals progress separately from voting and TCR rewards, even after 
   await expect(page.locator("#live-poll-2")).toContainText("100 PC released");
 });
 
-test("the footbridge releases on simulated day seven and a late passing vote cannot charge backers", async ({ page }) => {
-  const startedAt = Date.now() - 150000;
+async function observeFundingClock(page: Page, initial: (event: ReturnType<typeof fundingFixture>[number]) => boolean) {
+  const startedAt = Date.now() - 161000;
   const all = fundingFixture(startedAt);
   const civic = civicFixture(startedAt);
   const counts = [[52,38,10],[54,36,10],[31,61,8],[58,36,6]];
@@ -329,18 +329,80 @@ test("the footbridge releases on simulated day seven and a late passing vote can
       kind: "comment", topic: person % 4, person, line: Math.floor(person / 4), ts: startedAt + 100000 + person * 300
     }))
   ];
-  const throughDay = (day: number) => all.findIndex(e => e.day === day) + 1;
-  let count = throughDay(0);
+  let count = all.findIndex(initial) + 1;
   await page.route("**/api/simulations/feed*", route => route.fulfill({ json: { enabled: true,
     run: { id: "release", startedAt, status: "running", opened: [0, 1, 2, 3], offset: 0, events,
       civic, funding: all.slice(0, count), ...(count === all.length && { status: "passed", counts }) } } }));
   await page.goto("/feed?live=1");
   const hero = page.locator(".feed-sim-hero");
+  const panel = page.locator("#live-reviews");
+  return { all, hero, panel, advance: (n: number) => { count = n; } };
+}
+
+test("a rejected tally challenge still holds the oven pledges for the full 48 hours", async ({ page }) => {
+  const { all, hero, panel, advance } = await observeFundingClock(page, e => e.topic === 2 && e.hour === 0);
+  const throughHour = (hour: number) => advance(all.findIndex(e => e.topic === 2 && e.hour === hour) + 1);
+  const published = all.find(e => e.topic === 1 && e.hour === 0)!;
+  const deadline = new Date(published.challengeEndsAt!).toISOString();
+  await hero.getByRole("link", { name: /Pizza oven.*hour 0 of 48/ }).click();
+  const oven = panel.locator(".trial-goal").first();
+  const cafe = panel.locator('.trial-goal[data-topic="2"]');
+  const progress = oven.getByRole("progressbar", { name: "Hours since result publication" });
+  const timestamps = oven.locator(".trial-challenge-clock time");
+  await expect(oven).toContainText("Orchard Garden");
+  await expect(oven).toContainText("Early finalization blocked");
+  await expect(oven).toContainText("120 PC reserved. 0 PC collected.");
+  await expect(oven).toContainText("48 hours left");
+  await expect(progress).toHaveJSProperty("value", 0);
+  await expect(timestamps.first()).toHaveAttribute("datetime", new Date(published.publishedAt!).toISOString());
+  await expect(timestamps.last()).toHaveAttribute("datetime", deadline);
+  await expect(cafe).toContainText("100 PC reserved. 0 PC collected.");
+  throughHour(12);
+  await expect(oven).toContainText("36 hours left");
+  await expect(oven).not.toContainText("A voter challenged");
+  throughHour(24);
+  await expect(progress).toHaveJSProperty("value", 24);
+  await expect(oven).toContainText("A voter challenged the published count");
+  await expect(cafe).not.toContainText("A voter challenged");
+  await expect(page.locator("#live-poll-1")).toContainText("Tally challenged");
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.reload();
+  await panel.getByRole("button", { name: /Pizza oven.*hour 24 of 48/ }).click();
+  await expect(timestamps.last()).toHaveAttribute("datetime", deadline);
+  await oven.locator("summary").click();
+  await expect(oven.locator("details")).toContainText(all.find(e => e.challengeEvidenceHash)!.challengeEvidenceHash!);
+  throughHour(36);
+  await expect(oven).toContainText("The curator checked the count and rejected the challenge");
+  await expect(oven).toContainText("120 PC reserved. 0 PC collected.");
+  await expect(oven.locator("details")).toContainText(all.find(e => e.challengeResolutionHash)!.challengeResolutionHash!);
+  throughHour(47);
+  await expect(progress).toHaveJSProperty("value", 47);
+  await expect(oven).toContainText("1 hour left");
+  await expect(oven.locator(".trial-goal-result")).toContainText("blocked early finalization");
+  await expect(oven).not.toContainText("automatically collected");
+  await expect(cafe).toContainText("100 PC reserved. 0 PC collected.");
+  for (const block of [hero, panel, page.locator("#live-poll-1")]) {
+    expect(await block.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  }
+  throughHour(48);
+  await expect(progress).toHaveJSProperty("value", 48);
+  await expect(oven).toContainText("120 PC automatically collected");
+  await expect(oven).toContainText("Challenge window closed");
+  await expect(oven.locator("details")).toHaveAttribute("open", "");
+  await expect(cafe).toContainText("100 PC released to backers");
+  await expect(hero).toContainText("River Friends · Simulated day 2 of 7");
+  await panel.getByRole("button", { name: "Wallets", exact: true }).click();
+  await panel.getByRole("button", { name: "Funding", exact: true }).click();
+  await expect(panel.locator(".trial-goal").first()).toContainText("River Friends");
+});
+
+test("the footbridge releases on simulated day seven and a late passing vote cannot charge backers", async ({ page }) => {
+  const { all, hero, panel, advance } = await observeFundingClock(page, e => e.day === 0);
+  const throughDay = (day: number) => advance(all.findIndex(e => e.day === day) + 1);
   await expect(hero).toContainText("400 votes");
   await expect(hero).toContainText("72 comments");
-  await hero.getByRole("link", { name: /River Friends.*day 0 of 7/ }).click();
-  const panel = page.locator("#live-reviews");
-  const bridge = panel.locator(".trial-goal").first();
+  await panel.getByRole("button", { name: "Funding", exact: true }).click();
+  const bridge = panel.locator('.trial-goal[data-topic="3"]');
   const progress = bridge.getByRole("progressbar", { name: "Days since voting closed" });
   const deadline = new Date(all.at(-1)!.releaseAt!).toISOString();
   const poll = page.locator("#live-poll-3");
@@ -351,7 +413,7 @@ test("the footbridge releases on simulated day seven and a late passing vote can
   await expect(progress).toHaveAttribute("aria-valuenow", "0");
   await expect(poll).toContainText("100 votes");
   await expect(poll).toContainText("18 comments");
-  count = throughDay(6);
+  throughDay(6);
   await expect(progress).toHaveAttribute("aria-valuenow", "6");
   await expect(bridge.locator(".trial-release-dates time").last()).toHaveAttribute("datetime", deadline);
   await expect(bridge).not.toContainText("80 PC released");
@@ -360,11 +422,11 @@ test("the footbridge releases on simulated day seven and a late passing vote can
   await hero.getByRole("link", { name: /River Friends.*day 6 of 7/ }).click();
   await expect(bridge).toContainText("80 PC reserved");
   await expect(bridge.locator(".trial-release-dates time").last()).toHaveAttribute("datetime", deadline);
-  count = throughDay(7);
+  throughDay(7);
   await expect(progress).toHaveAttribute("aria-valuenow", "7");
   await expect(bridge).toContainText("80 PC released to backers. 0 PC collected.");
   await expect(bridge).not.toContainText("Vote passed");
-  count = all.length;
+  advance(all.length);
   await expect(hero).toContainText("Counts checked");
   await expect(bridge).toContainText("58 support");
   await expect(bridge).toContainText("Vote passed after release.");
@@ -381,6 +443,21 @@ test("the footbridge releases on simulated day seven and a late passing vote can
   const record = page.waitForEvent("download");
   await panel.getByRole("button", { name: "Save record" }).click();
   const { crowdfunding } = JSON.parse(await readFile(await (await record).path(), "utf8"));
+  const oven = crowdfunding.goals[1];
+  const reviews = oven.history.slice(-6);
+  const published = new Date(all.find(e => e.hour === 0)!.publishedAt!);
+  const end = new Date(published.getTime() + 48 * 3600000).toISOString();
+  expect(oven.challengeWindowHours).toBe(48);
+  for (const [index, hour] of [0, 12, 24, 36, 47, 48].entries()) {
+    expect(reviews[index]).toMatchObject({ hour, publishedAt: published.toISOString(), challengeEndsAt: end,
+      collectedPc: hour === 48 ? 120 : 0 });
+    if (hour < 48) expect(reviews[index]).not.toHaveProperty("decidedAt");
+    if (hour === 0 || hour === 47) expect(reviews[index].earlyBlocked).toBe(true);
+  }
+  expect(reviews[2].challengeEvidenceHash).toBe(all.find(e => e.challengeEvidenceHash)!.challengeEvidenceHash);
+  expect(reviews[3].challengeResolutionHash).toBe(all.find(e => e.challengeResolutionHash)!.challengeResolutionHash);
+  expect(reviews[5].decidedAt).toBe(end);
+  expect(crowdfunding.goals[2].history.at(-1)).toMatchObject({ decidedAt: end, status: "VoteFailed", collectedPc: 0 });
   const saved = crowdfunding.goals[3];
   expect(saved).toMatchObject({ simulatedTime: true, releaseAfterDays: 7, finalTally: { support: 58, oppose: 36, abstain: 6 } });
   expect(saved.history.at(-2)).toMatchObject({ status: "Released", day: 7, releasedAt: deadline, releaseAt: deadline, releasedPc: 80, collectedPc: 0 });

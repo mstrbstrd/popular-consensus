@@ -106,9 +106,9 @@ function logFor(run: FeedRun) {
     if (!run.opened.includes(topic)) return false;
     if (kind === "funding") {
       const snapshot = message as Record<string, unknown>;
-      if ((snapshot.resultArtifactHash !== undefined || snapshot.day !== undefined) &&
+      if ((snapshot.hour !== undefined || snapshot.day !== undefined) &&
           (voters.size !== feedVoters || reviews.length !== reviewSteps)) return false;
-      if (snapshot.day !== undefined && !campaigns.every(c => !c.requirePassingVote || c.topic === releaseTopic ||
+      if (typeof snapshot.day === "number" && snapshot.day >= 3 && !campaigns.every(c => !c.requirePassingVote || c.topic === releaseTopic ||
           funding.some(e => e.topic === c.topic && e.resultArtifactHash))) return false;
       return appendFunding(funding, snapshot);
     }
