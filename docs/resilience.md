@@ -11,6 +11,32 @@ is open can succeed. After closing, the coordinator can confirm an exact
 earlier acceptance, but cannot turn a first delivery into a timely vote.
 Local acceptance still leaves independent inclusion unconfirmed.
 
+## Watch in the app
+
+Choose **Watch simulations** on the homepage or open
+[Simulations](http://127.0.0.1:3000/simulations). The first replay follows
+300 visitors. Pause, change speed, drag the timeline or select **Results**.
+With reduced motion turned on, the player starts at the final count.
+On a phone, use the scenario menu above the player.
+
+The seven replays use aggregate progress captured from completed local
+trials. Everyday traffic and Voting rush used 300 and 500 visitors with
+seed 42. Sustained traffic used the five-minute command below. Its replay
+samples each second and keeps phase changes. Icons summarize visitor states
+at each sample. Each icon represents 25 visits in the sustained trial and
+one visit in the other two crowds. The numbers show exact counts. The other
+four trials show a timeline of interruptions, recovery or browser steps.
+The player shows the answer breakdown only after the count is checked.
+
+For **Run live**, follow the [crowd setup](crowd-simulation.md) and launch
+the [local demo](../README.md) with `pnpm demo:local`. The browser scenario
+also requires Chromium. The launcher sets `PC_SIMULATION_ROOT` to the
+checkout for its loopback web server. Leave it unset on shared deployments.
+Only one preset runs at a time. Refresh to rejoin it, or select **Stop run**
+and wait for cleanup. The latest completed result is available until a new
+run or server restart. Filing, voting and service interruptions in these
+trials use disposable services separate from your saved polls.
+
 ## Reproduce the trials
 
 Follow the [crowd setup](crowd-simulation.md) for Node, pnpm, Prisma and

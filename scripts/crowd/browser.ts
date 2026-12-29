@@ -4,6 +4,7 @@ import { performance } from "node:perf_hooks";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { withSandbox } from "./sandbox.ts";
+import { connectProgress, steps } from "./progress.ts";
 import { closeAndCount, openPoll, type Poll } from "./poll.ts";
 import { measure } from "./metrics.ts";
 import { audit } from "./plan.ts";
@@ -48,7 +49,7 @@ async function fits(page: Page) {
  */
 async function runBrowserChecks(input: {
   apiOrigin: string; frontend: BrowserFrontend; poll: Poll; signal: AbortSignal; phase: Phase; faultReplies: boolean; desktopOnly?: boolean;
-}, commitments: string[]): Promise<BrowserReport> {
+}, commitments: string[], step: ReturnType<typeof steps>): Promise<BrowserReport> {
   const { apiOrigin, frontend, poll, signal, phase } = input;
   browserCheck(localOrigin(apiOrigin) && localOrigin(frontend.origin) && localOrigin(frontend.apiPlaceholderOrigin)
     && new Set([apiOrigin, frontend.origin, frontend.apiPlaceholderOrigin]).size === 3, "browser-origins");
@@ -61,6 +62,8 @@ async function runBrowserChecks(input: {
     for (const viewport of input.desktopOnly ? ["desktop" as const] : ["desktop" as const, "phone" as const]) {
       signal.throwIfAborted();
       const confirmation: Confirmation = input.faultReplies ? viewport === "desktop" ? "lost" : "malformed" : "normal";
+      const label = phase === "baseline" ? viewport : viewport === "desktop" ? "desktopBusy" : "phoneBusy";
+      step(confirmation === "normal" ? label : confirmation, 1 + commitments.length, commitments.length);
       const username = `browser_${randomBytes(6).toString("hex")}`;
       const created = await call("browser-account", "/users", { username, displayName: "Synthetic browser participant", bio: "Disposable browser measurement." });
       browserCheck(typeof created.user?.id === "string", "browser-account");
@@ -201,7 +204,11 @@ async function runBrowserChecks(input: {
 }
 
 export async function runBrowserRehearsal({ smoke = false } = {}) {
+  const total = smoke ? 3 : 8;
+  const step = steps(total);
+  step("build", 0, 0);
   return withBrowserFrontend(frontend => withSandbox(async (apiOrigin, signal) => {
+    step("poll", 0, 0);
     // Fixed before the first visit. Keep individual references in the local audit only.
     const expectedCounts = smoke ? [1, 0, 0] : [3, 3, 0];
     const commitments: string[] = [];
@@ -210,7 +217,7 @@ export async function runBrowserRehearsal({ smoke = false } = {}) {
     await call("browser-ui-issuer", "/credential-issuers", { steward: poll.curatorId, issuerId: "issuer-demo-resident",
       publicKey: "synthetic-browser-issuer", schemaIds: [poll.credentialSchemaId], metadata: "Disposable UI demo issuer for the synthetic browser measurement." });
     console.error("Measuring real desktop and phone browser journeys…");
-    const baseline = await runBrowserChecks({ apiOrigin, frontend, poll, signal, phase: "baseline", faultReplies: false, desktopOnly: smoke }, commitments);
+    const baseline = await runBrowserChecks({ apiOrigin, frontend, poll, signal, phase: "baseline", faultReplies: false, desktopOnly: smoke }, commitments, step);
     let loadedNormal: BrowserReport | null = null, loadedFaults: BrowserReport | null = null;
     let pressureReport: { readers: number; client: ReturnType<ReturnType<typeof measure>["report"]>; server: { peakRequests: number; peakVotes: number } } | null = null;
     if (!smoke) {
@@ -223,8 +230,8 @@ export async function runBrowserRehearsal({ smoke = false } = {}) {
         }
       });
       try {
-        loadedNormal = await runBrowserChecks({ apiOrigin, frontend, poll, signal, phase: "pressure", faultReplies: false }, commitments);
-        loadedFaults = await runBrowserChecks({ apiOrigin, frontend, poll, signal, phase: "pressure", faultReplies: true }, commitments);
+        loadedNormal = await runBrowserChecks({ apiOrigin, frontend, poll, signal, phase: "pressure", faultReplies: false }, commitments, step);
+        loadedFaults = await runBrowserChecks({ apiOrigin, frontend, poll, signal, phase: "pressure", faultReplies: true }, commitments, step);
       }
       finally { stopped = true; await Promise.all(workers); }
       browserCheck(failures === 0, "browser-pressure");
@@ -237,7 +244,9 @@ export async function runBrowserRehearsal({ smoke = false } = {}) {
     browserCheck(visits.length === (smoke ? 1 : 6) &&
       visits.filter(visit => visit.confirmation === "normal").length === (smoke ? 1 : 4) &&
       visits.every(visit => visit.network.intentionalReplyFaults === Number(visit.confirmation !== "normal")), "browser-visit-plan");
+    step("closing", 1 + visits.length, commitments.length);
     const actualCounts = await closeAndCount(call, poll);
+    step("history", 1 + visits.length, commitments.length);
     browserCheck(actualCounts.every((value, index) => value === expectedCounts[index]), "browser-final-count");
     const { events } = await call("browser-history", `/questions/${poll.questionId}/history`);
     const { counts } = await call("browser-closure-audit", "/__crowd");
@@ -245,6 +254,7 @@ export async function runBrowserRehearsal({ smoke = false } = {}) {
     browserCheck(Object.values(closureAudit).every(Boolean) && counts?.ballots === visits.length
       && counts.ballotAcceptedEvents === visits.length && counts.participationReceipts === 0, "browser-closure-audit");
     const allViewportsFit = baseline.allViewportsFit && (loadedNormal?.allViewportsFit ?? true) && (loadedFaults?.allViewportsFit ?? true);
+    step("cleanup", total, commitments.length);
     return { schemaVersion: "crowd-browser-report-v1", status: allViewportsFit ? "Passed" : "Failed", mode: smoke ? "smoke" : "baseline-and-pressure",
       frontend: "IsolatedProductionBuild", browser: "Chromium", visits, pressure: pressureReport,
       correctness: { expectedCounts, actualCounts, oneEffectPerBrowser: true, allViewportsFit, lostAndMalformedRecovered: smoke ? "NotMeasured" : true,
@@ -258,6 +268,7 @@ export async function runBrowserRehearsal({ smoke = false } = {}) {
 }
 
 async function main() {
+  connectProgress();
   let smoke = false;
   let report: unknown;
   try { smoke = browserOptions(process.argv.slice(2)).smoke; report = await runBrowserRehearsal({ smoke }); }

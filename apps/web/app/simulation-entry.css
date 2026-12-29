@@ -1,0 +1,85 @@
+.home-entry-actions,
+.testing-simulations {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+  max-width: 100%;
+}
+
+.home-simulations,
+.testing-simulations a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  color: var(--cyan-ink);
+  font-weight: 750;
+  text-decoration: none;
+}
+
+.home-simulations {
+  min-height: 48px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding-inline: 20px;
+}
+
+.home-simulations:hover {
+  border-color: var(--cyan);
+  background: var(--surface);
+}
+
+.testing-simulations {
+  justify-content: space-between;
+  gap: 0 14px;
+  padding: 2px 16px;
+  border-radius: 14px;
+  background: var(--surface);
+  font-size: 14px;
+}
+
+.testing-simulations a:hover {
+  text-decoration: underline;
+}
+
+.home-simulations:focus-visible,
+.testing-simulations a:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 3px;
+}
+
+/* Leave room for My profile and Log out above the compact menu breakpoint. */
+@media (min-width: 1025px) and (max-width: 1240px) {
+  .app-shell .site-nav {
+    grid-template-columns: minmax(214px, 1fr) auto auto;
+    gap: 10px;
+  }
+
+  .site-nav :is(.nav-links, .nav-actions),
+  .site-nav .icon-label {
+    gap: 6px;
+  }
+
+  .site-nav :is(.nav-links, .nav-actions) :is(a, button) {
+    padding-inline: 9px;
+    font-size: 14px;
+  }
+}
+
+@media (max-width: 600px) {
+  .testing-simulations {
+    padding-top: 10px;
+  }
+
+  .home-entry-actions {
+    column-gap: 12px;
+    font-size: 14px;
+  }
+
+  .home-entry-actions .home-primary,
+  .home-entry-actions .home-simulations {
+    min-height: 44px;
+    padding-inline: 12px;
+  }
+}

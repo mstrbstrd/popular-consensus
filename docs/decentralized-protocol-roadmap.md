@@ -132,6 +132,17 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 
 ## Current Focus
 
+### 28 December · Simulations in the app
+
+- [x] Link [Simulations](resilience.md#watch-in-the-app) from the home page, navigation and testing hub. Show seven recorded trials with playback controls and a phone layout.
+- [x] Start and stop a fresh trial in the local demo, rejoin after a refresh and surface progress without adding test traffic to saved polls.
+- [x] Check the final tally against planned votes and acceptance records before displaying the breakdown. Distinguish recorded playback from a live local trial.
+
+**Still open.** The timeline shows what the local test observed. It cannot
+establish independent inclusion, guarantee service through a deadline or
+demonstrate private voting. Keep the choice of public or private
+participation separate from answer visibility.
+
 ### 28 December · Voting through interruptions
 
 Starting from `6594af1`, [five local checks](resilience.md) now cover

@@ -10,6 +10,7 @@ import { check, CheckFailed, measure } from "./metrics.ts";
 import { audit, type Person } from "./plan.ts";
 import { closeAndCount, openPoll, type Poll } from "./poll.ts";
 import { withSandbox } from "./sandbox.ts";
+import { connectProgress, steps } from "./progress.ts";
 
 type Counts = { ballots: number; ballotAcceptedEvents: number; participationReceipts: number };
 type Pass = Awaited<ReturnType<typeof enroll>>;
@@ -72,6 +73,8 @@ function counts(value: any): Counts {
 }
 
 export async function runOutageScenario() {
+  const step = steps(6);
+  step("starting", 0, 0);
   const started = performance.now();
   const checks: Record<string, boolean> = {};
   const timingsMs: Record<string, number> = {};
@@ -85,25 +88,31 @@ export async function runOutageScenario() {
   };
   try {
     await withSandbox(async (origin, signal, controls) => {
+      step("poll", 0, acceptedReceipts);
       const normal = measure(origin, signal).request;
       const poll = await timed("fixture", () => openPoll(normal));
       const passes: Pass[] = [];
       for (let index = 0; index < 5; index++) passes.push(await enroll(normal, poll, person(index, index === 1 || index === 4 ? 1 : index === 2 ? 2 : 0)));
       const votePath = `/polls/${poll.pollId}/vote`;
       const firstInput = input(passes[0], poll, 0);
+      step("firstVote", 0, acceptedReceipts);
       const first = receipt(await normal("first-vote", votePath, firstInput), poll, false);
       acceptedReceipts++;
       const firstCounts = counts(await normal("before-api-counts", "/__crowd"));
       check(isDeepStrictEqual(firstCounts, { ballots: 1, ballotAcceptedEvents: 1, participationReceipts: 0 }), "first-counts");
 
+      step("apiStop", 1, acceptedReceipts);
       await timed("apiStop", () => controls.stopApi());
+      step("apiDown", 1, acceptedReceipts);
       const pendingApiInput = input(passes[1], poll, 1);
       observations.apiDowntime = await timed("apiUnavailableRequest", () => attempt(origin, votePath, pendingApiInput, passes[1], signal));
       checks.apiUnavailableObserved = confirmsUnavailable(observations.apiDowntime, false);
       check(checks.apiUnavailableObserved, "api-not-observed-down");
+      step("apiRestart", 2, acceptedReceipts);
       const restartedOrigin = await timed("apiRestart", () => controls.startApi());
       checks.apiAddressRetained = restartedOrigin === origin;
       check(checks.apiAddressRetained, "api-address-changed");
+      step("recovered", 2, acceptedReceipts);
       const afterApiCounts = counts(await normal("after-api-counts", "/__crowd"));
       checks.apiDowntimeAddedNoVote = isDeepStrictEqual(firstCounts, afterApiCounts);
       check(checks.apiDowntimeAddedNoVote, "api-downtime-effect");
@@ -117,12 +126,15 @@ export async function runOutageScenario() {
       await status(normal, poll, passes[1], true);
       checks.apiDowntimeSameReferenceRecovered = true;
 
+      step("early", 3, acceptedReceipts);
       const thirdInput = input(passes[2], poll, 2);
       const third = receipt(await normal("before-database-vote", votePath, thirdInput), poll, false);
       acceptedReceipts++;
       const beforeDatabase = counts(await normal("before-database-counts", "/__crowd"));
       check(isDeepStrictEqual(beforeDatabase, { ballots: 3, ballotAcceptedEvents: 3, participationReceipts: 0 }), "before-database-counts");
+      step("dbStop", 3, acceptedReceipts);
       await timed("databaseStop", () => controls.stopDatabase());
+      step("dbDown", 3, acceptedReceipts);
       const pendingDatabaseInput = input(passes[3], poll, 0);
       observations.databaseDowntime = await timed("databaseUnavailableRequest", () => attempt(origin, votePath, pendingDatabaseInput, passes[3], signal));
       observations.databaseStatusDowntime = await timed("databaseUnavailableStatus", () => attempt(origin, `/polls/${poll.pollId}/submission-status`, passes[0], passes[0], signal));
@@ -131,7 +143,9 @@ export async function runOutageScenario() {
       // A timeout could leave work pending. Never treat it as confirmed absence
       // or recover the DB and silently let a delayed vote become a new effect.
       check(checks.databaseUnavailableObserved, "database-failure-not-definitive");
+      step("dbRestart", 4, acceptedReceipts);
       await timed("databaseRestart", () => controls.startDatabase());
+      step("reconnect", 4, acceptedReceipts);
       let afterDatabase: Counts | undefined;
       await timed("databaseReconnect", async () => {
         for (let index = 0; index < 30; index++) {
@@ -158,7 +172,9 @@ export async function runOutageScenario() {
       await status(normal, poll, passes[3], true);
       checks.databaseDowntimeSameReferenceRecovered = true;
 
+      step("closing", 5, acceptedReceipts);
       actual = await timed("closeAndTally", () => closeAndCount(normal, poll));
+      step("late", 5, acceptedReceipts);
       const beforeLate = counts(await normal("before-late-counts", "/__crowd"));
       const late = await normal("late-new-vote", votePath, input(passes[4], poll, 1), true);
       checks.lateNewSubmissionRefused = !late?.ballot && late?.submission?.status !== "AcceptedHere";
@@ -171,6 +187,7 @@ export async function runOutageScenario() {
       checks.lateAttemptAddedNoVote = isDeepStrictEqual(beforeLate, stored);
       checks.exactStoredCounts = isDeepStrictEqual(stored, { ballots: 4, ballotAcceptedEvents: 4, participationReceipts: 0 });
       const receipts = [first, second, third, fourth];
+      step("history", 5, acceptedReceipts);
       checks.distinctAcceptedRights = new Set(receipts.map(value => value.nullifier)).size === 4;
       const { events } = await normal("acceptance-history", `/questions/${poll.questionId}/history`);
       Object.assign(checks, audit(receipts.map(value => value.ballotCommitment), events, expected, actual));
@@ -178,6 +195,7 @@ export async function runOutageScenario() {
       checks.databaseErrorSanitized = !observations.databaseDowntime.internalErrorExposed && !observations.databaseStatusDowntime.internalErrorExposed;
       checks.databaseErrorNoStore = observations.databaseDowntime.noStore && observations.databaseStatusDowntime.noStore;
       checks.acceptanceStatusNeverClaimsCountInclusion = true;
+      step("cleanup", 6, acceptedReceipts);
     });
     cleanupCompleted = true;
   } catch (error) {
@@ -196,6 +214,7 @@ export async function runOutageScenario() {
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   void (async () => {
     if (process.argv.length !== 2) throw new Error("No service target arguments are supported");
+    connectProgress();
     const result = await runOutageScenario();
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     if (!result.passed) process.exitCode = 1;

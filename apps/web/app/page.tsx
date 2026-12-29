@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ArrowUpRight, Rss, Sparkles, UsersRound, House } from "lucide-react";
+import { ArrowUpRight, CirclePlay, Rss, Sparkles, UsersRound, House } from "lucide-react";
 import { AppFrame } from "../components/AppFrame";
 import { IconLabel } from "../components/IconLabel";
 
@@ -11,9 +11,14 @@ export default function Page() {
           <p className="eyebrow">A town square for questions</p>
           <h1 id="home-title">What’s on your mind?</h1>
           <p className="home-description">Ask something playful, share an idea or find out where your community stands.</p>
-          <Link className="button-link home-primary" href="/feed">
-            <IconLabel icon={Rss}>Open feed</IconLabel>
-          </Link>
+          <div className="home-entry-actions">
+            <Link className="button-link home-primary" href="/feed">
+              <IconLabel icon={Rss}>Open feed</IconLabel>
+            </Link>
+            <Link className="home-simulations" href="/simulations">
+              <IconLabel icon={CirclePlay}>Watch simulations</IconLabel>
+            </Link>
+          </div>
           <small className="home-demo-note">This is a demo. Use made-up details and test accounts. The operator can see votes.</small>
         </section>
 

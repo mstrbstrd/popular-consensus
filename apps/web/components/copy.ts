@@ -4,7 +4,8 @@ export const siteCopy = {
     home: "Home",
     feed: "Questions",
     account: "My profile",
-    testing: "Try demo"
+    testing: "Try demo",
+    simulations: "Simulations"
   },
   actions: {
     askCrowd: "Ask a question",

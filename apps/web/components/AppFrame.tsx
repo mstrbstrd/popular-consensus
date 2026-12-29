@@ -4,13 +4,14 @@ import { useEffect, useState, type ReactNode } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { FlaskConical, Home, LogIn, LogOut, Menu, Rss, UserPlus, UserRound, X, type LucideIcon } from "lucide-react";
+import { Activity, FlaskConical, Home, LogIn, LogOut, Menu, Rss, UserPlus, UserRound, X, type LucideIcon } from "lucide-react";
 import logoMark from "../src/logo2026_nobackground.png";
+import "../app/simulation-entry.css";
 import { siteCopy } from "./copy";
 import { IconLabel, IconOnly } from "./IconLabel";
 
 type AppFrameProps = {
-  active?: "home" | "feed" | "account" | "login" | "signup" | "testing";
+  active?: "home" | "feed" | "account" | "login" | "signup" | "testing" | "simulations";
   children: ReactNode;
 };
 
@@ -25,6 +26,7 @@ const publicNavItems: NavItem[] = [
   { href: "/", icon: Home, key: "home", label: siteCopy.nav.home },
   { href: "/feed", icon: Rss, key: "feed", label: siteCopy.nav.feed },
   { href: "/testing", icon: FlaskConical, key: "testing", label: siteCopy.nav.testing },
+  { href: "/simulations", icon: Activity, key: "simulations", label: siteCopy.nav.simulations },
 ];
 
 const accountNavItem: NavItem = { href: "/account", icon: UserRound, key: "account", label: siteCopy.nav.account };

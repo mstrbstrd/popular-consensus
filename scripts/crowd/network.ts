@@ -10,6 +10,7 @@ import { audit, makePlan } from "./plan.ts";
 import { enroll } from "./participants.ts";
 import { closeAndCount, openPoll, type Poll } from "./poll.ts";
 import { withSandbox } from "./sandbox.ts";
+import { connectProgress, steps } from "./progress.ts";
 
 const baseline = "6594af1cf5a45f9053cedf640991b7ab96e5639c";
 const modes = ["cutBeforeDelivery", "cutAfterCommit", "timeoutAfterCommit"] as const;
@@ -158,7 +159,10 @@ function accepted(body: any, poll: Poll, replayed: boolean) {
 }
 
 export async function runNetworkRehearsal() {
+  const step = steps(5);
+  step("starting", 0, 0);
   return withSandbox(async (origin, signal) => {
+    step("poll", 0, 0);
     const measured = measure(origin, signal);
     const call = measured.request;
     const poll = await openPoll(call);
@@ -171,10 +175,13 @@ export async function runNetworkRehearsal() {
     const initial = await effects();
     check(isDeepStrictEqual(initial, { ballots: 0, ballotAcceptedEvents: 0, participationReceipts: 0 }), "network-empty-fixture");
     for (const [index, mode] of modes.entries()) {
+      step(mode === "cutBeforeDelivery" ? "beforeDelivery" : mode === "cutAfterCommit" ? "afterCommit" : "timeout",
+        1 + cases.length, commitments.length);
       const pass = passes[index];
       const command: Vote = { ...pass, response: { type: "single_choice", choice: poll.choices[index] } };
       commands.push(command);
       const cut = await interruptedVote(origin, poll, command, mode, signal);
+      step("retry", 1 + cases.length, commitments.length);
       // The user's first recovery action is a real permitted status check, never
       // an assumption that a disconnected request failed or an automatic re-vote.
       const checked = await call("statusFirst", `/polls/${poll.pollId}/submission-status`, pass);
@@ -198,6 +205,7 @@ export async function runNetworkRehearsal() {
       cases.push({ ...cut, statusBeforeRetry: expectedStatus, exactRetryReplayed: retried.replayed,
         countInclusion: "Unconfirmed", acceptedOnce });
     }
+    step("closing", 4, commitments.length);
     const counts = await closeAndCount(call, poll);
     for (const [index, command] of commands.entries()) {
       const reply = await call("closedExactRetry", `/polls/${poll.pollId}/vote`, command);
@@ -210,6 +218,7 @@ export async function runNetworkRehearsal() {
     const lateStatus = await call("lateStatus", `/polls/${poll.pollId}/submission-status`, passes[3]);
     check(lateStatus.submission?.status === "Unconfirmed" && lateStatus.submission.countInclusion === "Unconfirmed", "network-late-status");
     const stored = await effects();
+    step("history", 4, commitments.length);
     const { events } = await call("history", `/questions/${poll.questionId}/history`);
     const checks = {
       ...audit(commitments, events, [1, 1, 1], counts), interruptions: networkOutcomesMatch(cases),
@@ -217,6 +226,7 @@ export async function runNetworkRehearsal() {
       lateRefused: true, changedRefused: true, closedExactRetries: true, noFalseInclusion: true,
       noUnexpectedRequests: measured.report().unexpected === 0
     };
+    step("cleanup", 5, commitments.length);
     return { schema: "pc-local-network-v1", baseline, localLoopbackOnly: true,
       passed: Object.values(checks).every(Boolean), cases, stored, tally: { expected: [1, 1, 1], actual: counts }, checks,
       serviceDowntimeSimulated: false, productionReliabilityEstablished: false, requests: measured.report() };
@@ -228,6 +238,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.stdout.write(JSON.stringify({ schema: "pc-local-network-v1", passed: false, failure: "NoTargetArgumentsAccepted" }) + "\n");
     process.exitCode = 2;
   } else {
+    connectProgress();
     void runNetworkRehearsal().then(report => {
       process.stdout.write(JSON.stringify(report, null, 2) + "\n");
       if (!report.passed) process.exitCode = 1;

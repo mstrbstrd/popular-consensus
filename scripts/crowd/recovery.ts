@@ -8,6 +8,7 @@ import { enroll } from "./participants.ts";
 import { audit, type Person } from "./plan.ts";
 import { closeAndCount, openPoll, type Poll } from "./poll.ts";
 import { withSandbox } from "./sandbox.ts";
+import { connectProgress, steps } from "./progress.ts";
 
 const baseline = "6594af1cf5a45f9053cedf640991b7ab96e5639c";
 const expectedCounts = [67, 67, 66];
@@ -101,12 +102,16 @@ export function recoveryOutcomesMatch(value: RecoveryEvidence) {
 }
 
 export async function runRecoveryRehearsal() {
+  const step = steps(6);
+  step("starting", 0, 0);
   return withSandbox(async (origin, signal, controls) => {
+    step("poll", 0, 0);
     const plan = recoveryPlan();
     const measured = measure(origin, signal), call = measured.request;
     const poll = await openPoll(call);
     const passes = new Map<number, Pass>(), commands = new Map<number, Command>(), receipts = new Map<number, Receipt>();
     // Enrollment is preparation, not the recovery burst under observation.
+    step("passes", 0, receipts.size);
     for (let offset = 0; offset < plan.people.length; offset += 25) {
       await together(plan.people.slice(offset, offset + 25), async person => {
         const pass = await enroll(call, poll, person);
@@ -116,22 +121,28 @@ export async function runRecoveryRehearsal() {
     }
     const effects = async () => (await call("stored", "/__crowd")).counts as Stored;
     check(isDeepStrictEqual(await effects(), { ballots: 0, ballotAcceptedEvents: 0, participationReceipts: 0 }), "recovery-empty-fixture");
+    step("early", 0, receipts.size);
     await together(plan.beforeStop, async person => {
       receipts.set(person.id, acceptance(await call("beforeStop", `/polls/${poll.pollId}/vote`, commands.get(person.id)!), poll, false));
     });
     const beforeStored = await effects();
+    step("apiStop", 1, receipts.size);
     await controls.stopApi();
+    step("apiDown", 1, receipts.size);
     const down = await together(plan.whileDown, async person => {
       await expectDown(origin, poll, commands.get(person.id)!, signal);
       return "TransportFailure";
     });
+    step("apiRestart", 2, receipts.size);
     const restarted = await controls.startApi();
     check(restarted === origin, "recovery-same-api-origin");
     // Status is the first participant action after restart; the original exact
     // commands remain private in memory and no retry happens automatically.
+    step("recovered", 2, receipts.size);
     const restartStatus = await together(plan.people, person => status(call, poll, passes.get(person.id)!, person.id < 60));
     const restartStored = await effects();
     let replayed = 0, newlyAccepted = 0, priorReceiptsPreserved = 0, activeOpen = 0, peakOpen = 0;
+    step("burst", 3, receipts.size);
     await together(plan.openRetry, async person => {
       peakOpen = Math.max(peakOpen, ++activeOpen);
       try {
@@ -148,12 +159,15 @@ export async function runRecoveryRehearsal() {
     // recovery. Measure this burst separately from the client release.
     const { counts: openStored, peakVotes: recoveryPeakVotes } = await call("stored", "/__crowd");
     check(isDeepStrictEqual(openStored, { ballots: 200, ballotAcceptedEvents: 200, participationReceipts: 0 }), "recovery-open-effects");
+    step("closing", 4, receipts.size);
     const counts = await closeAndCount(call, poll);
+    step("late", 4, receipts.size);
     const late = await together(plan.lateRetry, async person => {
       const reply = await call("lateRetry", `/polls/${poll.pollId}/vote`, commands.get(person.id)!, true);
       check(reply.error === "Voting is not open", "recovery-late-refusal");
       return "Refused";
     });
+    step("history", 5, receipts.size);
     const repeats = await together(plan.openRetry, async person => {
       const receipt = acceptance(await call("closedExactRepeat", `/polls/${poll.pollId}/vote`, commands.get(person.id)!), poll, true);
       check(isDeepStrictEqual(receipt, receipts.get(person.id)), "recovery-closed-receipt-preserved");
@@ -186,6 +200,7 @@ export async function runRecoveryRehearsal() {
       recovery: recoveryOutcomesMatch(evidence), simultaneousClientRelease: peakOpen === 200,
       serverOverlap: Number.isInteger(recoveryPeakVotes) && recoveryPeakVotes > 1 && recoveryPeakVotes <= peakOpen,
       noUnexpectedRequests: measured.report().unexpected === 0 };
+    step("cleanup", 6, receipts.size);
     return { schema: "pc-local-recovery-v1", baseline, localLoopbackOnly: true, syntheticOnly: true,
       passed: Object.values(checks).every(Boolean), ...evidence, recoveryPeakVotes, checks,
       automaticRetryAssumed: false, productionReliabilityEstablished: false,
@@ -198,6 +213,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.stdout.write(JSON.stringify({ schema: "pc-local-recovery-v1", passed: false, failure: "NoTargetArgumentsAccepted" }) + "\n");
     process.exitCode = 2;
   } else {
+    connectProgress();
     void runRecoveryRehearsal().then(report => {
       process.stdout.write(JSON.stringify(report, null, 2) + "\n");
       if (!report.passed) process.exitCode = 1;

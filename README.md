@@ -152,6 +152,13 @@ See the [devnet runbook](docs/local-appchain-devnet-runbook.md) to start service
 
 ### Try hundreds of fictional participants
 
+Select **Watch simulations** on the homepage or **Simulations** in the
+navigation. [Open the player](http://127.0.0.1:3000/simulations) to watch
+seven recorded runs, pause or skip to the checked results. With the
+[local prerequisites](docs/resilience.md#watch-in-the-app) installed,
+`pnpm demo:local` enables **Run live**. Each live trial uses a separate
+poll and database, including when it interrupts its own services.
+
 With local PostgreSQL 17 tools installed, run `pnpm simulate:crowd` for 300
 visits with reading time, voting, help and retries. Run
 `pnpm simulate:crowd --profile rush --users 500` for simultaneous voting.

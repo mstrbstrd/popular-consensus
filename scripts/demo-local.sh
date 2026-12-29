@@ -35,6 +35,8 @@ export DATABASE_URL="$db" HOST=127.0.0.1 PORT=4000 ARTIFACT_DIR="$PWD/data/demo-
 export PC_DEV_MODE=true PC_DEMO_MODE=true PC_REQUIRE_AUTH=false
 export RPC_URL=http://127.0.0.1:8545 PC_AA_RPC_URL=http://127.0.0.1:8545 PC_AA_CHAIN_ID=31337
 export NEXT_PUBLIC_API_URL=http://127.0.0.1:4000 NEXT_TELEMETRY_DISABLED=1
+# Enable the bounded local simulation runner for this loopback demo only.
+export PC_SIMULATION_ROOT="$PWD"
 export NO_PROXY="localhost,127.0.0.1,${NO_PROXY:-}" no_proxy="localhost,127.0.0.1,${no_proxy:-}"
 
 pnpm db:migrate

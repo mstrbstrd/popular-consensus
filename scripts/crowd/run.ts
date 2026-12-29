@@ -6,6 +6,7 @@ import { audit, makePlan, options, plannedCounts, type Config, type Person } fro
 import { checkClosed, enroll, visit } from "./participants.ts";
 import { openPoll, closeAndCount, countsFromResult } from "./poll.ts";
 import { withSandbox } from "./sandbox.ts";
+import { connectProgress, progress } from "./progress.ts";
 import { drive, schedule, sustainedOptions, windows, type Sustained } from "./sustained.ts";
 
 const usage = "pnpm simulate:crowd [--profile mixed|rush --users 20..600 | --profile sustained --rate 5..40 --seconds 15..300 (steps of 15)] [--seed 0..4294967295]";
@@ -37,10 +38,17 @@ async function simulate(origin: string, config: Config | Sustained, signal: Abor
   const lag: number[] = [];
   const setup = measure(origin, signal);
   let current = setup, phase = "setup";
+  let arrivals = 0, votes = 0, requests = 0, second = 0;
+  const snapshot = () => ({
+    finished: completed, total: people.length, active, peak: peakSessions,
+    accepted: receipts.size, arrivals, second, votes, requests
+  });
   try {
     console.error("Opening a fictional poll and preparing returning voters…");
+    progress("poll", snapshot());
     const poll = await openPoll(setup.request);
     const returning = people.filter(p => p.returning && (p.role === "vote" || p.role === "late"));
+    progress("passes", snapshot());
     // Limit fixture creation only. Never throttle the measured participants behind this queue.
     for (let i = 0; i < returning.length; i += 10) {
       await Promise.all(returning.slice(i, i + 10).map(async p => {
@@ -55,13 +63,22 @@ async function simulate(origin: string, config: Config | Sustained, signal: Abor
     phase = "participants";
     current = measure(origin, signal, timeline?.observe);
     const scheduled = current.started;
+    // Count starts only in this phase. "vote" is each participant's first
+    // attempt. Deliberate retries and status checks count only as requests.
+    const call = current.request;
+    const participantCall: typeof call = process.connected ? (...args) => {
+      requests++;
+      if (args[0] === "vote") votes++;
+      return call(...args);
+    } : call;
     const runOne = async (person: Person) => {
       const start = performance.now();
+      arrivals++;
       lag.push(Math.max(0, start - scheduled - person.arriveMs));
       peakSessions = Math.max(peakSessions, ++active);
       timeline?.arrive(start - scheduled, active);
       try {
-        const receipt = await visit(current.request, poll, person, passes, signal);
+        const receipt = await visit(participantCall, poll, person, passes, signal);
         if (receipt) receipts.set(person.id, receipt);
         completed++;
       } catch (e) { fail(e); }
@@ -70,16 +87,25 @@ async function simulate(origin: string, config: Config | Sustained, signal: Abor
         durations.push(performance.now() - start);
       }
     };
-    if (timeline) {
-      const skipped = await drive(people, scheduled, signal, runOne);
-      if (skipped) failures.skipped = skipped;
-    } else {
-      await Promise.all(people.map(async person => {
-        if (person.arriveMs) await pause(Math.max(0, scheduled + person.arriveMs - performance.now()), undefined, { signal });
-        await runOne(person);
-      }));
-    }
+    const sample = () => {
+      second = Math.floor((performance.now() - scheduled) / 1000);
+      progress(arrivals < people.length ? "visiting" : "draining", snapshot());
+    };
+    const timer = process.connected ? setInterval(sample, 300).unref() : undefined;
+    try {
+      sample();
+      if (timeline) {
+        const skipped = await drive(people, scheduled, signal, runOne);
+        if (skipped) failures.skipped = skipped;
+      } else {
+        await Promise.all(people.map(async person => {
+          if (person.arriveMs) await pause(Math.max(0, scheduled + person.arriveMs - performance.now()), undefined, { signal });
+          await runOne(person);
+        }));
+      }
+    } finally { clearInterval(timer); }
     phases.participants = current.report();
+    sample();
     const { peakRequests, peakVotes, counts: before } = await probe("peaks", "/__crowd");
     check(Number.isInteger(peakRequests) && Number.isInteger(peakVotes) && peakRequests >= peakVotes && peakVotes > 0, "observation");
     server = { peakRequests, peakVotes };
@@ -88,8 +114,10 @@ async function simulate(origin: string, config: Config | Sustained, signal: Abor
     checks.distinctVoters = new Set([...receipts.values()].map(r => r.nullifier)).size === voters.length;
     console.error("Checking closure, totals and acceptance history…");
     phase = "verification";
+    progress("closing", snapshot());
     current = measure(origin, signal);
     actual = await closeAndCount(current.request, poll);
+    progress("history", snapshot());
     const verifyOne = async (person: Person) => {
       try {
         const pass = passes.get(person.id);
@@ -127,6 +155,7 @@ async function simulate(origin: string, config: Config | Sustained, signal: Abor
   const slow = Object.entries(phases.participants?.operations ?? {}).filter(([label, { ms }]) =>
     ms.p99 > 5000 || ms.p95 > (["feed", "detail", "discussion", "status", "helpStatus"].includes(label) ? 1000 : 2000)
   ).map(([label]) => label);
+  progress("cleanup", snapshot());
   return {
     schema: "pc-local-crowd-v1", passed: correct && overlapReached && (traffic?.sustained ?? true),
     correct, config, timeoutMs, intended, traffic,
@@ -143,6 +172,8 @@ async function main() {
   const args = process.argv.slice(2);
   try { config = args.includes("sustained") ? sustainedOptions(args) : options(args); }
   catch { console.error(usage); process.exitCode = 2; return; }
+  connectProgress();
+  progress("starting", { finished: 0, total: config.users, accepted: 0 });
   const report = await withSandbox((origin, signal) => simulate(origin, config, signal));
   const { server, tally, phases, completed } = report;
   console.error(report.passed ? "Crowd checks passed." : "Crowd checks failed.");
