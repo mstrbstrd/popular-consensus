@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 import { balances, changes, ledger, reviewSteps } from "../../apps/web/src/civic-feed.ts";
 import { cases, cast } from "../../apps/web/src/feed-cast.ts";
+import { appendFunding, type FundingEvent } from "../../apps/web/src/feed-funding.ts";
 import { FeedManager, feedResponse } from "../../apps/web/src/feed-manager.ts";
 import { civicFixture, fundingFixture } from "../../e2e/fixtures/feed-fixture.ts";
 
@@ -25,18 +26,18 @@ function fixture(timeout?: number) {
   const read = () => manager.read(new URLSearchParams())!;
   const send = (input: unknown) => child.emit("message", input);
   const fill = (reviews = civicFixture()) => {
-    for (let topic = 0; topic < 3; topic++) send({ kind: "open", topic });
-    for (const event of fundingFixture().filter(e => !e.resultArtifactHash)) send({ kind: "funding", ...event });
+    for (let topic = 0; topic < 4; topic++) send({ kind: "open", topic });
+    for (const event of fundingFixture().filter(e => !e.resultArtifactHash && e.day === undefined)) send({ kind: "funding", ...event });
     let review = 0;
-    for (let person = 0; person < 300; person++) {
-      if (review < reviews.length && person === Math.floor(300 * review / reviews.length)) {
+    for (let person = 0; person < 400; person++) {
+      if (review < reviews.length && person === Math.floor(400 * review / reviews.length)) {
         send({ kind: "civic", ...reviews[review++] });
       }
-      const topic = person % 3;
+      const topic = person % 4;
       send({ kind: "vote", topic, person });
-      if (person < 54) send({ kind: "comment", topic, person, line: Math.floor(person / 3) });
+      if (person < 72) send({ kind: "comment", topic, person, line: Math.floor(person / 4) });
     }
-    if (reviews.length === reviewSteps) for (const event of fundingFixture().filter(e => e.resultArtifactHash)) send({ kind: "funding", ...event });
+    if (reviews.length === reviewSteps) for (const event of fundingFixture().filter(e => e.resultArtifactHash || e.day !== undefined)) send({ kind: "funding", ...event });
   };
   return { manager, child, send, fill, signals, launches, start, cancel, read };
 }
@@ -63,8 +64,8 @@ test("resuming needs a matching run, advances each cursor independently and sani
   const { manager, send, child, start } = fixture();
   const { run } = await (await start()).json();
   send({ kind: "open", topic: 2 });
-  send({ kind: "vote", person: 5, topic: 2, choice: "hidden", ts: 0 });
-  send({ kind: "comment", person: 5, topic: 2, line: 0, body: "hidden" });
+  send({ kind: "vote", person: 6, topic: 2, choice: "hidden", ts: 0 });
+  send({ kind: "comment", person: 6, topic: 2, line: 0, body: "hidden" });
   const [first, second, published] = civicFixture();
   const directory = { ...first.directory!, privateKey: "hidden", rpcUrl: "hidden" };
   send({ kind: "civic", ...first, directory });
@@ -109,20 +110,20 @@ test("resuming needs a matching run, advances each cursor independently and sani
   assert.equal((await get("")).status, "failed");
 });
 
-test("only a complete, successful run publishes three aggregate results after worker cleanup", () => {
+test("only a complete, successful run publishes four aggregate results after worker cleanup", () => {
   for (const mode of ["success", "exit-error", "missing", "duplicate", "bad-count", "fraction", "funding-mismatch"]) {
     const { manager, send, fill, read, child } = fixture();
     manager.start(root);
     fill();
     const counts = [51, 39, 10];
-    for (const topic of [1, 0]) send({ kind: "result", topic, counts });
+    for (const topic of [1, 0, 3]) send({ kind: "result", topic, counts });
     if (mode !== "missing") send({ kind: "result", topic: mode === "duplicate" ? 1 : 2,
       counts: mode === "bad-count" ? [50, 50, 1] : mode === "fraction" ? [0.5, 99.5, 0] : mode === "funding-mismatch" ? counts : [39, 51, 10] });
     assert.equal(read().counts, undefined);
     child.emit("close", mode === "exit-error" ? 1 : 0);
     assert.equal(read().status, mode === "success" ? "passed" : "failed");
-    assert.deepEqual(read().counts, mode === "success" ? [counts, counts, [39, 51, 10]] : undefined);
-    assert.equal(read().events.length, 354);
+    assert.deepEqual(read().counts, mode === "success" ? [counts, counts, [39, 51, 10], counts] : undefined);
+    assert.equal(read().events.length, 472);
     assert.equal(read().civic?.length, reviewSteps);
   }
 });
@@ -133,8 +134,8 @@ test("a complete vote and comment stream cannot publish results without the fina
     manager.start(root);
     fill(incomplete);
     assert.equal(read().status, "running");
-    assert.equal(read().events.length, 354);
-    for (const topic of [0, 1, 2]) send({ kind: "result", topic, counts: [55, 35, 10] });
+    assert.equal(read().events.length, 472);
+    for (const topic of [0, 1, 2, 3]) send({ kind: "result", topic, counts: [55, 35, 10] });
     assert.deepEqual(signals, ["SIGTERM"]);
     child.emit("close", 0);
     assert.equal(read().status, "failed");
@@ -356,10 +357,10 @@ test("changes compares bonds to the previous step of that case and points to the
 
 test("misordered, duplicate, or invalid writes stop the trial without publishing counts", () => {
   for (const bad of [
-    { kind: "vote", person: 1, topic: 1 }, { kind: "open", topic: 0 }, { kind: "open", topic: 3 },
-    { kind: "vote", person: 0, topic: 0 }, { kind: "vote", person: 300, topic: 0 },
+    { kind: "vote", person: 1, topic: 1 }, { kind: "open", topic: 0 }, { kind: "open", topic: 4 },
+    { kind: "vote", person: 0, topic: 0 }, { kind: "vote", person: 400, topic: 0 },
     { kind: "vote", person: 1, topic: 0 }, { kind: "comment", person: 0, topic: 0, line: 1 },
-    { kind: "comment", person: 3, topic: 0, line: 0 }, { kind: "comment", person: 3, topic: 0, line: 18 },
+    { kind: "comment", person: 4, topic: 0, line: 0 }, { kind: "comment", person: 4, topic: 0, line: 18 },
     { kind: "result", topic: 0, counts: [50, 40, 10] }
   ]) {
     const { manager, child, send, signals, read } = fixture();
@@ -495,9 +496,9 @@ test("funding snapshots require verified totals, no early collections and no sup
       { committedPc: e.committedPc + 1 }, { collectedPc: e.collectedPc ? 0 : e.committedPc + 1 }]) {
       const { manager, send, signals, read, child } = fixture();
       manager.start(root);
-      for (const topic of [0, 1, 2]) send({ kind: "open", topic });
-      if (e.resultArtifactHash) {
-        for (let person = 0; person < 300; person++) send({ kind: "vote", person, topic: person % 3 });
+      for (const topic of [0, 1, 2, 3]) send({ kind: "open", topic });
+      if (e.resultArtifactHash || e.day !== undefined) {
+        for (let person = 0; person < 400; person++) send({ kind: "vote", person, topic: person % 4 });
         for (const review of civicFixture()) send({ kind: "civic", ...review });
       }
       for (const prior of snapshots.slice(0, index)) send({ kind: "funding", ...prior, name: "hidden", secret: "hidden" });
@@ -532,5 +533,34 @@ test("only a majority can close each three-seat panel, with one verified ballot 
       reject(i, { councilBallot: { ...v.councilBallot, upheld: v.councilBallot!.upheld + 1 } });
       reject(i, { councilBallot: { ...v.councilBallot, ruling: v.councilBallot!.ruling === "Upheld" ? "Overturned" : "Upheld" } });
     }
+  }
+});
+
+test("a release requires a full uninterrupted week, then a separate late result that cannot collect", () => {
+  const events: FundingEvent[] = [];
+  const fixture = fundingFixture();
+  for (const e of fixture) {
+    const invalid = (patch: Partial<FundingEvent>) => {
+      const before = events.length;
+      assert.equal(appendFunding(events, { ...e, ...patch }), false);
+      assert.equal(events.length, before);
+    };
+    if (e.day === undefined) invalid({ day: 0 });
+    else {
+      invalid({ day: e.day + 1 });
+      invalid({ closedAt: e.closedAt! - 1 });
+      invalid({ releaseAt: e.releaseAt! - 1 });
+      invalid({ collectedPc: 80, status: "Funded" });
+      invalid({ resultArtifactHash: "sha256:" + "a".repeat(64) });
+      if (e.day < 7) invalid({ status: "Released", releasedAt: e.releaseAt });
+      else invalid({ releasedAt: undefined });
+      if (e.lateResultArtifactHash) {
+        invalid({ lateResultArtifactHash: undefined });
+        invalid({ lateResultArtifactHash: "sha256:" + "0".repeat(64) });
+        invalid({ lateResultArtifactHash: fixture.find(item => item.resultArtifactHash)!.resultArtifactHash });
+      } else invalid({ lateResultArtifactHash: "sha256:" + "b".repeat(64) });
+    }
+    assert.equal(appendFunding(events, { ...e }), true);
+    if (e.day !== undefined) invalid({});
   }
 });

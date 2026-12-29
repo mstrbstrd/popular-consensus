@@ -3,13 +3,14 @@
 import { randomInt, randomUUID } from "node:crypto";
 import { setTimeout as pause } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { memberName, topics } from "../../apps/web/src/fictional-feed.ts";
+import { releaseTopic } from "../../apps/web/src/feed-funding.ts";
+import { feedVoters, memberName, topics, votesPerTopic } from "../../apps/web/src/fictional-feed.ts";
 import { openFunding, type FundingNotice } from "./feed-funding.ts";
 import { runCases, type CivicNotice } from "./feed-cases.ts";
 import { check, CheckFailed, measure } from "./metrics.ts";
 import { visit } from "./participants.ts";
 import { audit } from "./plan.ts";
-import { closeAndCount, openPoll, type Poll, type Request } from "./poll.ts";
+import { closeVoting, publishCount, openPoll, type Poll, type Request } from "./poll.ts";
 import { connectProgress } from "./progress.ts";
 import { withSandbox } from "./sandbox.ts";
 
@@ -29,7 +30,7 @@ async function send(notice: Notice) {
 }
 
 export function visitors(topic: number) {
-  const people = Array.from({ length: 100 }, (_, i) => i * topics.length + topic);
+  const people = Array.from({ length: votesPerTopic }, (_, i) => i * topics.length + topic);
   for (let i = people.length - 1; i > 0; i--) {
     const j = randomInt(i + 1);
     [people[i], people[j]] = [people[j], people[i]];
@@ -57,7 +58,7 @@ export function checkDiscussion(questionId: string, expected: Comment[], thread:
 // Shuffle before voting. The actual tally still has to match every receipt.
 export function rehearsalBallots(topic: number): (0 | 1 | 2)[] {
   const strong = randomInt(52, 65), abstain = randomInt(5, 14);
-  const choices: (0 | 1 | 2)[] = Array.from({ length: 100 }, (_, i) =>
+  const choices: (0 | 1 | 2)[] = Array.from({ length: votesPerTopic }, (_, i) =>
     i < abstain ? 2 : (i < abstain + strong) === (topic !== 2) ? 0 : 1);
   for (let i = choices.length - 1; i > 0; i--) {
     const j = randomInt(i + 1);
@@ -76,7 +77,7 @@ async function runThread(call: Request, poll: Poll, topic: number, start: number
   for (const [index, { person, line }] of plan.entries()) {
     // One independent stream per question. Never overlap two commenters
     // within a thread or publish an event merely because its time arrived.
-    const at = start + (index * topics.length + topic) * 360;
+    const at = start + (index * topics.length + topic) * 270;
     await pause(Math.max(0, at - performance.now()), undefined, { signal });
     const username = "visitor_" + person, displayName = memberName(person);
     const { user } = await call("account", "/users", { username, displayName });
@@ -110,18 +111,24 @@ async function runThread(call: Request, poll: Poll, topic: number, start: number
       await send({ kind: "comment", topic, person, line });
     }
   }
-  const counts = await closeAndCount(call, poll);
+  await closeVoting(call, poll);
+  async function publish() {
+    const counts = await publishCount(call, poll);
+    const { events } = await call("history", `/questions/${poll.questionId}/history`);
+    check(Object.values(audit(commitments, events, expected, counts)).every(Boolean), "acceptance-history");
+    return counts;
+  }
+  // The footbridge gets no published tally until after the release deadline.
+  const counts = topic === releaseTopic ? undefined : await publish();
   await funding?.close();
-  const { events } = await call("history", `/questions/${poll.questionId}/history`);
-  check(Object.values(audit(commitments, events, expected, counts)).every(Boolean), "acceptance-history");
   check(comments.length === topics[topic].comments.length, "missing-comments");
   checkDiscussion(poll.questionId, comments, await call("discussion", discussion));
-  return { counts, funding };
+  return { counts, funding, publish };
 }
 
 async function run() {
   connectProgress();
-  const results = await withSandbox(async (origin, signal) => {
+  const results = await withSandbox(async (origin, signal, { advanceTo }) => {
     const controller = new AbortController();
     const stop = AbortSignal.any([signal, controller.signal]);
     const { request } = measure(origin, stop);
@@ -136,16 +143,21 @@ async function run() {
         Promise.all(polls.map((poll, topic) => runThread(request, poll, topic, start, stop))),
         runCases(request, polls[0].credentialSchemaId, start, stop, send)
       ]);
-      // Leave full pledges reserved through tally publication. Let observers
-      // see the two finalized results arrive separately after the hearings.
-      for (const { funding, counts: votes } of threads) {
-        if (!funding) continue;
+      const tallies: number[][] = [];
+      // Finish all timely results before advancing the disposable API clock.
+      for (const [topic, { funding, counts, publish }] of threads.entries()) {
+        check(funding, "missing-campaign");
         await pause(2100, undefined, { signal: stop });
+        if (topic === releaseTopic) {
+          await funding.waitForRelease(advanceTo, () => pause(1650, undefined, { signal: stop }));
+        }
+        const votes = counts ?? await publish();
         await funding.finalize(votes);
+        tallies.push(votes);
       }
       const { counts } = await request("final", "/__crowd");
-      check(counts?.ballots === 300 && counts.ballotAcceptedEvents === 300 && counts.participationReceipts === 0, "stored-once");
-      return threads.map(thread => thread.counts);
+      check(counts?.ballots === feedVoters && counts.ballotAcceptedEvents === feedVoters && counts.participationReceipts === 0, "stored-once");
+      return tallies;
     } finally { controller.abort(); }
   });
   for (const [topic, counts] of results.entries()) await send({ kind: "result", topic, counts });

@@ -3,7 +3,7 @@ import { ArrowRight, ArrowUpRight, CheckCircle2, Download, LockKeyhole, ShieldCh
 import { appealWindowSeconds, cases, cast, councilEscalationSeconds, openingPc, reserveEscalationSeconds, reviewGroups, type CaseStep } from "../src/feed-cast";
 import { balances } from "../src/civic-feed";
 import { liveProfileBadges } from "../src/live-profile-badges";
-import { campaigns, type FundingEvent } from "../src/feed-funding";
+import { campaigns, releaseDays, releaseTopic, type FundingEvent } from "../src/feed-funding";
 import { topics } from "../src/fictional-feed";
 import type { CivicEvent } from "../src/feed-types";
 import "./feed-settlement.css";
@@ -58,10 +58,15 @@ function saveRecord(events: CivicEvent[], status: string, funding: FundingEvent[
       scope: "Separate local demo ledger. Public campaign totals only.",
       goals: campaigns.map(({ topic, goalPc, purpose, requirePassingVote }) => ({
         question: topics[topic].title, goalPc, purpose, requirePassingVote,
+        ...(topic === releaseTopic && { simulatedTime: true, releaseAfterDays: releaseDays }),
         finalTally: counts?.[topic] && { support: counts[topic][0], oppose: counts[topic][1], abstain: counts[topic][2] },
         history: funding.filter(e => e.topic === topic)
           .map(e => ({ time: new Date(e.ts).toISOString(), status: e.status, backers: e.backers,
-            committedPc: e.committedPc, collectedPc: e.collectedPc, resultArtifactHash: e.resultArtifactHash }))
+            committedPc: e.committedPc, collectedPc: e.collectedPc, resultArtifactHash: e.resultArtifactHash,
+            day: e.day, closedAt: e.closedAt !== undefined ? new Date(e.closedAt).toISOString() : undefined,
+            releaseAt: e.releaseAt !== undefined ? new Date(e.releaseAt).toISOString() : undefined,
+            ...(e.releasedAt !== undefined && { releasedAt: new Date(e.releasedAt).toISOString(), releasedPc: e.committedPc }),
+            lateResultArtifactHash: e.lateResultArtifactHash }))
       }))
     },
     actors: cast.map((person, i) => ({ name: person.name, role: person.role, address: directory.addresses[i],

@@ -27,6 +27,7 @@ test("poll authors set a goal and backers authorize collection, cancellation and
   await panel.getByText("Add a funding goal").click();
   await panel.getByLabel("What will you fund?").fill("Folding chairs for the community picnic.");
   await panel.getByLabel("Funding goal (PC)").fill("100");
+  await expect(panel).not.toContainText("seven days");
   await button("Publish funding goal").click();
   await expect(button("Cancel campaign")).toBeVisible();
   await expect(panel.getByRole("progressbar")).toHaveAttribute("value", "0");
@@ -98,6 +99,8 @@ for (const choice of ["support", "oppose"]) {
     await expect(condition).not.toBeChecked();
     await condition.check();
     await expect(panel).toContainText("Support must exceed opposition");
+    await expect(panel).toContainText("seven days after voting closes");
+    await expect(panel).toContainText("A late result cannot trigger collection.");
     await panel.getByRole("button", { name: "Publish funding goal" }).click();
     await expect(panel).toContainText("Goal and passing vote required");
     user = { id: "demo-resident", username: "demo_resident", displayName: "Demo Resident" };
@@ -105,9 +108,14 @@ for (const choice of ["support", "oppose"]) {
     await page.goto("/feed");
     await page.getByRole("link", { name: "Pledge with a vote condition · 0 of 100 PC" }).click();
     await panel.getByLabel("Pledge amount (PC)").fill("100");
-    await panel.getByRole("checkbox", { name: /only if the goal is met and the final vote passes/ }).check();
+    const permission = panel.getByRole("checkbox", { name: /only if the goal is met and the final vote passes/ });
+    await expect(permission).toHaveAccessibleName(/seven days after voting closes/);
+    await permission.check();
     await panel.getByRole("button", { name: "Pledge 100 PC" }).click();
     await expect(panel).toContainText("Goal met · No payment yet");
+    await expect(panel).toContainText("Scheduled release deadline");
+    const release = panel.locator(".fund-deadline > time");
+    const scheduled = await release.getAttribute("datetime");
     await expect(panel).toContainText("50 PC available · 100 PC reserved · 150 PC total");
     await expect(panel.getByRole("button", { name: "Cancel pledge" })).toHaveCount(0);
 
@@ -118,7 +126,12 @@ for (const choice of ["support", "oppose"]) {
     expect((await request.post(poll + "/close", { data: { curator, simulateDeadline: true } })).ok()).toBe(true);
     const publication = await request.post(poll + "/tally", { data: { curator } });
     expect(publication.ok()).toBe(true);
-    await page.reload();
+    const { campaign } = await (await request.get(poll + "/funding")).json();
+    expect(Date.parse(campaign.releaseAt) - Date.parse(campaign.closedAt)).toBe(7 * 86400000);
+    expect(Date.parse(campaign.releaseAt)).toBeLessThan(Date.parse(scheduled!));
+    await expect(release).toHaveAttribute("datetime", campaign.releaseAt);
+    await expect(panel.getByText("Release deadline", { exact: true })).toBeVisible();
+    expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
     await expect(panel).toContainText("50 PC available · 100 PC reserved · 150 PC total");
     expect((await request.post(poll + "/finalize", { data: { curator } })).ok()).toBe(true);
     await expect(panel).toContainText(choice === "support" ? "Vote passed · 100 PC transferred" : "No credits were withdrawn.");
@@ -129,3 +142,50 @@ for (const choice of ["support", "oppose"]) {
     expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   });
 }
+
+test("a full campaign displays the server-confirmed seven-day release and cannot invite another pledge", async ({ page, request }) => {
+  const poll = api + "/polls/poll-geese-demo";
+  const curator = "demo-curator", actor = "demo-resident";
+  const publish = async (url: string, data: object) => expect((await request.post(url, { data })).ok()).toBe(true);
+  await publish(api + "/dev/reset", {});
+  await publish(api + "/questions/question-geese-demo/accept", { curator });
+  await publish(poll + "/funding", { actor: "demo-proposer", goalPc: 100, purpose: "Park shelter", requirePassingVote: true });
+  await publish(poll + "/funding/pledge", { actor, amountPc: 100, authorize: true, requirePassingVote: true });
+  await publish(poll + "/close", { curator, simulateDeadline: true });
+  const before = await (await request.get(poll + "/funding?userId=" + actor)).json();
+  const releaseAt = before.campaign.releaseAt;
+  expect(before.campaign.status).toBe("AwaitingVote");
+  expect(Date.parse(releaseAt) - Date.parse(before.campaign.closedAt)).toBe(7 * 86400000);
+  // Replay the two server snapshots around a real seven-day interval. The
+  // isolated API tests exercise the actual ledger and late finalization.
+  const after = {
+    ...before, campaign: { ...before.campaign, status: "Released", releasedAt: releaseAt },
+    wallet: { ...before.wallet, availablePc: 150, reservedPc: 0, pledgePc: 0, pledgeId: null }
+  };
+  const headers = { "Access-Control-Allow-Origin": "http://127.0.0.1:3001", "Access-Control-Allow-Credentials": "true" };
+  const user = { id: actor, username: "demo_resident", displayName: "Demo Resident" };
+  await page.route(api + "/auth/session", route => route.request().method() === "GET" ? route.fulfill({ json: { user }, headers }) : route.continue());
+  let released = false;
+  await page.route(poll + "/funding?**", route => route.request().method() === "GET" ?
+    route.fulfill({ json: released ? after : before, headers }) : route.continue());
+  await page.clock.install({ time: new Date(Date.parse(releaseAt) - 30000) });
+  await page.setViewportSize({ width: 360, height: 780 });
+  await page.goto(question + "#funding");
+  const panel = page.getByRole("region", { name: "Poll crowdfunding" });
+  await expect(panel).toContainText("50 PC available · 100 PC reserved");
+  await expect(panel.locator(".fund-deadline > time")).toHaveAttribute("datetime", releaseAt);
+  await page.clock.fastForward(31000);
+  await expect(panel).toContainText("50 PC available · 100 PC reserved");
+  released = true;
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(panel).toContainText("No payment · All credits released");
+  await expect(panel).toContainText("A later result cannot collect these pledges.");
+  await expect(panel).toContainText("150 PC available · 0 PC reserved · 150 PC total");
+  await expect(panel.locator("time")).toHaveAttribute("datetime", releaseAt);
+  await expect(panel.getByRole("checkbox")).toHaveCount(0);
+  await expect(panel.getByRole("button")).toHaveCount(0);
+  expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.reload();
+  await expect(panel).toContainText("Pledges released");
+  await expect(panel).not.toContainText("Vote passed");
+});

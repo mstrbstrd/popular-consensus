@@ -3,7 +3,7 @@
 import { readSubmission, submissionRequest, type DemoSubmissionStatus } from "./demo-submission";
 import { DemoBallot, DemoVoteNotice, resultActionError, resultActionHint, useDemoDeadline } from "./DemoBallot";
 import { HelpRequest } from "./HelpRequest";
-import { PollFunding } from "./PollFunding";
+import { fundingDeadline, PollFunding } from "./PollFunding";
 import { SettlementPanel, type ReviewChallenge, awaitingSettlement } from "./SettlementPanel";
 import { FeedActivity, FeedControls, FeedPosts, useFeedSimulation } from "./FeedSimulation";
 import "./profile-reputation.css";
@@ -160,7 +160,8 @@ type Question = {
   id: string;
   funding?: {
     goalPc: number; committedPc: number; requirePassingVote?: boolean;
-    status: "Open" | "Funded" | "Expired" | "AwaitingVote" | "VoteFailed"
+    status: "Open" | "Funded" | "Expired" | "AwaitingVote" | "VoteFailed" | "Released";
+    closedAt?: string | null; releaseAt?: string | null;
   };
   title: string;
   status: string;
@@ -800,6 +801,17 @@ function publicResultModeLabel(resultMode?: PollResultMode) {
   return "Show both views";
 }
 
+function fundingLabel(goal: NonNullable<Question["funding"]>) {
+  if (goal.status === "Released") return "Pledges released · Deadline passed";
+  if (goal.status === "VoteFailed") return "Pledges released · Vote did not pass";
+  if (goal.status === "AwaitingVote" && goal.closedAt && goal.releaseAt) {
+    return "Awaiting final vote · Release deadline " + fundingDeadline(goal.releaseAt);
+  }
+  const action = goal.status === "AwaitingVote" ? "Awaiting final vote" : goal.status === "Funded" ? "Funded" :
+    goal.requirePassingVote ? "Pledge with a vote condition" : "Pledge";
+  return `${action} · ${goal.committedPc} of ${goal.goalPc} PC`;
+}
+
 function PostCard({
   question,
   active,
@@ -847,13 +859,11 @@ function PostCard({
     );
     const goal = question.funding;
     if (!goal || goal.status === "Expired") return post;
-    const label = goal.status === "AwaitingVote" ? "Awaiting final vote" : goal.status === "VoteFailed" ? "Pledges released" :
-      goal.status === "Funded" ? "Funded" : goal.requirePassingVote ? "Pledge with a vote condition" : "Pledge";
     return (
       <div className="fund-post">
         {post}
         <Link className="fund-link" href={href + "#funding"}>
-          <IconLabel icon={CircleDollarSign}>{label} · {goal.committedPc} of {goal.goalPc} PC</IconLabel>
+          <IconLabel icon={CircleDollarSign}>{fundingLabel(goal)}</IconLabel>
         </Link>
       </div>
     );
@@ -1743,6 +1753,24 @@ export function FeedPageClient({ questionId, liveFeed = false }: { questionId?: 
       active = false;
     };
   }, [feedScope, data.activeUser?.id, data.selectedCommunityId, data.communities, feedRefreshNonce]);
+
+  useEffect(() => {
+    if (questionId) return;
+    const deadlines = feedQuestions.flatMap(q => q.funding?.status === "AwaitingVote" && q.funding.releaseAt
+      ? [Date.parse(q.funding.releaseAt)] : []).filter(Number.isFinite);
+    if (!deadlines.length) return;
+    // Refresh once at the closest deadline. Avoid assuming a payment or
+    // release from a client-side clock that may be ahead of the API.
+    const remaining = Math.min(...deadlines) - Date.now();
+    const refresh = () => setFeedRefreshNonce(value => value + 1);
+    const resume = () => { if (!document.hidden) refresh(); };
+    const timer = window.setTimeout(refresh, remaining > 0 ? Math.min(remaining + 100, 86_400_000) : 30_000);
+    document.addEventListener("visibilitychange", resume);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", resume);
+    };
+  }, [questionId, feedQuestions]);
 
   useEffect(() => {
     if (selectedQuestionId && feedQuestions.some((question) => question.id === selectedQuestionId)) return;

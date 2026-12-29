@@ -1,5 +1,6 @@
 // Disposable local load sandbox. Never reads a caller's database/API URL or
 // starts, resets, seeds or stops an existing PostgreSQL cluster.
+import { once } from "node:events";
 import { spawn, fork, type ChildProcess } from "node:child_process";
 import { appealWindowSeconds, councilEscalationSeconds, reserveEscalationSeconds } from "../../apps/web/src/feed-cast.ts";
 import { randomBytes } from "node:crypto";
@@ -16,6 +17,8 @@ const repository = fileURLToPath(new URL("../../", import.meta.url));
 const unavailable = () => new Error("The disposable crowd sandbox could not complete startup.");
 
 export type SandboxControls = Readonly<{
+  /** Advance only this child’s Date clock for the pledge rehearsal. */
+  advanceTo(instant: number): Promise<void>;
   stopApi(): Promise<void>;
   startApi(): Promise<string>;
   stopDatabase(): Promise<void>;
@@ -227,6 +230,12 @@ export async function withSandbox<T>(
     // No target, URL, port, PID or data path is accepted by these controls.
     // Both restarts retain only this invocation's owned state and addresses.
     const controls: SandboxControls = Object.freeze({
+      advanceTo: (instant: number) => control(async () => {
+        if (!running(api) || !api.connected || !Number.isSafeInteger(instant)) throw unavailable();
+        api.send({ type: "advance", instant });
+        const [reply] = await once(api, "message", { signal: AbortSignal.any([abort.signal, AbortSignal.timeout(5000)]) });
+        if (reply?.type !== "advanced" || reply.instant !== instant) throw unavailable();
+      }),
       stopApi: () => control(async () => { await stop(api); api = undefined; }),
       startApi: () => control(startApi),
       stopDatabase: () => control(async () => { await stop(database, true); database = undefined; }),

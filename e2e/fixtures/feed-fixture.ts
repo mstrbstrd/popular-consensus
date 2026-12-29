@@ -1,4 +1,4 @@
-import type { FundingEvent } from "../../apps/web/src/feed-funding.ts";
+import { dayMs, releaseDays, releaseTopic, type FundingEvent } from "../../apps/web/src/feed-funding.ts";
 import { cases, cast, reviewIntervalMs } from "../../apps/web/src/feed-cast.ts";
 import type { CivicBond, CivicEvent, WalletDirectory } from "../../apps/web/src/feed-types.ts";
 
@@ -124,12 +124,20 @@ export function fundingFixture(startedAt = 0): FundingEvent[] {
     topic, backers, committedPc, status, collectedPc: status === "Funded" ? committedPc : 0, ts: startedAt + seconds * 1000,
     ...(topic && ["Funded", "VoteFailed"].includes(status) ? { resultArtifactHash: "sha256:" + String(topic).repeat(64) } : {})
   });
+  const closedAt = startedAt + 134000;
+  const releaseAt = closedAt + releaseDays * dayMs;
+  const dayEvent = (day: number): FundingEvent => ({
+    ...snapshot(releaseTopic, 3, 80, 134 + day * 1.65, day === releaseDays ? "Released" : "AwaitingVote"),
+    day, closedAt, releaseAt, ...(day === releaseDays && { releasedAt: releaseAt })
+  });
   return [
-    snapshot(0, 0, 0, 0), snapshot(1, 0, 0, 0), snapshot(2, 0, 0, 0),
-    snapshot(1, 1, 20, 7), snapshot(0, 1, 25, 9), snapshot(2, 1, 15, 9),
+    snapshot(0, 0, 0, 0), snapshot(1, 0, 0, 0), snapshot(2, 0, 0, 0), snapshot(releaseTopic, 0, 0, 0),
+    snapshot(1, 1, 20, 7), snapshot(0, 1, 25, 9), snapshot(2, 1, 15, 9), snapshot(releaseTopic, 1, 20, 9),
     snapshot(1, 2, 55, 20), snapshot(0, 2, 60, 32, "Funded"), snapshot(2, 2, 45, 32),
-    snapshot(1, 3, 95, 35), snapshot(1, 4, 120, 53, "AwaitingVote"),
-    snapshot(2, 3, 70, 60), snapshot(2, 4, 100, 75, "AwaitingVote"),
-    snapshot(1, 4, 120, 131, "Funded"), snapshot(2, 4, 100, 133, "VoteFailed")
+    snapshot(1, 3, 95, 35), snapshot(releaseTopic, 2, 55, 35), snapshot(1, 4, 120, 53, "AwaitingVote"),
+    snapshot(2, 3, 70, 60), snapshot(releaseTopic, 3, 80, 60, "AwaitingVote"), snapshot(2, 4, 100, 75, "AwaitingVote"),
+    snapshot(1, 4, 120, 131, "Funded"), snapshot(2, 4, 100, 133, "VoteFailed"),
+    ...Array.from({ length: releaseDays + 1 }, (_, day) => dayEvent(day)),
+    { ...dayEvent(releaseDays), ts: startedAt + 148000, lateResultArtifactHash: "sha256:" + "3".repeat(64) }
   ];
 }

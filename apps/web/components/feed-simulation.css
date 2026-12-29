@@ -39,6 +39,14 @@
   background: #e83584;
 }
 .feed-sim-hero .feed-sim-alert { color: var(--red); }
+.feed-sim-deadline {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 9px; padding: 10px 12px;
+  font-size: 14px; font-weight: 650; font-variant-numeric: tabular-nums; text-decoration: none;
+  color: #105b6a; background: #e9f9fa; border: 1px solid #bce6ec; border-radius: 12px;
+}
+.feed-sim-deadline span { flex: 1 1 190px; }
+.feed-sim-deadline b { display: inline-flex; align-items: center; gap: 3px; margin-left: auto; }
+.feed-sim-deadline:hover b { text-decoration: underline; }
 .feed-sim-posts.post-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .feed-sim-post.post {
   --accent: #ed4f96;
@@ -52,6 +60,7 @@
 }
 .feed-sim-post.poll-1 { --accent: #47b8e9; }
 .feed-sim-post.poll-2 { --accent: #e6cb38; }
+.feed-sim-post.poll-3 { --accent: #26b59e; }
 .feed-sim-post:target { border-color: var(--accent); }
 .feed-sim-post .post-topline { align-items: center; }
 .feed-sim-post .post-topline small { font-size: 12px; }

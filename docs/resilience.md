@@ -40,33 +40,48 @@ trials use disposable services separate from your saved polls.
 ### Live votes and comments
 
 Open [Questions](http://127.0.0.1:3000/feed?live=1) in the local demo.
-**Start live feed** creates five temporary communities. The library,
-community garden and makers club each get a poll. Three groups of 100
-fictional people visit over about two minutes. Each person opens their
+**Start live feed** opens four polls for Library Friends, Orchard Garden,
+Makers Club and River Friends. Four groups of 100 fictional people visit
+over about two minutes. Each person opens their
 community feed and votes. Eighteen people per poll also post a scripted
 comment. Each run shuffles the participants and the order of their answers.
 To demonstrate both outcomes reliably, the worker assigns one side
-52–64 votes and 5–13 abstentions per poll. Support leads at the library
-and garden. Opposition leads at the repair café. These are synthetic
+52–64 votes and 5–13 abstentions per poll. Support leads on the library, garden and
+footbridge polls. Opposition leads at the repair café. These are synthetic
 ballots submitted to the API. Only the actual tally can trigger payment.
 
-**Funding** shows [three campaigns](poll-funding.md) on separate demo
-balances. All three reach their goals. Pledging does not cast a vote.
+**Funding** shows [four campaigns](poll-funding.md) on separate demo
+balances. All four reach their goals. Pledging does not cast a vote.
 The view shows aggregate changes and keeps individual choices private.
 
 | Project | Rule | Result |
 | --- | --- | --- |
+| River footbridge | Goal and vote | Three backers pledge 20, 35 and 25 PC. All 80 PC become available again seven days after voting closes. Approval comes too late to charge them. |
 | Library evening desk | Goal only | Two pledges total 60 PC. The author receives the credits immediately. |
 | Garden pizza oven | Goal and vote | Four pledges total 120 PC. After finalization, support exceeds opposition and the author receives 120 PC. |
 | Repair café | Goal and vote | Four pledges total 100 PC. Opposition wins and all 100 PC become available to backers again. |
 
 The worker checks available balances, reservations, debits and credits
-at each step. Both conditional campaigns must still have zero collected
-after publication. After the hearings, the worker asks the curator API
-to finalize the results. It checks each decision against the actual
-ballots and published aggregate. Reloading cannot repeat collection.
-In an ordinary group the curator must finalize. Unresolved challenges,
-appeals or missing publication can keep funds reserved indefinitely.
+at each step. All three conditional campaigns hold the credits until a
+verified final result or the release deadline. The worker compares each
+published count against the accepted ballots. Reloading cannot trigger a
+second collection.
+
+**Watch the seven-day release.** Select the River Friends shortcut above
+the feed after the footbridge reaches its goal. Voting closes with no
+published tally. After the appeals and the other two funding votes, the
+simulator advances the disposable API clock by one day about every 1.65
+seconds. The voting close and the release deadline stay fixed. Day six
+still shows 80 PC reserved. On day seven all three backers regain their
+available credits. One simulated hour later, the tally is published and
+the vote passes. The author receives zero. Open **Funding history** for
+the sequence or **Wallets → Save record** for the timestamps and late
+result reference.
+
+The same 168-hour rule runs on ordinary public polls. Only the sandbox
+API child changes its clock. The server computes spendable balances
+from the stored close and campaign records even if no one is online.
+Outstanding disputes can block finalization but cannot extend a pledge.
 
 At the same time, 21 other accounts handle six submissions in Park Council
 and Festival Crew with outside review from Library Circle. The worker creates the accounts, memberships, moderator
@@ -86,8 +101,8 @@ has processed the action and the worker has checked the stored records.
 **Moderation** follows the latest action. Use **Follow this question** or
 the question selector to keep one history open. Click **Follow live** to
 resume. **Reviews** in the activity list filters out votes and comments.
-The four reviewed proposals that open are separate from the three polls
-used to check the 300 votes. Unpublished drafts in this view are fictional.
+The four reviewed proposals that open are separate from the four polls
+used to check the 400 votes. Unpublished drafts in this view are fictional.
 The group queue limits access to authors and eligible reviewers.
 
 **Appeals** shows each first ruling, the countdown and the reason funds are
@@ -181,7 +196,7 @@ RUN_CROWD_SANDBOX_TESTS=true node --import tsx --test scripts/crowd/feed*.test.t
 The cards above the saved questions show the latest voter and comment.
 Select the vote count for the full list of fictional participants, or the
 comment count for the conversation. In **Happening now**, choose **Comments**
-to follow all three conversations. **Hide simulation** leaves the run going.
+to follow all four conversations. **Hide simulation** leaves the run going.
 **Stop feed** ends the trial without publishing results. Reload to rejoin
 an active run or select **Last run** to reopen the latest trial until the
 server restarts or a new trial replaces it.
@@ -194,8 +209,8 @@ recovers missed events on return. Individual answers and voting credentials
 stay off this stream. After closing, the worker compares each poll's tally
 and acceptance history with the submitted votes and checks the published
 comments against their authors and text. Each review position must agree
-with the question’s treasury ledger and all 59 review actions and all three funding outcomes must complete.
-All three results appear together
+with the question’s treasury ledger and all 59 review actions and all four funding outcomes must complete.
+All four results appear together
 after the checks and cleanup succeed. The demo operator can still read votes.
 Fictional public participation leaves the visibility rules for real users
 unchanged.

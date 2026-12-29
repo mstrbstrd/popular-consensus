@@ -1,7 +1,7 @@
 // Shared by the disposable feed worker and the UI. These are fictional
 // profiles and scripted discussion prompts, independent of ballot choices.
 const given = [
-  "Maya", "Theo", "Zara", "Nico", "Amira", "Jules", "Lena", "Malik", "Priya", "Remy",
+  "Maya", "Arthur", "Zara", "Nico", "Amira", "Jules", "Lena", "Malik", "Priya", "Remy",
   "Caleb", "June", "Mateo", "Imani", "Ari", "Mina", "Hugo", "Kiran", "Elise", "Finn",
   "Sofia", "Ezra", "Anya", "Omar", "Dara", "Kit", "Noor", "Luca", "Mae", "Jonah", "Yara"
 ];
@@ -12,7 +12,7 @@ const family = [
 ];
 
 export function memberName(person: number): string {
-  if (!Number.isInteger(person) || person < 0 || person >= 300) throw new RangeError("Unknown fictional member");
+  if (!Number.isInteger(person) || person < 0 || person >= feedVoters) throw new RangeError("Unknown fictional member");
   // The two lists have coprime lengths, so pairs repeat only after 899 members.
   return given[person % given.length] + " " + family[person * 7 % family.length];
 }
@@ -92,5 +92,34 @@ export const topics = [
       "A rotating team might work. I’d take the second month.",
       "I’d come just to learn how to sew a button back on."
     ]
+  },
+  {
+    community: "River Friends",
+    title: "Should we repair the footbridge by the allotments?",
+    body: "Replace the worn boards on the footbridge so the riverside path can reopen this spring.",
+    comments: [
+      "I miss that shortcut to the plots.",
+      "Is this the wooden bridge near the big willow?",
+      "Yes, the one just past the water tap.",
+      "Can we check the handrail at the same time?",
+      "The loose section is on the far bank.",
+      "Who has permission to do the work?",
+      "The parks team offered to fit the boards if we supply them.",
+      "Does that include taking the old ones away?",
+      "I can take clean offcuts for the workshop.",
+      "A wider entrance would be easier with a wheelbarrow.",
+      "Please leave room for a double buggy too.",
+      "Would the path be open before planting season?",
+      "That depends on when we get the materials.",
+      "Has anyone checked the price of non-slip boards?",
+      "The timber yard quoted for those in January.",
+      "Good, that bend stays wet all winter.",
+      "I can help put up signs while it’s closed.",
+      "Let’s share the reopening date with the walking group."
+    ]
   }
 ] as const;
+
+export const votesPerTopic = 100;
+export const feedVoters = topics.length * votesPerTopic;
+export const feedComments = topics.reduce((sum, topic) => sum + topic.comments.length, 0);

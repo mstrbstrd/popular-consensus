@@ -2,8 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { BookOpen, Check, ChevronDown, ChevronUp, MessageCircle, Pizza, Radio, ShieldCheck, Square, Vote, Wrench } from "lucide-react";
-import { memberName, topics } from "../src/fictional-feed";
+import { ArrowDownRight, BookOpen, Check, ChevronDown, ChevronUp, MessageCircle, Pizza, Radio, ShieldCheck, Square, Vote, Waves, Wrench } from "lucide-react";
+import { feedVoters, memberName, topics } from "../src/fictional-feed";
+import { releaseDays, releaseTopic } from "../src/feed-funding";
 import { cases, cast } from "../src/feed-cast";
 import { FundingProgress } from "./FeedFunding";
 import { CivicFeed, CastFace } from "./CivicFeed";
@@ -17,7 +18,7 @@ export function useFeedSimulation(onFeed: boolean, focus: boolean) {
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [run, setRun] = useState<FeedRun | null>(null);
   const [visible, setVisible] = useState(focus);
-  const [review, setReview] = useState<{ runId: string; caseId: number } | null>(null);
+  const [review, setReview] = useState<{ runId: string; caseId: number | "funding" } | null>(null);
   const [error, setError] = useState(false);
   const [pending, setPending] = useState(false);
   const latest = useRef<FeedRun | null>(null);
@@ -113,7 +114,7 @@ export function useFeedSimulation(onFeed: boolean, focus: boolean) {
   return {
     enabled, run, visible, error, busy, pending,
     review: run?.id === review?.runId ? review : null,
-    focusReview: (caseId: number) => run && setReview({ runId: run.id, caseId }),
+    focusReview: (caseId: number | "funding") => run && setReview({ runId: run.id, caseId }),
     show: () => { hidden.current = ""; setVisible(true); },
     hide: () => { hidden.current = run?.id ?? ""; setVisible(false); },
     start: () => void sync("POST"), stop: () => void sync("DELETE")
@@ -128,9 +129,11 @@ export function FeedControls({ demo }: { demo: Demo }) {
   const stopping = run?.status === "stopping";
   const votes = run?.events.filter(e => e.kind === "vote").length ?? 0;
   const comments = (run?.events.length ?? 0) - votes;
+  const campaign = run?.funding?.filter(e => e.topic === releaseTopic).at(-1);
   const status = run?.status === "passed" ? "Counts checked" : stopping ? "Stopping" :
     run?.status === "failed" ? "Run failed" : run?.status === "cancelled" ? "Stopped" :
-    error ? "Reconnecting" : votes === 300 ? "Finishing reviews" : "Live simulation";
+    error ? "Reconnecting" : campaign?.day !== undefined ? "Checking pledges" :
+    votes === feedVoters ? "Finishing reviews" : "Live simulation";
   return (
     <section className="feed-hero feed-sim-hero">
       <div className="feed-sim-row">
@@ -158,9 +161,16 @@ export function FeedControls({ demo }: { demo: Demo }) {
           <b>{votes} {votes === 1 ? "vote" : "votes"}</b><b>{comments} {comments === 1 ? "comment" : "comments"}</b>
           {run.civic && <b>{run.civic.length} review {run.civic.length === 1 ? "action" : "actions"}</b>}
         </div>
+        {run.civic && campaign && campaign.status !== "Open" &&
+          <a className="feed-sim-deadline" href="#live-reviews" onClick={() => demo.focusReview("funding")}>
+            <Waves size={18} aria-hidden />
+            <span>{topics[releaseTopic].community} · {campaign.day === undefined ? "Goal met" : "Simulated day " + campaign.day + " of " + releaseDays}
+              {" · "}{campaign.committedPc} PC {campaign.status === "Released" ? "released" : "reserved"}</span>
+            <b>View Funding <ArrowDownRight size={15} aria-hidden /></b>
+          </a>}
         <p>Follow three council votes in Appeals and conditional pledges in Funding. All accounts and funds are simulated.</p>
       </> :
-        <p>{enabled ? "Watch 300 neighbours vote, fund projects and refer two appeals to a three-member council." :
+        <p>{enabled ? "Watch " + feedVoters + " neighbours vote, fund projects and refer two appeals to a three-member council." :
           visible && enabled === false ? "Start the local demo to watch simulated people vote and comment here." :
           "Ask something silly or weigh in on a local issue. Use made-up details in this demo."}</p>}
       {error && <p className="feed-sim-alert" role="alert">Updates interrupted. Reconnecting to the local feed…</p>}
@@ -227,7 +237,7 @@ export function FeedActivity({ run, onReview }: { run: FeedRun; onReview: (caseI
   );
 }
 
-const icons = [BookOpen, Pizza, Wrench];
+const icons = [BookOpen, Pizza, Wrench, Waves];
 
 function PollPost({ run, topic }: { run: FeedRun; topic: number }) {
   const [panel, setPanel] = useState<"votes" | "comments" | null>(null);
@@ -284,7 +294,7 @@ export function FeedPosts({ run, focus }: { run: FeedRun; focus: Demo["review"] 
   return (
     <section className="post-list feed-sim-posts" aria-label="Simulated polls">
       {run.civic && <CivicFeed counts={run.counts} funding={run.funding} events={run.civic} status={run.status} focus={focus} />}
-      {!run.opened.length && active(run) && <p role="status">Opening three temporary polls…</p>}
+      {!run.opened.length && active(run) && <p role="status">Opening {topics.length} temporary polls…</p>}
       {run.opened.map(topic => <PollPost key={topic} run={run} topic={topic} />)}
     </section>
   );

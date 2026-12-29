@@ -3556,17 +3556,18 @@ export function buildServer() {
     }
     if (poll.status !== "Open") return reply.code(409).send({ error: "Poll is not open" });
     if (!(await ensureCommunityProtocolWritable(poll.question.communityId, reply))) return;
-    const pollClosedEvent = prepareProtocolEvent({
-      eventType: "PollClosed",
-      subjectId: poll.questionId,
-      actor: "demo-coordinator",
-      previousHash: null,
-      newHash: hashJson({ pollId, status: "Closed" })
-    });
     const updated = await prisma.$transaction(async (tx) => {
       const closed = await tx.poll.updateMany({ where: { id: pollId, status: "Open" }, data: { status: "Closed" } });
       if (closed.count !== 1) return null;
-      const protocolEvent = await ingestProtocolEvent(tx, pollClosedEvent);
+      // Timestamp a successful close after the row lock. A blocked request
+      // must not shorten the remaining time for conditional pledges.
+      const protocolEvent = await ingestProtocolEvent(tx, prepareProtocolEvent({
+        eventType: "PollClosed",
+        subjectId: poll.questionId,
+        actor: "demo-coordinator",
+        previousHash: null,
+        newHash: hashJson({ pollId, status: "Closed" })
+      }));
       await tx.question.update({ where: { id: poll.questionId }, data: { status: "Closed" } });
       await recordProtocolCommitments(protocolEvent, tx);
       return tx.poll.findUniqueOrThrow({ where: { id: pollId } });

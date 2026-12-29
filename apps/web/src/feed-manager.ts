@@ -4,7 +4,8 @@ import { localRunnerResponse } from "./simulation-manager";
 import type { CivicBond, CivicEvent, FeedRun } from "./feed-types";
 import { cast, cases, reviewTerms as rules, type CaseStep } from "./feed-cast";
 import { balances, ledger, reviewSteps } from "./civic-feed";
-import { appendFunding, campaigns, type FundingEvent } from "./feed-funding";
+import { feedComments, feedVoters, topics, votesPerTopic } from "./fictional-feed";
+import { appendFunding, campaigns, releaseTopic, type FundingEvent } from "./feed-funding";
 import { checkedSettlement } from "./feed-wallet-validation";
 
 function launch(root: string) {
@@ -85,8 +86,9 @@ function logFor(run: FeedRun) {
   const funding: FundingEvent[] = [];
   run.funding = funding;
   const complete = () => {
-    if (voters.size !== 300 || authors.size !== 54 || reviews.length !== reviewSteps) return false;
-    if (!campaigns.every(c => funding.some(e => e.topic === c.topic && ["Funded", "VoteFailed", "Expired"].includes(e.status)))) return false;
+    if (voters.size !== feedVoters || authors.size !== feedComments || reviews.length !== reviewSteps) return false;
+    if (!campaigns.every(c => funding.some(e => e.topic === c.topic && (c.topic === releaseTopic ?
+      e.status === "Released" && e.lateResultArtifactHash : e.status === "Funded" || e.status === "VoteFailed")))) return false;
     const { totals, reputation } = ledger(reviews);
     return totals.held === 0 && totals.reward > 0 && totals.treasury > 0 && reputation.some(n => n > 0);
   };
@@ -95,7 +97,7 @@ function logFor(run: FeedRun) {
     if (!message || typeof message !== "object" || Array.isArray(message)) return false;
     const { kind, topic, person, line, counts } = message as Record<string, unknown>;
     if (kind === "civic") return appendReview(reviews, message as Record<string, unknown>);
-    if (!index(topic, 3)) return false;
+    if (!index(topic, topics.length)) return false;
     if (kind === "open") {
       if (run.opened.includes(topic)) return false;
       run.opened.push(topic);
@@ -104,33 +106,37 @@ function logFor(run: FeedRun) {
     if (!run.opened.includes(topic)) return false;
     if (kind === "funding") {
       const snapshot = message as Record<string, unknown>;
-      if (snapshot.resultArtifactHash !== undefined && (voters.size !== 300 || reviews.length !== reviewSteps)) return false;
+      if ((snapshot.resultArtifactHash !== undefined || snapshot.day !== undefined) &&
+          (voters.size !== feedVoters || reviews.length !== reviewSteps)) return false;
+      if (snapshot.day !== undefined && !campaigns.every(c => !c.requirePassingVote || c.topic === releaseTopic ||
+          funding.some(e => e.topic === c.topic && e.resultArtifactHash))) return false;
       return appendFunding(funding, snapshot);
     }
     if (kind === "result") {
       if (!complete() || results[topic] || !Array.isArray(counts) || counts.length !== 3 ||
-          !counts.every(n => index(n, 101)) || counts[0] + counts[1] + counts[2] !== 100) return false;
+          !counts.every(n => index(n, votesPerTopic + 1)) || counts[0] + counts[1] + counts[2] !== votesPerTopic) return false;
+      if (topic === releaseTopic && counts[0] <= counts[1]) return false;
       const conditional = funding.find(e => e.topic === topic && e.resultArtifactHash);
       if (conditional && (counts[0] > counts[1]) !== (conditional.status === "Funded")) return false;
       results[topic] = [counts[0], counts[1], counts[2]];
       return true;
     }
-    if (!index(person, 300) || person % 3 !== topic) return false;
+    if (!index(person, feedVoters) || person % topics.length !== topic) return false;
     if (kind === "vote" && !voters.has(person)) {
       voters.add(person);
       run.events.push({ kind, topic, person, ts: Date.now() });
       return true;
     }
-    if (kind === "comment" && index(line, 18) && !authors.has(person) && !lines.has(topic * 18 + line)) {
+    if (kind === "comment" && index(line, topics[topic].comments.length) && !authors.has(person) && !lines.has(line * topics.length + topic)) {
       authors.add(person);
-      lines.add(topic * 18 + line);
+      lines.add(line * topics.length + topic);
       run.events.push({ kind, topic, person, line, ts: Date.now() });
       return true;
     }
     return false;
   }
 
-  return { append, counts: () => complete() && results[0] && results[1] && results[2] ? results : undefined };
+  return { append, counts: () => complete() && topics.every((_, topic) => results[topic]) ? results : undefined };
 }
 
 export class FeedManager {

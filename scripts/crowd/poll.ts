@@ -127,8 +127,17 @@ export function countsFromResult(body: any, poll: Poll): number[] {
  * real demo close/tally routes and compares the persisted GET result with tally.
  */
 export async function closeAndCount(request: Request, poll: Poll): Promise<number[]> {
+  await closeVoting(request, poll);
+  return publishCount(request, poll);
+}
+
+export async function closeVoting(request: Request, poll: Poll) {
   const closed = await request("poll-close", `/polls/${poll.pollId}/close`, { curator: poll.curatorId, simulateDeadline: true });
   if (closed?.poll?.id !== poll.pollId || closed?.poll?.status !== "Closed") throw new Error("Crowd poll did not close");
+}
+
+// Publication may be delayed after voting ends, including beyond a funding deadline.
+export async function publishCount(request: Request, poll: Poll): Promise<number[]> {
   const tallied = countsFromResult(await request("poll-tally", `/polls/${poll.pollId}/tally`, { curator: poll.curatorId }), poll);
   const published = countsFromResult(await request("poll-results", `/polls/${poll.pollId}/results`), poll);
   if (published.some((count, index) => count !== tallied[index])) throw new Error("Crowd tally and persisted result disagree");

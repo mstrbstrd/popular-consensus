@@ -37,7 +37,20 @@
 }
 
 .trial-goal[data-status=AwaitingVote] { --accent: #613896; --wash: #f5efff; --line: #dbc8f3; }
-.trial-goal[data-status=VoteFailed] { --accent: #7d4807; --wash: #fff6df; --line: #f2d59f; }
+.trial-goal[data-status=VoteFailed], .trial-goal[data-status=Released] { --accent: #7d4807; --wash: #fff6df; --line: #f2d59f; }
+.trial-release-clock { display: grid; gap: 7px; padding: 10px 0 4px; border-top: 1px solid var(--line); margin-top: 6px; }
+.trial-release-stage, .trial-release-dates {
+  display: flex; align-items: center; justify-content: space-between; gap: 4px 12px; flex-wrap: wrap;
+  font-size: 12px; color: #485e6d;
+}
+.trial-release-stage strong { font-size: 16px; color: var(--accent); }
+.trial-release-stage span { display: flex; gap: 5px; align-items: center; }
+.trial-release-stage svg { flex: none; color: var(--accent); }
+.trial-release-track { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
+.trial-release-track span { border-radius: 3px; height: 7px; background: var(--line); }
+.trial-release-track [data-elapsed=true] { background: var(--accent); }
+.trial-release-dates time { display: block; font-weight: 700; }
+.trial-late-result { font-size: 13px; color: #334e5b; padding: 0 3px; }
 .funding-rule, .funding-votes { font-size: 12px; font-weight: 700; color: var(--accent); }
 .funding-votes { display: flex; gap: 4px 16px; flex-wrap: wrap; align-items: center; }
 .funding-votes span { color: #526571; font-weight: 550; }

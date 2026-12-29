@@ -132,11 +132,17 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 
 ## Current Focus
 
+### 29 December · Seven-day release for conditional pledges
+
+- [x] Return all reserved credits to backers [seven days after voting closes](poll-funding.md#finalization-and-disputes) if a full conditional campaign has no verified final result. The earlier of actual closure and the announced close starts the 168-hour period. A pending dispute, missing tally or absent curator cannot extend it.
+- [x] Show the rule before authorization, update the deadline when a poll closes early and confirm release from the server. Free credits can back another project even after an outage. A delayed result can finalize the poll without reactivating pledges.
+- [x] Demonstrate [four campaigns in the live feed](resilience.md#live-votes-and-comments) with 400 fictional voters and 72 comments. Follow River Friends through a simulated week. Verify the three wallet reservations on each day, all 80 PC available again on day seven and zero collected after late approval. Export the deadline and the late result separately.
+
 ### 29 December · Three council votes and optional poll approval
 
 - [x] Refer an eligible public appeal to three distinct [outside delegates](question-review.md#standing-appeal-jurors). Check conflicts and membership for each ballot. Record each vote, including dissent. Two matching votes decide the case. A 1–1 split keeps the appeal open and every deposit in escrow.
 - [x] Enforce the same majority on the simulation chain. Reject duplicate and late votes. Let people inspect each member’s choice, running tally, conflict disclosure and receipt in [Appeals](resilience.md#live-votes-and-comments). Award service to actual voters. Settlement still requires a separate action.
-- [x] Let authors [require a passing vote](poll-funding.md) on eligible public polls before taking pledges. Confirm the rule with each backer. A full goal stays reserved until the server verifies the final individual tally. More support than opposition collects the pledges. A tie or loss releases them. Abstentions do not affect the comparison.
+- [x] Let authors [require a passing vote](poll-funding.md) on eligible public polls before taking pledges. Confirm the rule with each backer. A full goal stays reserved until the server verifies the final individual tally or the seven-day deadline arrives. More support than opposition collects the pledges. A tie or loss releases them. Abstentions do not affect the comparison.
 - [x] Show both 2–1 rulings and three funding outcomes beside live voting. The library collects at the goal. The oven collects after approval. The repair café reaches its goal and releases every pledge after losing. Save council ballots, funding rules, final counts and evidence references in the trial record.
 
 ### 29 December · Initial cross-community council and poll crowdfunding
@@ -176,7 +182,7 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 **Next decisions for a pilot**
 
 - [ ] Define recovery if a primary goes silent, the council cannot seat three eligible members or reach a majority, or the curator is offline. Escrow remains locked without a decision.
-- [ ] Agree on a release deadline for full pledges when a result cannot be finalized. Today the reservation persists if the vote cannot be published, the curator is absent or a dispute remains open. Decide whether to guarantee time for an initial result challenge before allowing finalization.
+- [ ] Decide whether to guarantee time for an initial result challenge before allowing finalization. Currently an undisputed result can be finalized immediately. The seven-day limit on conditional pledges applies even during review.
 - [ ] Before real payments, agree on recipients, dispute and refund rules and custody. All current campaigns use demo credits.
 - [ ] Review badge thresholds, correction requests and conduct expiry with pilot groups. Evaluate whether two completed appeals are enough evidence for the reviewer milestone.
 - [ ] Establish separately controlled jurors and custody. Define a fallback for a missing editorial reviewer and earlier appeals without a roster.
@@ -198,7 +204,7 @@ current queue covers initial publication. Voting and tally review are separate.
 
 - [x] Show simulated polls alongside saved questions in the [live feed](resilience.md#live-votes-and-comments). Display named votes and comments only after successful API actions in a disposable local database.
 - [x] Let observers follow three conversations, expand a thread or participant list, reconnect to a running trial and hide or stop the simulation.
-- [x] Check 300 votes, 54 comments and three final tallies against stored records. Withhold breakdowns until all three polls pass.
+- [x] Check the original 300 votes and 54 comments, expanded to 400 votes and 72 comments in the four-poll trial. Withhold breakdowns until every tally matches the stored records.
 
 **Still open.** The fictional cast demonstrates visible participation.
 Keep real participants' choice of public or private participation independent

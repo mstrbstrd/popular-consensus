@@ -179,17 +179,22 @@ met. On eligible Support / Oppose polls you can instead choose **Require
 a passing vote before collection**. In that case reaching the goal
 reserves each authorized pledge until the result is final. More support
 than opposition collects the funds. A loss or tie releases the pledges.
-A missing final result can leave them reserved. An unmet goal expires
-without a charge.
+Seven days after voting closes, any unresolved pledges automatically
+release. Late approval cannot trigger payment.
+An unmet goal expires without a charge.
 See [poll crowdfunding](docs/poll-funding.md) for eligibility and examples.
 
 ### Try hundreds of fictional participants
 
 In [Questions](http://127.0.0.1:3000/feed?live=1), select **Start live feed**
-to watch 300 fictional neighbours vote on three polls and post 54 comments.
-Open **Funding** to see a library collect at its goal and two projects
-wait for a vote. The oven passes and collects 120 PC. The repair café
-loses and releases 100 PC. In **Moderation**, 21 accounts across three groups
+to watch 400 fictional neighbours vote on four polls and post 72 comments.
+Open **Funding** and follow River Friends. Three backers pledge 80 PC.
+After the hearings, watch the simulated week advance. On day seven
+all 80 PC return to the backers’ available balances. The vote passes
+an hour late on the simulation clock and the author receives zero.
+The library collects at its goal, the oven passes and collects 120 PC
+and the repair café loses and releases 100 PC.
+In **Moderation**, 21 accounts across three groups
 handle six new questions. About a minute in, select **Appeals**. Watch the
 eight-second reserve countdown, then the separate 12-second council clock.
 Both park reserves withdraw and the festival reserve goes silent. Library
@@ -200,7 +205,7 @@ granted a role. **Save record** downloads local transaction references,
 deadlines, badges and balance history. Each trial runs a separate Anvil chain
 with funded test wallets. It never connects to a personal wallet.
 Select the vote count to see participants or the comment count to read the
-thread as new comments arrive. This [two-minute exercise](docs/resilience.md#live-votes-and-comments)
+thread as new comments arrive. This [live exercise](docs/resilience.md#live-votes-and-comments)
 uses PostgreSQL and Foundry. The local launcher builds the contracts.
 
 Select **Watch simulations** on the homepage or **Simulations** in the

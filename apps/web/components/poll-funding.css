@@ -30,8 +30,24 @@
 .fund-heading strong[data-status="Open"] { color: #005d82; background: #e3f7ff; }
 .fund-heading strong[data-status="AwaitingVote"] { color: #67420c; background: #fff4d9; }
 .fund-heading strong[data-status="VoteFailed"] { color: #793005; background: #ffede2; }
+.fund-heading strong[data-status="Released"] { color: #075844; background: #e6f8f1; }
 .poll-funding .fund-rule { padding: 10px 14px; color: #344866; background: #eff5fb; border-radius: 12px; }
 .fund-rule p + p { margin-top: 6px; }
+.fund-deadline {
+  display: grid;
+  gap: 4px 12px;
+  grid-template-columns: auto 1fr;
+  align-items: baseline;
+  border-top: 1px solid #c7d8e9;
+  margin-top: 10px;
+  padding-top: 10px;
+}
+.fund-deadline > .icon-label, .fund-deadline > time { font-weight: 750; }
+.fund-deadline > small { grid-column: 1 / -1; }
+.fund-receipt > p { margin-top: 4px; }
+@media (max-width: 700px) {
+  .fund-deadline { grid-template-columns: minmax(0, 1fr); }
+}
 .poll-funding code { overflow-wrap: anywhere; font-size: 12px; }
 .fund-heading strong[data-status="Funded"], .fund-receipt { color: #075844; background: #e6f8f1; }
 .fund-receipt, .fund-wallet { padding: 12px 14px; border-radius: 12px; }

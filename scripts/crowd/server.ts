@@ -1,6 +1,7 @@
 // Private sandbox child. No startup seed, inherited service URL, request log,
 // external RPC or aggregate route is enabled in the normal application entry.
 import net from "node:net";
+import { mock } from "node:test";
 
 async function start() {
   if (process.env.PC_CROWD_SANDBOX !== "true" || !process.send || !process.env.DATABASE_URL) throw new Error("Unavailable sandbox");
@@ -47,6 +48,21 @@ async function start() {
       ]);
       return { ...result, counts: { ballots, ballotAcceptedEvents, participationReceipts } };
     } catch { return reply.code(503).send({ error: "Sandbox aggregate counts unavailable" }); }
+  });
+  // IPC from the parent only. Keep the normal server and system clock untouched.
+  // No HTTP caller can change time. Each step is at most one simulated day.
+  let accelerated = false;
+  process.on("message", (input: { type?: string; instant?: number }) => {
+    const instant = input?.instant;
+    if (input?.type !== "advance" || !instant || !Number.isSafeInteger(instant) ||
+        instant <= Date.now() || instant > Date.now() + 86_400_000) {
+      process.send?.({ type: "invalid-clock" });
+      return;
+    }
+    if (!accelerated) mock.timers.enable({ apis: ["Date"], now: instant });
+    else mock.timers.setTime(instant);
+    accelerated = true;
+    process.send?.({ type: "advanced", instant: Date.now() });
   });
   let closing = false;
   const close = async () => {

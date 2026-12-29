@@ -9,7 +9,7 @@ import "./civic-feed.css";
 import { BadgePreview, ProfileBadges } from "./ProfileBadges";
 import { liveProfileBadges } from "../src/live-profile-badges";
 import { Appeals, EscrowStatus, Receipt, Wallets } from "./FeedSettlement";
-import { campaigns, type FundingEvent } from "../src/feed-funding";
+import { campaigns, releaseDays, releaseTopic, type FundingEvent } from "../src/feed-funding";
 import { FeedFunding } from "./FeedFunding";
 import { JuryTimeline } from "./JuryTimeline";
 
@@ -194,7 +194,7 @@ function People({ book, events, account, show, choose }: {
 const views = [["Moderation", ShieldCheck], ["Appeals", Scale], ["Funding", PiggyBank], ["Wallets", Wallet], ["PC ledger", Coins], ["People", UsersRound]] as const;
 
 export function CivicFeed({ events, status, focus, funding = [], counts }: {
-  events: CivicEvent[]; funding?: FundingEvent[]; counts?: number[][]; status: FeedRun["status"]; focus: { caseId: number } | null;
+  events: CivicEvent[]; funding?: FundingEvent[]; counts?: number[][]; status: FeedRun["status"]; focus: { caseId: number | "funding" } | null;
 }) {
   const [highlight, setHighlight] = useState<number>();
   const [tab, setTab] = useState<typeof views[number][0]>("Moderation");
@@ -207,6 +207,7 @@ export function CivicFeed({ events, status, focus, funding = [], counts }: {
   const reserved = [...conditional.values()].filter(e => e.status === "AwaitingVote").reduce((n, e) => n + e.committedPc, 0);
   const release = [...conditional.values()].find(e => e.status === "VoteFailed");
   const collection = [...conditional.values()].find(e => e.status === "Funded");
+  const bridge = conditional.get(releaseTopic);
   function reveal() {
     const panel = document.getElementById("live-reviews");
     if (panel && panel.getBoundingClientRect().top < 0) panel.scrollIntoView({ block: "start" });
@@ -221,7 +222,10 @@ export function CivicFeed({ events, status, focus, funding = [], counts }: {
     setTab("People");
     reveal();
   }
-  useEffect(() => { if (focus) choose(focus.caseId); }, [focus]);
+  useEffect(() => {
+    if (focus?.caseId === "funding") setTab("Funding");
+    else if (focus) choose(focus.caseId);
+  }, [focus]);
   return <section id="live-reviews" className="civic" aria-label="Live question review">
     <div className="civic-tabs">
       {views.map(([label, Icon]) =>
@@ -237,11 +241,13 @@ export function CivicFeed({ events, status, focus, funding = [], counts }: {
         <div key={title}><dt>{title}</dt><dd>{value} <small>PC</small></dd></div>)}
     </dl>}
     <div className="civic-content">
-      {tab === "Moderation" && (live || status === "passed") && (reserved > 0 || release) &&
+      {tab === "Moderation" && (live || status === "passed") && (reserved > 0 || release || bridge?.status === "Released") &&
         <button type="button" className="civic-funding-link" onClick={() => { setTab("Funding"); reveal(); }}>
           <PiggyBank size={17} aria-hidden />
-          <span>{collection && collection.collectedPc + " PC collected · "}
-            {release ? release.committedPc + " PC released after the vote" : reserved + " PC waiting for a passing vote"}</span>
+          {bridge?.day !== undefined ?
+            <span>Footbridge · Day {bridge.day} of {releaseDays} · {bridge.committedPc} PC {bridge.status === "Released" ? "released" : "reserved"}</span> :
+            <span>{collection && collection.collectedPc + " PC collected · "}
+              {release ? release.committedPc + " PC released after the vote" : reserved + " PC waiting for a passing vote"}</span>}
           <ArrowUpRight size={15} aria-hidden />
         </button>}
       {tab === "Moderation" && <Reviews {...{ events, book, selected, choose, show, live }}

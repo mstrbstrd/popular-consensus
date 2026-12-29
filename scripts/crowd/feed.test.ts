@@ -8,26 +8,26 @@ import { checkedSettlement } from "../../apps/web/src/feed-wallet-validation.ts"
 import type { CivicEvent } from "../../apps/web/src/feed-types.ts";
 import { measure } from "./metrics.ts";
 import { visit } from "./participants.ts";
-import { closeAndCount, openPoll } from "./poll.ts";
+import { closeAndCount, closeVoting, publishCount, openPoll } from "./poll.ts";
 import { openFunding, type FundingNotice } from "./feed-funding.ts";
 import { fundingFixture } from "../../e2e/fixtures/feed-fixture.ts";
 import { withSandbox } from "./sandbox.ts";
 import { checkDiscussion, rehearsalBallots, visitors } from "./feed.ts";
 
-test("each real feed run schedules 300 different fictional voters and 54 ordered comments", () => {
+test("each real feed run schedules 400 different fictional voters and 72 ordered comments", () => {
   const members = new Set<string>();
-  assert.equal(topics.length, 3);
+  assert.equal(topics.length, 4);
   for (const [topic, spec] of topics.entries()) {
     const people = visitors(topic);
     assert.equal(people.length, 100);
     for (const { person } of people) {
-      assert.equal(person % 3, topic);
+      assert.equal(person % 4, topic);
       members.add(memberName(person));
     }
     assert.equal(spec.comments.length, 18);
     assert.deepEqual(people.flatMap(person => person.line ?? []), spec.comments.map((_, i) => i));
   }
-  assert.equal(members.size, 300);
+  assert.equal(members.size, 400);
 });
 
 test("verification requires the stored discussion to match every published comment and author", () => {
@@ -45,8 +45,8 @@ test("verification requires the stored discussion to match every published comme
 });
 
 test("the cast is distinct from voters and each moderation step has a qualified actor", () => {
-  const people = Array.from({ length: 300 }, (_, index) => memberName(index));
-  assert.equal(new Set([...people, ...cast.map(p => p.name)]).size, 300 + cast.length);
+  const people = Array.from({ length: 400 }, (_, index) => memberName(index));
+  assert.equal(new Set([...people, ...cast.map(p => p.name)]).size, 400 + cast.length);
   const participants = new Set(schedule.map(s => s.event.actor));
   for (const group of reviewGroups) {
     const roster = [...group.primaryJurors, ...group.reserveJurors, ...group.councilJurors];
@@ -210,5 +210,46 @@ test("goal-only collection and two full goals wait for the correct finalized res
       assert.deepEqual(messages.map(({ resultArtifactHash, ...rest }) => rest),
         expected.map(({ ts, resultArtifactHash, ...e }) => ({ ...e, kind: "funding" })));
     }
+  });
+});
+
+test("seven days without publication releases all three pledges before a late passing result", {
+  skip: process.env.RUN_CROWD_SANDBOX_TESTS !== "true", timeout: 60_000
+}, async () => {
+  await withSandbox(async (origin, signal, { advanceTo }) => {
+    const { request } = measure(origin, signal);
+    const poll = await openPoll(request);
+    const messages: FundingNotice[] = [];
+    const campaign = await openFunding(request, poll, 3, async e => { messages.push(e); });
+    assert.ok(campaign);
+    for (const index of [8, 32, 55]) {
+      const { user } = await request("backer", "/users", { username: "bridge_" + index, displayName: "Bridge supporter" });
+      await campaign.visit(index, user.id);
+      await visit(request, poll, { id: index, role: "vote", action: "once", choice: 0, returning: false,
+        arriveMs: 0, readMs: 0, decideMs: 0, checkMs: 0, revisit: false }, new Map(), signal);
+    }
+    await closeVoting(request, poll);
+    await campaign.close();
+    await campaign.waitForRelease(advanceTo, async () => {});
+    assert.equal(messages.at(-1)?.status, "Released");
+    assert.equal(messages.at(-1)?.lateResultArtifactHash, undefined);
+    const counts = await publishCount(request, poll);
+    assert.deepEqual(counts, [3, 0, 0]);
+    await campaign.finalize(counts);
+    const expected = fundingFixture().filter(e => e.topic === 3);
+    assert.equal(messages.length, expected.length);
+    const closedAt = messages.at(-1)!.closedAt!;
+    for (const [i, e] of messages.entries()) {
+      assert.equal(e.status, expected[i].status);
+      assert.equal(e.committedPc, expected[i].committedPc);
+      assert.equal(e.collectedPc, 0);
+      assert.equal(e.day, expected[i].day);
+      if (e.day === undefined) continue;
+      assert.equal(e.closedAt, closedAt);
+      assert.equal(e.releaseAt, closedAt + 604_800_000);
+      assert.equal(e.releasedAt, e.day === 7 ? e.releaseAt : undefined);
+      assert.equal(e.resultArtifactHash, undefined);
+    }
+    assert.match(messages.at(-1)!.lateResultArtifactHash!, /^sha256:[0-9a-f]{64}$/);
   });
 });

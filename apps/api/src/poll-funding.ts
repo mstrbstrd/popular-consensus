@@ -12,6 +12,7 @@ type Hooks = {
   session(request: FastifyRequest): Promise<{ userId: string } | null>;
 };
 const openingBalance = 150;
+const releaseDelaySeconds = 7 * 24 * 60 * 60;
 const amount = z.number().int().min(1).max(1_000_000);
 const actor = z.string().min(1).max(256);
 const requirePassingVote = z.boolean().default(false);
@@ -69,7 +70,7 @@ export function registerPollFunding(app: FastifyInstance, hooks: Hooks) {
 const pollView = {
   status: true, roundSnapshotHash: true,
   question: { select: {
-    proposer: true, status: true, audience: true, opensAt: true, closesAt: true,
+    id: true, proposer: true, status: true, audience: true, opensAt: true, closesAt: true,
     answerSchemaId: true, resultMode: true,
     community: { select: { id: true, visibility: true, registryStatus: true } }
   } }
@@ -104,11 +105,38 @@ function voteEligible(poll: PollView) {
 const fundingState = {
   fundedAt: true, cancelledAt: true, closesAt: true, goalReachedAt: true, requirePassingVote: true, decidedAt: true
 } as const;
-function status(funding: Pick<Funding, keyof typeof fundingState>, poll: PollView, now: Date) {
-  if (funding.fundedAt) return "Funded";
-  if (funding.cancelledAt) return "Cancelled";
-  if (funding.requirePassingVote && funding.goalReachedAt) return funding.decidedAt ? "VoteFailed" : "AwaitingVote";
-  return open(poll, now) && funding.closesAt > now ? "Open" : "Expired";
+// Reuse the server's durable close record, including for pre-upgrade polls.
+// A missing or late curator can never extend the announced voting deadline.
+async function recordedClosures(tx: Tx, polls: PollView[]) {
+  const ids = polls.filter(p => p.status !== "Open").map(p => p.question.id);
+  const closed = new Map<string, Date>();
+  if (!ids.length) return closed;
+  const events = await tx.registryEvent.groupBy({
+    by: ["subjectId"], where: { eventType: "PollClosed", subjectId: { in: ids } }, _min: { emittedAt: true }
+  });
+  for (const event of events) if (event._min.emittedAt) closed.set(event.subjectId, event._min.emittedAt);
+  return closed;
+}
+
+function timing(closesAt: Date, recorded?: Date) {
+  const end = recorded && recorded < closesAt ? recorded : closesAt;
+  return { end, releaseAt: new Date(end.getTime() + releaseDelaySeconds * 1000) };
+}
+
+function state(funding: Pick<Funding, keyof typeof fundingState>, poll: PollView, now: Date, recorded?: Date) {
+  const { end, releaseAt } = timing(funding.closesAt, recorded);
+  let status: string;
+  if (funding.fundedAt) status = "Funded";
+  else if (funding.cancelledAt) status = "Cancelled";
+  else if (funding.requirePassingVote && funding.goalReachedAt) {
+    status = funding.decidedAt ? "VoteFailed" : now >= releaseAt ? "Released" : "AwaitingVote";
+  } else status = open(poll, now) && end > now ? "Open" : "Expired";
+  return {
+    status, closedAt: now >= end ? end : null,
+    releaseAt: funding.requirePassingVote ? releaseAt : null,
+    releasedAt: status === "Released" ? releaseAt : null,
+    releaseDelaySeconds
+  };
 }
 
 function total(pledges: { amountPc: number }[]) {
@@ -131,12 +159,15 @@ async function walletFor(tx: Tx, userId: string, pollId: string, now: Date) {
   let balancePc = openingBalance + (income._sum.goalPc ?? 0);
   let reservedPc = 0, pledgePc = 0, paidPc = 0;
   let pledgeId: string | null = null;
+  const closed = await recordedClosures(tx, entries.filter(e => e.funding.requirePassingVote &&
+    !e.funding.decidedAt && e.funding.goalReachedAt).map(e => e.funding.poll));
   for (const entry of entries) {
-    const state = status(entry.funding, entry.funding.poll, now);
-    if (state === "Funded") {
+    const { poll } = entry.funding;
+    const { status } = state(entry.funding, poll, now, closed.get(poll.question.id));
+    if (status === "Funded") {
       balancePc -= entry.amountPc;
       if (entry.pollId === pollId) paidPc = entry.amountPc;
-    } else if (state === "Open" || state === "AwaitingVote") {
+    } else if (status === "Open" || status === "AwaitingVote") {
       reservedPc += entry.amountPc;
       if (entry.pollId === pollId) {
         pledgePc = entry.amountPc;
@@ -150,10 +181,11 @@ async function walletFor(tx: Tx, userId: string, pollId: string, now: Date) {
 async function snapshot(tx: Tx, pollId: string, userId: string | null, now = new Date()) {
   const poll = await publicPoll(tx, pollId);
   const funding = poll.funding;
+  const closed = await recordedClosures(tx, funding ? [poll] : []);
   const wallet = userId ? await walletFor(tx, userId, pollId, now) : null;
   return {
     campaign: funding && {
-      pollId, goalPc: funding.goalPc, purpose: funding.purpose, status: status(funding, poll, now),
+      pollId, goalPc: funding.goalPc, purpose: funding.purpose, ...state(funding, poll, now, closed.get(poll.question.id)),
       requirePassingVote: funding.requirePassingVote, goalReachedAt: funding.goalReachedAt ?? funding.fundedAt,
       decidedAt: funding.decidedAt, resultArtifactHash: funding.resultArtifactHash,
       finalSupport: funding.finalSupport, finalOppose: funding.finalOppose,
@@ -161,7 +193,7 @@ async function snapshot(tx: Tx, pollId: string, userId: string | null, now = new
       committedPc: total(funding.pledges), collectedPc: funding.fundedAt ? funding.goalPc : 0,
       backers: funding.pledges.length, closesAt: funding.closesAt, fundedAt: funding.fundedAt
     },
-    wallet,
+    wallet, releaseDelaySeconds,
     canRequirePassingVote: voteEligible(poll),
     canStart: !funding && open(poll, now) && poll.question.proposer === userId
   };
@@ -188,7 +220,7 @@ async function change(tx: Tx, pollId: string, action: Action) {
     } });
     return;
   }
-  requireState(funding && status(funding, poll, now) === "Open", 409, "This campaign is no longer accepting changes.");
+  requireState(funding && state(funding, poll, now).status === "Open", 409, "This campaign is no longer accepting changes.");
   const existing = funding.pledges.find(entry => entry.userId === userId);
   if (!("amountPc" in action)) {
     if (userId === funding.beneficiaryId) {
@@ -214,7 +246,7 @@ async function change(tx: Tx, pollId: string, action: Action) {
   if (action.requestId) requireState(!await tx.pollPledge.findUnique({ where: { id: action.requestId } }),
     409, "This authorization has already been used.");
   const acceptedAt = new Date();
-  requireState(status(funding, poll, acceptedAt) === "Open", 409, "The funding deadline has passed.");
+  requireState(state(funding, poll, acceptedAt).status === "Open", 409, "The funding deadline has passed.");
   await tx.pollPledge.create({ data: {
     id: action.requestId, pollId, userId, amountPc: action.amountPc,
     requirePassingVote: action.requirePassingVote, createdAt: acceptedAt
@@ -243,9 +275,11 @@ export async function feedFunding(pollIds: string[]) {
     }
   });
   const now = new Date();
+  const closed = await recordedClosures(prisma, campaigns.filter(c => c.requirePassingVote).map(c => c.poll));
   return new Map(campaigns.map(c => [c.pollId, {
-    goalPc: c.goalPc, committedPc: total(c.pledges), status: status(c, c.poll, now),
-    ...(c.requirePassingVote && { requirePassingVote: true })
+    goalPc: c.goalPc, committedPc: total(c.pledges),
+    ...(c.requirePassingVote ? { requirePassingVote: true, ...state(c, c.poll, now, closed.get(c.poll.question.id)) }
+      : { status: state(c, c.poll, now).status })
   }]));
 }
 
@@ -282,6 +316,11 @@ export async function settleVoteFunding(tx: Tx, pollId: string, store: ArtifactS
     where: { id: pollId }, include: { result: true, question: { include: { community: true } } }
   });
   const { question, result } = poll;
+  const closed = await recordedClosures(tx, [poll]);
+  const { releaseAt } = timing(funding.closesAt, closed.get(question.id));
+  // Voting can still be finalized after the financial authorization has
+  // expired. Never revive an expired pledge, even for a passing result.
+  if (new Date() >= releaseAt) return;
   requireState(result?.finalStatus === "Finalized" && poll.status === "ResultPublished" &&
     question.status === "Finalized" && question.audience === "Public" && question.community?.visibility === "Public" &&
     voteEligible(poll) && readPollRoundSnapshot(poll) && result.tallyPublicationProofHash &&
@@ -322,7 +361,14 @@ export async function settleVoteFunding(tx: Tx, pollId: string, store: ArtifactS
     publication.questionId === question.id && publication.aggregateCountsHash === result.aggregateCountsHash &&
     publication.validationChecks.some(check => check.id === "aggregate-counts-hash"), 409, hold);
 
+  // A backer may be committing released credits on a different poll at the
+  // deadline. Serialize that spend with this decision, then recheck the clock
+  // after both artifact verification and any time waiting for wallet locks.
+  await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" IN (
+    SELECT "userId" FROM "PollPledge" WHERE "pollId" = ${pollId} AND "cancelledAt" IS NULL
+  ) ORDER BY "id" FOR UPDATE`;
   const decidedAt = new Date();
+  if (decidedAt >= releaseAt) return;
   await tx.pollFunding.update({
     where: { pollId, decidedAt: null, fundedAt: null, cancelledAt: null },
     data: { decidedAt, fundedAt: support > oppose ? decidedAt : null, finalSupport: support,
