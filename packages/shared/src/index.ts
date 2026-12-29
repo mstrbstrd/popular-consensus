@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+export * from "./profile-badges";
+
 export const AuthorityLevelSchema = z.enum(["Advisory", "Recognized", "Binding"]);
 export const CommunityVisibilitySchema = z.enum(["Public", "Private"]);
 export const CommunityKindSchema = z.enum(["Group", "Profile"]);

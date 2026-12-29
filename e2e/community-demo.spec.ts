@@ -115,6 +115,56 @@ test("shows fictional neighbourhood polls without the transit starter", async ({
   await expect(page.getByText("This is a community signal: it shows where the community is leaning, without forcing an outside decision.")).toBeVisible();
 });
 
+test("a cleared question flag holds voting until a guide settles after the appeal deadline", async ({ page, request }) => {
+  await resetPracticeData(request);
+  await page.goto("/testing");
+  await switchAccount(page, "Demo Challenger");
+  const flag = page.getByRole("button", { name: "Flag question" });
+  const open = page.getByRole("button", { name: "Open voting" });
+  const settle = page.getByRole("button", { name: "Settle question bonds" });
+  await flag.click();
+  await expect(page.getByText("Question flagged for review. Demo stake: 50 PC.")).toBeVisible();
+  await switchAccount(page, "Demo Curator");
+  await page.getByRole("button", { name: "Clear flag" }).click();
+  await expect(page.getByText("Payouts held in escrow")).toBeVisible();
+  await expect(settle).toBeDisabled();
+  await expect(flag).toBeDisabled();
+  await expect(open).toBeDisabled();
+  await expect(settle).toBeEnabled();
+  await expect(open).toBeDisabled();
+  await settle.click();
+  await expect(page.getByText("Question flag settled.")).toBeVisible();
+  await expect(settle).toHaveCount(0);
+  await open.click();
+  await expect(page.getByText("Question checked. Voting is open.")).toBeVisible();
+});
+
+test("a timely appeal holds the question bonds even after the window closes", async ({ page, request }) => {
+  await resetPracticeData(request);
+  expect((await request.post("http://127.0.0.1:4001/communities/community-vancouver/appeal-jurors", {
+    data: { actor: "demo-proposer", userId: "demo-resident", grant: true }
+  })).ok()).toBe(true);
+  const base = "http://127.0.0.1:4001/questions/question-geese-demo/challenges";
+  const posted = await request.post(base, { data: { challenger: "demo-challenger" } });
+  expect(posted.ok()).toBe(true);
+  const challenge = base + "/" + (await posted.json()).challenge.id;
+  expect((await request.post(challenge + "/ruling", { data: {
+    juror: "demo-curator", ruling: "Rejected", resolution: "The wording is clear enough to vote."
+  } })).ok()).toBe(true);
+  expect((await request.post(challenge + "/appeals", { data: {
+    appellantId: "demo-challenger", appeal: "The text still omits when the seat becomes available."
+  } })).ok()).toBe(true);
+  await page.goto("/testing");
+  await switchAccount(page, "Demo Challenger");
+  await expect(page.getByText(/An appeal still needs a decision/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Settle question bonds" })).toHaveCount(0);
+  await switchAccount(page, "Demo Curator");
+  await expect(page.getByText(/Appeals closed at/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Settle question bonds" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Open voting" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Flag question" })).toBeDisabled();
+});
+
 test("runs the goose poll flow and handles duplicate voting in the UI", async ({ page, request }) => {
   await resetPracticeData(request);
   await page.goto("/testing");
@@ -189,6 +239,14 @@ test("runs the goose poll flow and handles duplicate voting in the UI", async ({
   await switchAccount(page, "Demo Curator");
   await page.getByRole("button", { name: "Keep result flag" }).click();
   await expect(page.getByText("Result flag kept and receipt corrected.")).toBeVisible();
+  const settle = page.getByRole("button", { name: "Settle result bonds" });
+  await expect(settle).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Flag result" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Save final result" })).toBeDisabled();
+  await expect(settle).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Save final result" })).toBeDisabled();
+  await settle.click();
+  await expect(page.getByText("Result flag settled.")).toBeVisible();
   await page.getByRole("button", { name: "Save final result" }).click();
   await expect(page.getByText("Final result saved to the public record.")).toBeVisible();
   await expect(page.getByText('"status": "Archived"')).toBeVisible();

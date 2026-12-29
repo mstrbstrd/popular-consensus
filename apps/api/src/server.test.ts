@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFileArtifactStorage, hashJson, verifyArtifactManifest, withArtifactSchema } from "@pc/artifacts";
 import { prisma } from "@pc/db";
 import {
@@ -255,6 +255,21 @@ describe.skipIf(!runDatabaseTests)("api community poll integration", () => {
     await app.close();
     await prisma.$disconnect();
   });
+
+  afterEach(() => { vi.useRealTimers(); });
+
+  // Run the API at the recorded boundary without a client-controlled clock.
+  async function settleAtClose(path: string, challenge: { id: string; appealClosesAt: string }) {
+    // Keep the clock advancing from this deadline so later archive and replay
+    // events in the same test cannot predate settlement.
+    if (!vi.isFakeTimers()) vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true, advanceTimeDelta: 1 });
+    vi.setSystemTime(new Date(challenge.appealClosesAt));
+    const settled = await app.inject({
+      method: "POST", url: path + "/challenges/" + challenge.id + "/settle", payload: { curator: "demo-curator" }
+    });
+    expect(settled.statusCode).toBe(200);
+    return settled.json();
+  }
 
   async function restoreLegacyStarterFixture() {
     const current = await prisma.question.findUniqueOrThrow({ where: { id: "question-geese-demo" }, include: { poll: true } });
@@ -1005,6 +1020,9 @@ describe.skipIf(!runDatabaseTests)("api community poll integration", () => {
       expect.arrayContaining(["ChallengeOpened", "ResultChallenged", "ResultChallengeRuled"])
     );
 
+    expect((await app.inject({ method: "POST", url: `/polls/${pollId}/finalize`, payload: { curator: "demo-curator" } })).statusCode).toBe(409);
+    const settled = await settleAtClose(`/polls/${pollId}/results`, resultRuling.json().resultChallenge);
+    expect(settled.resultChallenge.finalRuling).toBe("Sustained");
     const resultChallengeBondTransactions = await app.inject({
       method: "GET",
       url: `/registry/protocol-transactions?subjectId=${resultChallenge.json().resultChallenge.challengeBondId}&sourceModule=StakeManager`
@@ -3342,11 +3360,14 @@ describe.skipIf(!runDatabaseTests)("api community poll integration", () => {
     });
     expect(ruling.statusCode).toBe(200);
     expect(ruling.json().bonds.find((bond: { id: string }) => bond.id === challengeBondId)).toMatchObject({
-      status: "Slashed",
-      slashedPc: 60,
-      treasuryPc: 6
+      status: "Escrowed", amountPc: 60, slashedPc: 0, treasuryPc: 0
     });
-    expect(ruling.json().bonds.find((bond: { id: string }) => bond.id === proposalBondId)).toMatchObject({ rewardPc: 30 });
+    expect(ruling.json().bonds.find((bond: { id: string }) => bond.id === proposalBondId)).toMatchObject({ rewardPc: 0 });
+    const ruled = ruling.json().challenge;
+    expect(Date.parse(ruled.appealClosesAt) - Date.parse(ruled.ruledAt)).toBe(2 * hours);
+    expect(ruling.json().resolutionArtifact.value).toMatchObject({
+      appealClosesAt: ruled.appealClosesAt, settlementTerms: { appealBondPc: 40, protocolFeePc: 6, failedChallengeProposerRewardPc: 30 }
+    });
 
     const appeal = await app.inject({
       method: "POST",
@@ -3355,6 +3376,16 @@ describe.skipIf(!runDatabaseTests)("api community poll integration", () => {
     });
     expect(appeal.statusCode).toBe(200);
     expect(appeal.json().stakedPc).toBe("40");
+    await assignIndependentJuror(appeal.json().appeal.id);
+    expect((await app.inject({
+      method: "POST", url: `/challenge-appeals/${appeal.json().appeal.id}/ruling`,
+      payload: { juror: "demo-resident", ruling: "Upheld", resolution: "The initial finding stands." }
+    })).statusCode).toBe(200);
+    const settled = await settleAtClose(`/questions/${questionId}`, ruled);
+    expect(settled.bonds).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: challengeBondId, status: "Slashed", slashedPc: 60, treasuryPc: 6 }),
+      expect.objectContaining({ id: proposalBondId, rewardPc: 30 })
+    ]));
 
     const events = await app.inject({ method: "GET", url: "/registry/events?subjectId=community-vancouver" });
     expect(events.statusCode).toBe(200);
@@ -4264,6 +4295,12 @@ describe.skipIf(!runDatabaseTests)("api community poll integration", () => {
     });
     expect(rejectedVote.statusCode).toBe(409);
     expect(rejectedVote.json().error).toBe("Voting is not open");
+    expect(ruling.json().bonds).toEqual([
+      expect.objectContaining({ status: "Escrowed", rewardPc: 0, treasuryPc: 0 }),
+      expect.objectContaining({ status: "Escrowed", rewardPc: 0, treasuryPc: 0 })
+    ]);
+    expect(await prisma.reputationEvent.count({ where: { reason: "SuccessfulChallenge", sourceId: challengeId } })).toBe(0);
+    await settleAtClose(`/questions/${questionId}`, ruling.json().challenge);
 
     const bonds = await app.inject({ method: "GET", url: "/registry/bonds" });
     expect(bonds.statusCode).toBe(200);
@@ -4529,6 +4566,12 @@ describe.skipIf(!runDatabaseTests)("api community poll integration", () => {
     expect(await prisma.reputationEvent.findMany({ where: { sourceId: appealId } })).toEqual([
       expect.objectContaining({ account: "demo-resident", reason: "JurorService", weight: 2 })
     ]);
+    expect(await prisma.registryEvent.count({ where: { subjectId: appealBondId, eventType: "BondSettled" } })).toBe(0);
+    expect(await prisma.bond.count({ where: { questionId, status: "Escrowed" } })).toBe(3);
+    expect((await app.inject({
+      method: "POST", url: `/questions/${questionId}/challenges/${challengeId}/settle`, payload: { curator: "demo-curator" }
+    })).statusCode).toBe(409);
+    await settleAtClose(`/questions/${questionId}`, ruling.json().challenge);
     expect(await prisma.registryEvent.count({ where: { subjectId: appealBondId, eventType: "BondSettled" } })).toBe(1);
     expect(upheld.statusCode).toBe(200);
     expect(upheld.json().resolutionArtifact.value).toMatchObject({
@@ -4617,6 +4660,15 @@ describe.skipIf(!runDatabaseTests)("api community poll integration", () => {
     });
     expect(overturned.statusCode).toBe(200);
     expect(overturned.json().appeal).toMatchObject({ status: "Overturned", resolution: "Appeal accepted; restore the question to acceptance review." });
+    expect(await prisma.bond.count({ where: { questionId: overturnedQuestionId, status: "Escrowed" } })).toBe(3);
+    expect(await prisma.reputationEvent.count({ where: { sourceId: proposerAppealId, reason: "SuccessfulAppeal" } })).toBe(0);
+    const settled = await settleAtClose(`/questions/${overturnedQuestionId}`, sustained.json().challenge);
+    expect(settled.challenge).toMatchObject({ ruling: "Sustained", finalRuling: "Rejected" });
+    expect(settled.bonds).toEqual(expect.arrayContaining([
+      expect.objectContaining({ bondType: "Proposal", status: "Escrowed", slashedPc: 0, rewardPc: 20 }),
+      expect.objectContaining({ bondType: "Challenge", status: "Slashed", slashedPc: 50, rewardPc: 0 })
+    ]));
+    expect(await prisma.reputationEvent.count({ where: { sourceId: sustainedChallengeId, reason: "SuccessfulChallenge" } })).toBe(0);
     expect(await prisma.bond.findFirst({ where: { challengeAppealId: proposerAppealId } })).toMatchObject({
       status: "Refunded", refundedPc: 50, slashedPc: 0, treasuryPc: 0
     });
@@ -4781,6 +4833,13 @@ describe.skipIf(!runDatabaseTests)("api community poll integration", () => {
       expect.arrayContaining(["ResultPublished", "ResultCorrected"])
     );
 
+    expect(await prisma.bond.count({ where: { resultChallengeId, status: "Escrowed" } })).toBe(2);
+    const settled = await settleAtClose(`/polls/${pollId}/results`, resultRuling.json().resultChallenge);
+    expect(settled.resultChallenge).toMatchObject({ ruling: "Rejected", finalRuling: "Sustained" });
+    expect(settled.bonds).toEqual(expect.arrayContaining([
+      expect.objectContaining({ bondType: "Challenge", status: "Refunded", refundedPc: 50, slashedPc: 0, rewardPc: 45 }),
+      expect.objectContaining({ bondType: "Appeal", status: "Refunded", refundedPc: 50 })
+    ]));
     const appealBondTransactions = await app.inject({
       method: "GET",
       url: `/registry/protocol-transactions?subjectId=${appeal.json().appeal.appealBondId}&sourceModule=StakeManager`
@@ -4991,7 +5050,9 @@ describe.skipIf(!runDatabaseTests)("api community poll integration", () => {
     });
     expect(ruling.statusCode).toBe(200);
     expect(ruling.json().question.status).toBe("Accepted");
-
+    const blocked = await app.inject({ method: "POST", url: `/questions/${questionId}/accept`, payload: { curator: "demo-curator" } });
+    expect(blocked.statusCode).toBe(409);
+    await settleAtClose(`/questions/${questionId}`, ruling.json().challenge);
     const accept = await acceptQuestion(app, questionId);
     expect(accept.json().question.status).toBe("Open");
     expect(accept.json().poll.status).toBe("Open");

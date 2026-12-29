@@ -132,6 +132,13 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 
 ## Current Focus
 
+### 29 December · Escrow through appeal and community badges
+
+- [x] Hold disputed bonds and outcome rewards through the appeal window and every timely appeal. Record the terms at the first ruling and settle the final outcome once. Apply the rule to the API’s question and result challenges and to the live simulation’s funded question escrows.
+- [x] Show [three settlement paths](resilience.md#live-votes-and-comments) beside live voting. The quiet hour goes unappealed. The water station waits for a late verdict. The costume swap wins an early reversal and waits for the deadline. Include deadlines, settlement times, receipts and earned badges in the run record.
+- [x] Show public group roles and [evidence for badges](question-review.md#community-badges) on profiles. Record achievements as cases settle, expire group conduct findings after 90 days and exclude private participation, unresolved claims and reversed findings.
+- [x] Let a curator request settlement in the app. Block early opening or finalization. Keep already paid legacy challenges closed and preserve the original terms for new rulings.
+
 ### 29 December · Funded wallets and appeal jurors
 
 - [x] Fund 14 fresh test wallets with 150 PC each. Move bonds through two group escrows and verify the signer, receipt, token movement and balances against the registry before announcing the action.
@@ -147,8 +154,9 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 
 **Next decisions for a pilot**
 
-- [ ] Decide whether an overturned ruling should also reverse the first payout. The current API returns the appeal bond and keeps the original slash and reward. Delaying payout until appeals finish would require a closing rule.
-- [ ] Establish separately controlled jurors and custody. Define a fallback for a missing editorial reviewer, earlier appeals without a roster and cases where no eligible juror remains after filing.
+- [ ] Decide how a group can find a replacement when every eligible appeal juror withdraws. Funds currently remain locked while an appeal is unresolved. Define who can trigger settlement if curators go offline.
+- [ ] Review badge thresholds, correction requests and conduct expiry with pilot groups. Evaluate whether two completed appeals are enough evidence for the reviewer milestone.
+- [ ] Establish separately controlled jurors and custody. Define a fallback for a missing editorial reviewer and earlier appeals without a roster.
 - [ ] Validate other governance settings and design recovery from partial API and chain failures. Funded transfers currently run only on the disposable simulation chain. A mismatch stops the trial and discards its state.
 - [ ] Review consent for private participation rewards across account totals, public events, exports and protocol records. A receipt holder can currently nominate an account without that account opting into public attribution. The live trial creates no participation receipts.
 

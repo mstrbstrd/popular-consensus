@@ -6,6 +6,7 @@ import {PCToken} from "../src/PCToken.sol";
 
 interface ReviewVm {
     function prank(address sender) external;
+    function warp(uint256 timestamp) external;
     function expectRevert(bytes calldata reason) external;
     function expectEmit(bool topic1, bool topic2, bool topic3, bool data, address emitter) external;
 }
@@ -55,11 +56,21 @@ contract LiveReviewEscrowTest {
         escrow.rule(Q, true);
     }
 
+    function _deadline() private view returns (uint64 deadline) {
+        (,,, deadline,) = escrow.questions(Q);
+    }
+
+    function _appeal(address party) private {
+        _approve(party, 5 ether);
+        VM.prank(party);
+        escrow.appeal(Q);
+    }
+
     function _check(LiveReviewEscrow.Stage expected, uint256 locked, uint256 author, uint256 challenger, uint256 fees)
         private
         view
     {
-        (address owner, address opponent, LiveReviewEscrow.Stage stage) = escrow.questions(Q);
+        (address owner, address opponent, LiveReviewEscrow.Stage stage,,) = escrow.questions(Q);
         require(stage == expected, "wrong stage");
         require(owner == (expected == LiveReviewEscrow.Stage.None ? address(0) : AUTHOR), "wrong owner");
         if (expected == LiveReviewEscrow.Stage.None || expected == LiveReviewEscrow.Stage.Proposed) {
@@ -160,40 +171,84 @@ contract LiveReviewEscrowTest {
         escrow.rule(Q, false);
         VM.prank(CURATOR);
         escrow.rule(Q, false);
-        _check(LiveReviewEscrow.Stage.Rejected, 100 ether, 145 ether, 150 ether, 5 ether);
+        _check(LiveReviewEscrow.Stage.Rejected, 150 ether, 100 ether, 150 ether, 0);
         VM.expectRevert("Review: stage");
         VM.prank(CURATOR);
         escrow.rule(Q, true);
-        VM.expectRevert("Review: stage");
+        VM.expectRevert("Review: appellant");
         VM.prank(AUTHOR);
         escrow.appeal(Q);
+        VM.expectRevert("Review: stage");
+        VM.prank(CURATOR);
+        escrow.open(Q);
+        VM.expectRevert("Review: window open");
+        escrow.settle(Q);
+        VM.warp(_deadline());
+        VM.expectRevert("Review: stage");
+        VM.prank(CURATOR);
+        escrow.open(Q);
+        escrow.settle(Q);
+        _check(LiveReviewEscrow.Stage.Settled, 100 ether, 145 ether, 150 ether, 5 ether);
         VM.prank(CURATOR);
         escrow.open(Q);
         _check(LiveReviewEscrow.Stage.Open, 0, 245 ether, 150 ether, 5 ether);
     }
 
+    function testDeadlineExcludesLateAppealAndPermitsExactlyOneSettlement() public {
+        _sustain();
+        uint64 deadline = _deadline();
+        require(deadline == block.timestamp + 15 seconds, "deadline");
+        VM.warp(deadline - 1);
+        VM.expectRevert("Review: window open");
+        escrow.settle(Q);
+        _approve(AUTHOR, 5 ether);
+        VM.warp(deadline);
+        VM.expectRevert("Review: late appeal");
+        VM.prank(AUTHOR);
+        escrow.appeal(Q);
+        _check(LiveReviewEscrow.Stage.Sustained, 150 ether, 100 ether, 150 ether, 0);
+        VM.expectEmit(true, true, false, true, address(escrow));
+        emit StageChanged(Q, address(this), LiveReviewEscrow.Stage.Settled, 0);
+        escrow.settle(Q);
+        VM.expectRevert("Review: stage");
+        escrow.settle(Q);
+        VM.expectRevert("Review: stage");
+        VM.prank(CURATOR);
+        escrow.open(Q);
+        VM.expectRevert("Review: stage");
+        VM.prank(AUTHOR);
+        escrow.appeal(Q);
+        _check(LiveReviewEscrow.Stage.Settled, 0, 100 ether, 295 ether, 5 ether);
+    }
+
     function testSustainedChallengeAndPaidAppealRequireDifferentAdjudicators() public {
         _sustain();
-        _check(LiveReviewEscrow.Stage.Sustained, 0, 100 ether, 295 ether, 5 ether);
+        _check(LiveReviewEscrow.Stage.Sustained, 150 ether, 100 ether, 150 ether, 0);
         VM.expectRevert("Review: stage");
         VM.prank(CURATOR);
         escrow.open(Q);
         VM.expectRevert("Review: appellant");
         VM.prank(CHALLENGER);
         escrow.appeal(Q);
-        _approve(AUTHOR, 5 ether);
-        VM.prank(AUTHOR);
-        escrow.appeal(Q);
-        _check(LiveReviewEscrow.Stage.Appealed, 5 ether, 95 ether, 295 ether, 5 ether);
+        uint64 deadline = _deadline();
+        VM.warp(deadline - 1);
+        _appeal(AUTHOR);
+        _check(LiveReviewEscrow.Stage.Appealed, 155 ether, 95 ether, 150 ether, 0);
+        VM.warp(deadline + 1 days);
+        VM.expectRevert("Review: stage");
+        escrow.settle(Q);
+        VM.expectRevert("Review: stage");
+        VM.prank(CURATOR);
+        escrow.open(Q);
         address[4] memory excluded = [CURATOR, AUTHOR, CHALLENGER, TREASURY];
         for (uint256 i; i < excluded.length; i++) {
             VM.expectRevert("Review: appeal juror");
             VM.prank(excluded[i]);
             escrow.uphold(Q);
         }
-        _check(LiveReviewEscrow.Stage.Appealed, 5 ether, 95 ether, 295 ether, 5 ether);
+        _check(LiveReviewEscrow.Stage.Appealed, 155 ether, 95 ether, 150 ether, 0);
         VM.expectEmit(true, true, false, true, address(escrow));
-        emit StageChanged(Q, JUROR, LiveReviewEscrow.Stage.Upheld, 0);
+        emit StageChanged(Q, JUROR, LiveReviewEscrow.Stage.Upheld, 155 ether);
         VM.prank(JUROR);
         escrow.uphold(Q);
         VM.expectRevert("Review: stage");
@@ -205,26 +260,28 @@ contract LiveReviewEscrowTest {
         VM.expectRevert("Review: stage");
         VM.prank(AUTHOR);
         escrow.appeal(Q);
-        _check(LiveReviewEscrow.Stage.Upheld, 0, 95 ether, 295 ether, 10 ether);
+        require(_deadline() == deadline, "changed deadline");
+        _check(LiveReviewEscrow.Stage.Upheld, 155 ether, 95 ether, 150 ether, 0);
+        escrow.settle(Q);
+        _check(LiveReviewEscrow.Stage.Settled, 0, 95 ether, 295 ether, 10 ether);
     }
 
-    function testOverturnedAppealRefundsOnlyTheAppealBondExactlyOnce() public {
+    function testEarlyOverturnPreservesProposalAndWaitsForDeadlineBeforePayingAuthor() public {
         _sustain();
         VM.expectRevert("Review: stage");
         VM.prank(JUROR);
         escrow.overturn(Q);
-        _approve(AUTHOR, 5 ether);
-        VM.prank(AUTHOR);
-        escrow.appeal(Q);
+        uint64 deadline = _deadline();
+        _appeal(AUTHOR);
         address[4] memory excluded = [CURATOR, AUTHOR, CHALLENGER, TREASURY];
         for (uint256 i; i < excluded.length; i++) {
             VM.expectRevert("Review: appeal juror");
             VM.prank(excluded[i]);
             escrow.overturn(Q);
         }
-        _check(LiveReviewEscrow.Stage.Appealed, 5 ether, 95 ether, 295 ether, 5 ether);
+        _check(LiveReviewEscrow.Stage.Appealed, 155 ether, 95 ether, 150 ether, 0);
         VM.expectEmit(true, true, false, true, address(escrow));
-        emit StageChanged(Q, JUROR, LiveReviewEscrow.Stage.Overturned, 0);
+        emit StageChanged(Q, JUROR, LiveReviewEscrow.Stage.Overturned, 155 ether);
         VM.prank(JUROR);
         escrow.overturn(Q);
         VM.expectRevert("Review: stage");
@@ -239,7 +296,51 @@ contract LiveReviewEscrowTest {
         VM.expectRevert("Review: stage");
         VM.prank(AUTHOR);
         escrow.appeal(Q);
-        _check(LiveReviewEscrow.Stage.Overturned, 0, 100 ether, 295 ether, 5 ether);
+        require(_deadline() == deadline, "changed deadline");
+        VM.warp(deadline - 1);
+        VM.expectRevert("Review: window open");
+        escrow.settle(Q);
+        _check(LiveReviewEscrow.Stage.Overturned, 155 ether, 95 ether, 150 ether, 0);
+        VM.warp(deadline);
+        escrow.settle(Q);
+        _check(LiveReviewEscrow.Stage.Settled, 100 ether, 145 ether, 150 ether, 5 ether);
+        VM.expectRevert("Review: stage");
+        escrow.settle(Q);
+        VM.prank(CURATOR);
+        escrow.open(Q);
+        _check(LiveReviewEscrow.Stage.Open, 0, 245 ether, 150 ether, 5 ether);
+    }
+
+    function testChallengerWinsAppealOfRejectedChallenge() public {
+        _challenge();
+        VM.prank(CURATOR);
+        escrow.rule(Q, false);
+        _appeal(CHALLENGER);
+        VM.prank(JUROR);
+        escrow.overturn(Q);
+        _check(LiveReviewEscrow.Stage.Overturned, 155 ether, 100 ether, 145 ether, 0);
+        VM.warp(_deadline());
+        escrow.settle(Q);
+        VM.expectRevert("Review: stage");
+        VM.prank(CURATOR);
+        escrow.open(Q);
+        _check(LiveReviewEscrow.Stage.Settled, 0, 100 ether, 295 ether, 5 ether);
+    }
+
+    function testChallengerLosesAppealOfRejectedChallenge() public {
+        _challenge();
+        VM.prank(CURATOR);
+        escrow.rule(Q, false);
+        _appeal(CHALLENGER);
+        VM.prank(JUROR);
+        escrow.uphold(Q);
+        _check(LiveReviewEscrow.Stage.Upheld, 155 ether, 100 ether, 145 ether, 0);
+        VM.warp(_deadline());
+        escrow.settle(Q);
+        _check(LiveReviewEscrow.Stage.Settled, 100 ether, 145 ether, 145 ether, 10 ether);
+        VM.prank(CURATOR);
+        escrow.open(Q);
+        _check(LiveReviewEscrow.Stage.Open, 0, 245 ether, 145 ether, 10 ether);
     }
 
     function testUnfundedAppealCannotUseAnotherQuestionsEscrow() public {
@@ -250,12 +351,12 @@ contract LiveReviewEscrowTest {
         VM.expectRevert("PC: balance");
         VM.prank(AUTHOR);
         escrow.appeal(Q);
-        _check(LiveReviewEscrow.Stage.Sustained, 100 ether, 0, 295 ether, 5 ether);
+        _check(LiveReviewEscrow.Stage.Sustained, 250 ether, 0, 150 ether, 0);
         VM.prank(CURATOR);
         escrow.open(SECOND);
         VM.prank(AUTHOR);
         escrow.appeal(Q);
-        _check(LiveReviewEscrow.Stage.Appealed, 5 ether, 95 ether, 295 ether, 5 ether);
+        _check(LiveReviewEscrow.Stage.Appealed, 155 ether, 95 ether, 150 ether, 0);
     }
 
     function testOtherGroupCuratorHasNoAuthority() public {

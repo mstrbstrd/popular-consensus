@@ -45,7 +45,7 @@ test("the cast is distinct from voters and each moderation step has a qualified 
   const people = Array.from({ length: 300 }, (_, index) => memberName(index));
   assert.equal(new Set([...people, ...cast.map(p => p.name)]).size, 300 + cast.length);
   assert.equal(new Set(schedule.map(s => s.event.actor)).size, cast.length);
-  assert.equal(schedule.length, 36);
+  assert.equal(schedule.length, 40);
   const next = cases.map(() => 0);
   for (const [index, { caseId, step, event }] of schedule.entries()) {
     assert.equal(event.at, index);
@@ -61,7 +61,7 @@ test("the cast is distinct from voters and each moderation step has a qualified 
         assert.notEqual(event.actor, spec.steps.find(s => s.op === "Decline")?.actor);
       }
     }
-    if (["Sustained", "Rejected", "Open", "SelectJuror"].includes(event.op)) assert.equal(event.actor, group.owner);
+    if (["Sustained", "Rejected", "Open", "Settle", "SelectJuror"].includes(event.op)) assert.equal(event.actor, group.owner);
     if (["ClearConflict", "Upheld", "Overturned"].includes(event.op)) {
       assert.equal(event.actor, group.appealJuror);
       for (const party of spec.steps.filter(s => ["Submit", "Challenge", "Sustained", "BondedAppeal"].includes(s.op))) {
@@ -69,7 +69,7 @@ test("the cast is distinct from voters and each moderation step has a qualified 
       }
     }
   }
-  assert.deepEqual(cases.map(c => c.steps.at(-1)?.op), ["Open", "Open", "Uphold", "Open", "Upheld", "Overturned"]);
+  assert.deepEqual(cases.map(c => c.steps.at(-1)?.op), ["Open", "Open", "Uphold", "Open", "Settle", "Open"]);
 });
 
 test("local bond snapshots strip IDs, reject mismatched parties and reconcile the entire paid appeal", () => {
@@ -134,13 +134,15 @@ test("all notices agree with the disposable API, original transfer receipts and 
       const checked = checkedSettlement(sent, event.caseId, event.step, event.bonds, notice);
       assert.ok(checked);
       assert.deepEqual({ ...event, wallet: { ...event.wallet, block: 0, tx: !!event.wallet.tx },
-        directory: !!event.directory, evidence: !!event.evidence, ts: 0 },
+        directory: !!event.directory, evidence: !!event.evidence, ts: 0,
+        appealClosesAt: !!event.appealClosesAt, settledAt: !!event.settledAt },
       { ...wanted, wallet: { ...wanted.wallet, block: 0, tx: !!wanted.wallet.tx },
-        directory: !!wanted.directory, evidence: !!wanted.evidence, ts: 0 });
+        directory: !!wanted.directory, evidence: !!wanted.evidence, ts: 0,
+        appealClosesAt: !!wanted.appealClosesAt, settledAt: !!wanted.settledAt });
       sent.push({ ...event, ts: Date.now() });
     });
     assert.equal(sent.length, expected.length);
-    assert.equal(sent.filter(e => e.wallet.tx).length, 18);
+    assert.equal(sent.filter(e => e.wallet.tx).length, 22);
     assert.equal(sent.filter(e => e.evidence).length, 6);
     assert.equal(report().unexpected, 0);
   });

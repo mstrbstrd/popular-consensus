@@ -5,12 +5,13 @@ import { randomInt } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import {
   createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, http, isAddressEqual,
   keccak256, parseAbi, parseEventLogs, stringToHex, type Abi, type Address, type Hash, type Hex, type TransactionReceipt
 } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { cases, cast, openingPc, reviewGroups, reviewTerms } from "../../apps/web/src/feed-cast.ts";
+import { appealWindowSeconds, cases, cast, openingPc, reviewGroups, reviewTerms } from "../../apps/web/src/feed-cast.ts";
 import type { CivicBond, WalletDirectory, WalletSnapshot } from "../../apps/web/src/feed-types.ts";
 import { check, CheckFailed } from "./metrics.ts";
 
@@ -18,6 +19,7 @@ const pc = (value: number) => BigInt(value) * 10n ** 18n;
 const account = () => privateKeyToAccount(generatePrivateKey());
 const escrowAbi = parseAbi([
   "event StageChanged(bytes32 indexed question, address indexed actor, uint8 stage, uint256 held)",
+  "function questions(bytes32) view returns (address, address, uint8, uint64, bool)",
   "function held() view returns (uint256)"
 ]);
 
@@ -196,8 +198,9 @@ async function setup(origin: string, chainId: number, signal: AbortSignal): Prom
   const plans = {
     Publish: ["propose", 1, reviewTerms.proposalBondPc], Challenge: ["challenge", 2, reviewTerms.challengeBondPc],
     Sustained: ["rule", 3, 0], Rejected: ["rule", 4, 0], BondedAppeal: ["appeal", 5, reviewTerms.appealBondPc],
-    Upheld: ["uphold", 6, 0], Open: ["open", 7, 0], Overturned: ["overturn", 8, 0]
+    Upheld: ["uphold", 6, 0], Open: ["open", 7, 0], Overturned: ["overturn", 8, 0], Settle: ["settle", 9, 0]
   } as const;
+  const deadlines = new Map<number, bigint>();
   let next = 0;
   async function step(caseId: number, index: number, run: ReadLedger) {
     signal.throwIfAborted();
@@ -213,6 +216,19 @@ async function setup(origin: string, chainId: number, signal: AbortSignal): Prom
     const signer = op === "Publish" ? item.steps[0].actor : event.actor;
     const actor = actors[signer];
     const question = keccak256(stringToHex("live-review/" + caseId + "/" + item.title));
+    if (op === "Settle") {
+      // Anvil mines on demand. Wait for the contract's own deadline and
+      // refresh a stale head with an empty block, never by advancing its clock.
+      const deadline = deadlines.get(caseId);
+      check(deadline, "wallet-no-ruling");
+      if ((await reader.getBlock()).timestamp < deadline) {
+        const remaining = Number(deadline) * 1000 - Date.now();
+        check(remaining <= (appealWindowSeconds + 1) * 1000, "wallet-clock");
+        if (remaining >= 0) await pause(remaining + 25, undefined, { signal });
+        await test.mine({ blocks: 1 });
+        check((await reader.getBlock()).timestamp >= deadline, "wallet-window-open");
+      }
+    }
     async function execute() {
       check(plan, "wallet-operation");
       const [functionName, stage, stake] = plan;
@@ -232,6 +248,16 @@ async function setup(origin: string, chainId: number, signal: AbortSignal): Prom
       const events = parseEventLogs({ logs: tx.logs.filter(l => isAddressEqual(l.address, address)), abi: escrowAbi });
       check(events.length === 1 && events[0].args.question === question && events[0].args.stage === stage &&
         isAddressEqual(events[0].args.actor, actor.address), "wallet-stage");
+      if (functionName === "rule") {
+        const [block, state] = await Promise.all([
+          reader.getBlock({ blockNumber: tx.blockNumber }),
+          reader.readContract({ address, abi: escrowAbi, functionName: "questions", args: [question], blockNumber: tx.blockNumber })
+        ]);
+        const [, , recordedStage, deadline, sustained] = state;
+        check(recordedStage === stage && sustained === (op === "Sustained") &&
+          deadline === block.timestamp + BigInt(appealWindowSeconds), "wallet-deadline");
+        deadlines.set(caseId, deadline);
+      }
       return { tx, held: events[0].args.held };
     }
     // Lock the payer's tokens before submitting a bonded API action. For
@@ -241,6 +267,9 @@ async function setup(origin: string, chainId: number, signal: AbortSignal): Prom
     signal.throwIfAborted();
     positions.set(caseId, { group, bonds: bonds.map(b => ({ ...b })) });
     const expected = ledger();
+    if (plan && !plan[2] && op !== "Settle" && op !== "Open") {
+      check(expected.every((amount, i) => amount === previous[i]), "wallet-early-payout");
+    }
     if (plan && !action) action = await execute();
     const tx = action?.tx;
     const delta = holders.map(() => 0n);

@@ -3,6 +3,7 @@
 import { readSubmission, submissionRequest, type DemoSubmissionStatus } from "./demo-submission";
 import { DemoBallot, DemoVoteNotice, resultActionError, resultActionHint, useDemoDeadline } from "./DemoBallot";
 import { HelpRequest } from "./HelpRequest";
+import { SettlementPanel, type ReviewChallenge, awaitingSettlement } from "./SettlementPanel";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import {
   BuiltInAnswerSchemas,
@@ -117,13 +118,6 @@ type DiscussionView = {
   posts: DiscussionPost[];
 };
 
-type ResultChallenge = {
-  id: string;
-  reasonCode: string;
-  ruling: string;
-  challenger: string;
-};
-
 type Question = {
   communityId?: string | null;
   resultMode?: "PeopleVote" | "CommunitiesSignal" | "ShowBoth";
@@ -148,9 +142,9 @@ type Question = {
     id: string;
     status: string;
     result?: { turnout: number; resultArtifactHash: string; finalStatus?: string } | null;
-    resultChallenges?: ResultChallenge[];
+    resultChallenges?: ReviewChallenge[];
   } | null;
-  challenges: Array<{ id: string; reasonCode: string; ruling: string; challenger: string }>;
+  challenges: ReviewChallenge[];
 };
 
 type FeedMode = "home" | "open" | "review" | "results";
@@ -382,6 +376,7 @@ export function CommunityDemo() {
   const canLoadResult = Boolean(selected?.poll?.result) || pollStatus === "ResultPublished";
   const activeCommunityIsPrivate = selectedCommunity?.visibility === "Private";
   const pendingChallenge = selected?.challenges?.find((challenge) => challenge.ruling === "Pending") ?? null;
+  const heldChallenge = selected?.challenges?.find(awaitingSettlement);
   const pollCommunity = communities.find((community) => community.id === (selected?.communityId ?? selected?.community?.id));
   const activeUserRole = pollCommunity?.activeUserRole ?? null;
   const canCurateSelectedCommunity = activeUserRole === "Owner" || activeUserRole === "Moderator";
@@ -390,17 +385,21 @@ export function CommunityDemo() {
   const activeUserIsProposer = Boolean(selected && activeUser?.id === selected.proposer);
   const activeUserIsChallenger = Boolean(pendingChallenge && activeUser?.id === pendingChallenge.challenger);
   const pendingResultChallenge = selected?.poll?.resultChallenges?.find((challenge) => challenge.ruling === "Pending") ?? null;
-  const canFinalizeResult = Boolean(
-    selected?.poll?.result &&
-      !pendingResultChallenge &&
-      ["Published", "Corrected"].includes(selected.poll.result.finalStatus ?? "Published") &&
-      canCurateSelectedCommunity
+  const heldResultChallenge = selected?.poll?.resultChallenges?.find(awaitingSettlement);
+  const resultReady = Boolean(
+    selected?.poll?.result && !pendingResultChallenge && !heldResultChallenge &&
+      ["Published", "Corrected"].includes(selected.poll.result.finalStatus ?? "Published")
   );
+  const canFinalizeResult = resultReady && canCurateSelectedCommunity;
+  const canRuleResultChallenge = pendingResultChallenge && canCurateSelectedCommunity &&
+    !activeUserIsProposer && activeUser?.id !== pendingResultChallenge.challenger;
   const visibleDiscussionViews = discussionViews.length ? discussionViews : buildDiscussionViews(discussion);
   const activeDiscussionPanel = visibleDiscussionViews.find((view) => view.key === activeDiscussionView) ?? visibleDiscussionViews[0];
   const activeDiscussionPosts = activeDiscussionPanel?.posts ?? [];
-  const canChallengeQuestion = Boolean(selected && activeUser && !activeUserIsProposer && ["Submitted", "Challenged", "Accepted"].includes(selected.status));
-  const canAmendQuestion = Boolean(selected && activeUser?.id === selected.proposer && ["Submitted", "Challenged", "Amendment"].includes(selected.status));
+  const canChallengeQuestion = Boolean(selected && activeUser && !activeUserIsProposer && !pendingChallenge &&
+    !heldChallenge && ["Submitted", "Accepted"].includes(selected.status));
+  const canAmendQuestion = Boolean(selected && !heldChallenge && activeUserIsProposer &&
+    ["Submitted", "Challenged", "Amendment"].includes(selected.status));
   const canAcceptQuestion = Boolean(
     selected?.poll &&
       activeUser &&
@@ -408,13 +407,17 @@ export function CommunityDemo() {
       !activeUserIsProposer &&
       pollStatus === "Configured" &&
       ["Submitted", "Accepted"].includes(selected.status) &&
-      !pendingChallenge
+      !pendingChallenge && !heldChallenge && !deadlinePassed
   );
   const canRuleChallenge = Boolean(pendingChallenge && activeUser && canCurateSelectedCommunity && !activeUserIsProposer && !activeUserIsChallenger);
   const canProposeQuestion = Boolean(
     activeUser && selectedCommunity && (selectedCommunity.visibility === "Public" || selectedCommunity.isMember)
   );
-  const lifecycle = isPollOpen && deadlinePassed
+  const lifecycle = heldChallenge || heldResultChallenge
+    ? { label: "Bonds in escrow", body: heldChallenge
+        ? "Voting must wait until a guide settles the question flag."
+        : "A guide must settle the result flag before saving the final record." }
+    : isPollOpen && deadlinePassed
     ? { label: "Deadline passed", body: "The server checks when votes arrive. A guide still needs to close voting before counting." }
     : lifecycleSummary(selected, pollStatus, pendingChallenge);
   const challengeDisabledReason = selected
@@ -422,6 +425,8 @@ export function CommunityDemo() {
       ? "Choose an account before flagging a question."
       : activeUserIsProposer
       ? "The asker cannot flag their own question."
+      : pendingChallenge || heldChallenge
+      ? "Finish reviewing the current flag and settle its bonds first."
       : canChallengeQuestion
       ? ""
       : "Flags are only available before voting opens or after a flag is cleared."
@@ -437,6 +442,10 @@ export function CommunityDemo() {
       ? "This question does not have voting set up."
       : pendingChallenge
       ? "Resolve the open flag before voting starts."
+      : heldChallenge
+      ? "Settle the flag before opening voting."
+      : deadlinePassed
+      ? "The voting deadline has passed."
       : pollStatus !== "Configured"
       ? "Voting must be ready and still closed."
       : ["Submitted", "Accepted"].includes(selected.status)
@@ -489,7 +498,7 @@ export function CommunityDemo() {
         : ""
       : "Choose one community before asking."
     : "Choose or create an account before asking.";
-  const reviewHint = pendingChallenge
+  const reviewHint = heldChallenge ? "" : pendingChallenge
     ? "Open flag must be resolved or clarified before voting starts."
     : acceptDisabledReason || challengeDisabledReason || amendDisabledReason;
 
@@ -814,13 +823,19 @@ export function CommunityDemo() {
             : "The question is sent back for the asker to clarify."
       })
     });
-    setMessage(
-      ruling === "Sustained"
-        ? "Flag kept. Question closed and demo stake settled."
-        : ruling === "Rejected"
-        ? "Flag cleared. Question is ready for voting."
-        : "Flag sent back. The asker can clarify and resubmit."
-    );
+    const decision = ruling === "Sustained" ? "Flag kept" : ruling === "Rejected" ? "Flag cleared" : "Flag sent back";
+    setMessage(`${decision}. Bonds remain in escrow during review.`);
+    await refreshAll(selectedCommunity?.id, activeUser.id, selected.id);
+  }
+
+  async function settleFlag(kind: "question" | "result") {
+    const challenge = kind === "result" ? heldResultChallenge : heldChallenge;
+    if (!selected?.poll || !activeUser || !challenge || !canCurateSelectedCommunity) return;
+    const target = kind === "result" ? `/polls/${selected.poll.id}/results` : `/questions/${selected.id}`;
+    await call(`${target}/challenges/${challenge.id}/settle`, {
+      method: "POST", body: JSON.stringify({ curator: activeUser.id })
+    });
+    setMessage(kind === "result" ? "Result flag settled." : "Question flag settled.");
     await refreshAll(selectedCommunity?.id, activeUser.id, selected.id);
   }
 
@@ -927,8 +942,8 @@ export function CommunityDemo() {
         juror: activeUser.id,
         resolution:
           ruling === "Sustained"
-        ? "Privacy review kept; corrected notes are added before the result is final."
-            : "Privacy review rejected; result can proceed to finalization."
+            ? "The privacy flag stands. Corrected notes are attached to the receipt."
+            : "The privacy flag is cleared. The receipt stands pending appeal."
       })
     });
     setMessage(ruling === "Sustained" ? "Result flag kept and receipt corrected." : "Result flag cleared.");
@@ -1536,6 +1551,8 @@ export function CommunityDemo() {
                 </button>
               </div>
               {reviewHint ? <small className="action-hint">{reviewHint}</small> : null}
+              <SettlementPanel challenge={heldChallenge} canSettle={canCurateSelectedCommunity}
+                pending={actionPending} onSettle={() => void runAction(() => settleFlag("question"))} />
             </section>
 
             <section className="action-group">
@@ -1595,20 +1612,20 @@ export function CommunityDemo() {
               <div className="actions">
                 <button
                   onClick={() => void runAction(challengeResult)}
-                  disabled={!selected?.poll?.result || Boolean(pendingResultChallenge) || actionPending}
+                  disabled={!resultReady || !activeUser || actionPending}
                   title={!selected?.poll?.result ? "Publish a result before flagging it." : undefined}
                 >
                   <IconLabel icon={Flag}>Flag result</IconLabel>
                 </button>
                 <button
                   onClick={() => void runAction(() => ruleResultChallenge("Rejected"))}
-                  disabled={!pendingResultChallenge || !canCurateSelectedCommunity || actionPending}
+                  disabled={!canRuleResultChallenge || actionPending}
                 >
                   <IconLabel icon={CheckCircle2}>Clear result flag</IconLabel>
                 </button>
                 <button
                   onClick={() => void runAction(() => ruleResultChallenge("Sustained"))}
-                  disabled={!pendingResultChallenge || !canCurateSelectedCommunity || actionPending}
+                  disabled={!canRuleResultChallenge || actionPending}
                 >
                   <IconLabel icon={ShieldCheck}>Keep result flag</IconLabel>
                 </button>
@@ -1620,6 +1637,8 @@ export function CommunityDemo() {
                 </button>
               </div>
               {pendingResultChallenge ? <small className="action-hint">Result flag open: {pendingResultChallenge.reasonCode}</small> : null}
+              <SettlementPanel result challenge={heldResultChallenge} canSettle={canCurateSelectedCommunity}
+                pending={actionPending} onSettle={() => void runAction(() => settleFlag("result"))} />
             </section>
 
             {selectedCommunity ? (
@@ -1693,7 +1712,8 @@ export function CommunityDemo() {
               {selected?.challenges?.length ? (
                 selected.challenges.map((challenge) => (
                   <p key={challenge.id}>
-                    {challenge.reasonCode}: {challenge.ruling}
+                    {challenge.reasonCode} · {challenge.finalRuling ?? challenge.ruling}
+                    {challenge.settledAt ? " · Settled" : awaitingSettlement(challenge) ? " · In escrow" : ""}
                   </p>
                 ))
               ) : (

@@ -1,6 +1,7 @@
 // Disposable local load sandbox. Never reads a caller's database/API URL or
 // starts, resets, seeds or stops an existing PostgreSQL cluster.
 import { spawn, fork, type ChildProcess } from "node:child_process";
+import { appealWindowSeconds } from "../../apps/web/src/feed-cast.ts";
 import { randomBytes } from "node:crypto";
 import { access, chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
@@ -188,6 +189,7 @@ export async function withSandbox<T>(
         cwd: directory, detached: true, execArgv: ["--import", require.resolve("tsx")], stdio: ["ignore", "ignore", "ignore", "ipc"],
         env: { ...env, DATABASE_URL: databaseUrl, ARTIFACT_DIR: artifacts, NODE_ENV: "test", PC_DEV_MODE: "true", PC_DEMO_MODE: "true",
           PC_REQUIRE_AUTH: "false", PC_SECURE_AUTH_COOKIES: "false", PC_LOCAL_DEPLOYMENT_FILE: join(directory, "no-deployment.json"),
+          PC_BOND_APPEAL_WINDOW_SECONDS: String(appealWindowSeconds),
           PC_AUTH_ORIGINS: frontendOrigin ?? "", PC_CROWD_SANDBOX: "true", PC_CROWD_API_PORT: String(apiPort) }
       });
       api = child;

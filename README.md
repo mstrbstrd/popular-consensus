@@ -160,7 +160,9 @@ can uphold it or reopen the draft for a fresh decision.
 For bonded appeals, owners can appoint standing jurors under **Group settings**.
 Appointments must precede the challenge. The original juror and parties
 cannot decide the appeal. Without an eligible reviewer the API declines
-the filing before taking a bond.
+the filing before taking a bond. The first ruling starts an appeal window
+of one hour by default. After it closes and every appeal has a decision,
+a curator can settle the final ruling under **Actions**.
 [Try all three roles](http://127.0.0.1:3000/moderation?practice=1) without an
 account, or see [how group review works](docs/question-review.md).
 
@@ -169,10 +171,12 @@ account, or see [how group review works](docs/question-review.md).
 In [Questions](http://127.0.0.1:3000/feed?live=1), select **Start live feed**
 to watch 300 fictional neighbours vote on three polls and post 54 comments.
 Alongside them, 14 people take six new questions through two groups. Follow
-a question in **Moderation**, compare both rulings under **Appeals**, inspect
+a question in **Moderation**, watch the 15-second escrow countdown in **Appeals**, inspect
 test token transfers in **Wallets**, match the totals in **PC ledger** or
-open a profile under **People**. **Save record** downloads local transaction
-references and balance history. Each trial runs a separate Anvil chain
+open a profile under **People**. Look for Mira’s reviewer milestone and
+Inez’s appeal win. Each badge explains what happened and which public group
+granted a role. **Save record** downloads local transaction references,
+deadlines, badges and balance history. Each trial runs a separate Anvil chain
 with funded test wallets. It never connects to a personal wallet.
 Select the vote count to see participants or the comment count to read the
 thread as new comments arrive. This [two-minute exercise](docs/resilience.md#live-votes-and-comments)

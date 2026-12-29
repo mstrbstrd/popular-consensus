@@ -77,3 +77,19 @@
   .trial-jurors button { font-size: 13px; }
   .trial-appeal, .trial-recent { padding: 12px; }
 }
+
+.trial-hold {
+  display: flex;
+  gap: 9px;
+  align-items: flex-start;
+  background: #fff6de;
+  color: #7b4a04;
+  border-radius: 12px;
+  padding: 11px 13px;
+  font-variant-numeric: tabular-nums;
+}
+.trial-hold[data-paid=true] { background: #e1f8ee; color: #11583e; }
+.trial-hold svg { flex: none; margin-top: 2px; }
+.trial-hold div { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 3px 10px; justify-content: space-between; }
+.trial-hold span { font-weight: 650; font-size: 13px; }
+.trial-hold small { width: 100%; color: inherit; }

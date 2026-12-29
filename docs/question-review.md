@@ -78,8 +78,8 @@ For a question or result challenge, the API requires a standing appointment
 that predates the challenge. It excludes the first juror, parties and
 anyone who declared a conflict. A curator can request only the earliest
 eligible appointment, with a user ID tie break. The assigned juror must
-disclose conflicts before ruling. The server checks eligibility again at
-settlement. Revoking an appointment withdraws its pending assignments.
+disclose conflicts before ruling. The server checks eligibility again when
+the juror records the appeal decision. Revoking an appointment withdraws its pending assignments.
 
 If no eligible juror exists, a new bonded filing fails with HTTP 409
 before the API takes the bond. Later appointments cannot hear earlier
@@ -91,3 +91,61 @@ establish separate real-world control of these identities.
 The launcher uses a development API that supports fictional accounts without
 credentials. Use fictional data. Registered accounts need a valid session
 for review. The separate practice role selector does not grant account access.
+
+## When a challenge pays
+
+For a new question or result challenge, the first ruling records the
+governance terms, ruling time and appeal deadline together. The group’s
+`challengeWindowHours` sets this interval, one hour by default. The
+`resultChallengeWindowHours` setting covers the earlier period for filing
+a result challenge. The live feed demonstration uses a separate 15-second
+appeal window. An appeal must reach the server **before** the deadline.
+
+A timely appeal can extend a hold past the deadline. A fast verdict cannot
+shorten it. Once the deadline has passed and every appeal is resolved,
+a curator can open **Actions** and choose **Settle question bonds** or
+**Settle result bonds**. In **Try demo** the controls appear alongside
+the flag actions. A recorded ruling can change the displayed question
+status while payout is still blocked. Opening the vote or finalizing a
+result requires settlement first.
+
+| Request | Effect |
+| --- | --- |
+| `POST /questions/:questionId/challenges/:challengeId/settle` | Settle a question challenge and all its appeal deposits |
+| `POST /polls/:pollId/results/challenges/:challengeId/settle` | Settle a result challenge and all its appeal deposits |
+
+Supply the curator’s account ID in the `curator` field. The API derives the
+outcome and amounts. It rejects a second settlement, premature settlement
+or a filing after the deadline. For a rejected question challenge the
+author’s proposal deposit normally stays held until voting opens. If
+the voting period expired before settlement, the principal returns then.
+Juror service points are recorded on the decision. Outcome points and
+financial rewards wait for settlement.
+
+The ordinary app records ledger changes. Funded transfers run only on the
+disposable simulation chain for question challenges. Previously paid
+rulings have no appeal deadline and cannot be paid twice. For an appeal
+already pending at upgrade, the old payout stands and the appeal verdict
+settles only its own bond.
+
+## Community badges
+
+Open a public profile, your account, or **People** in the live feed. The
+profile shows current appointments separately for each public group. A
+person can be an admin in one group and an appeal juror in another. Role
+badges reflect direct active memberships. Revoking a role removes its badge.
+
+| Badge | Evidence |
+| --- | --- |
+| Poll author / Regular author | One / three public questions opened for voting |
+| Challenge won / Appeal won | A successful settlement in a public case |
+| Jury service / Trusted reviewer | One / two settled appeals decided as an independent juror |
+| Disclosure challenge upheld / Proposal challenge upheld | A final finding against the author’s public proposal in that group within 90 days |
+| Repeated findings | At least two such findings in the same group within 90 days |
+
+A badge describes a record of activity. It cannot grant permissions or
+change voting power. Each conduct finding expires independently. The count
+falls as findings age out. Pending and overturned findings, free editorial
+decisions, private groups, restricted questions and ballot activity are
+excluded. Profile badges are calculated from the current public record.
+The demonstration’s record captures badges as of the last recorded action.

@@ -43,6 +43,9 @@ export type CivicEvent = {
   /** Absolute points for the full review cast, indexed by account. */
   reputation: number[];
   wallet: WalletSnapshot;
+  /** Server timestamps (ms) only on the first ruling and settlement respectively. */
+  appealClosesAt?: number;
+  settledAt?: number;
   /** Announced once at the first successful funding check. */
   directory?: WalletDirectory;
   /** Selection, disclosure or ruling artifact for the corresponding appeal step. */

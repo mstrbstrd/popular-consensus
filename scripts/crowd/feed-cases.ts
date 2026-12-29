@@ -1,8 +1,10 @@
 // The feed is a spectator of a disposable local API. It never takes an actor,
 // question, amount or ruling from a browser. Only local test wallets sign.
 import { setTimeout as pause } from "node:timers/promises";
-import { cases, cast, reviewGroups, reviewTerms as rules, type CaseStep } from "../../apps/web/src/feed-cast.ts";
+import { isDeepStrictEqual } from "node:util";
+import { appealWindowSeconds, cases, cast, reviewGroups, reviewIntervalMs, reviewTerms as rules, type CaseStep } from "../../apps/web/src/feed-cast.ts";
 import type { CivicBond as Bond, CivicEvent } from "../../apps/web/src/feed-types.ts";
+import { liveProfileBadges } from "../../apps/web/src/live-profile-badges.ts";
 import { check } from "./metrics.ts";
 import { withFeedWallets } from "./feed-wallets.ts";
 import type { Request } from "./poll.ts";
@@ -11,6 +13,7 @@ export type CivicNotice = Omit<CivicEvent, "ts"> & { kind: "civic" };
 type Records = {
   submissionId?: string; questionId?: string; challengeId?: string; appealId?: string;
   assignmentId?: string; selection?: string; disclosure?: string; ruling?: string;
+  appealClosesAt?: number; settledAt?: number; openedAt?: number;
 };
 type Setup = { users: string[]; groups: Map<string, string>; credentialSchemaId: string };
 
@@ -138,6 +141,9 @@ async function perform(call: Request, setup: Setup, refs: Records, caseId: numbe
       const saved = await call("ruling", challenge() + "/ruling", { juror: actor, ruling: op, resolution: detail });
       check(saved.challenge?.id === refs.challengeId && saved.challenge.ruling === op && saved.question?.id === refs.questionId &&
         saved.question.status === (op === "Sustained" ? "Rejected" : "Accepted"), "civic-ruling");
+      refs.appealClosesAt = Date.parse(saved.challenge.appealClosesAt);
+      check(refs.appealClosesAt - Date.parse(saved.challenge.ruledAt) === appealWindowSeconds * 1000 &&
+        !saved.challenge.settledAt, "civic-deadline");
       break;
     }
     case "BondedAppeal": {
@@ -189,9 +195,20 @@ async function perform(call: Request, setup: Setup, refs: Records, caseId: numbe
       refs.ruling = id(resolutionArtifact.hash);
       break;
     }
+    case "Settle": {
+      const saved = await call("settle", challenge() + "/settle", { curator: actor });
+      const sustained = spec.steps.some(s => s.op === "Sustained") !== spec.steps.some(s => s.op === "Overturned");
+      refs.settledAt = Date.parse(saved.challenge?.settledAt);
+      check(saved.challenge?.id === refs.challengeId && saved.challenge.finalRuling === (sustained ? "Sustained" : "Rejected") &&
+        Date.parse(saved.challenge.appealClosesAt) === refs.appealClosesAt && refs.settledAt >= refs.appealClosesAt! &&
+        refs.settledAt <= Date.now(), "civic-settlement");
+      break;
+    }
     case "Open": {
       const saved = await call("accept", question() + "/accept", { curator: actor });
       check(saved.question?.id === refs.questionId && saved.question.status === "Open" && saved.poll?.status === "Open", "civic-open");
+      refs.openedAt = Date.parse(saved.question.opensAt);
+      check(Number.isSafeInteger(refs.openedAt), "civic-open-time");
       break;
     }
   }
@@ -240,15 +257,34 @@ export function checkLedger(totals: any, bonds: Bond[], users: string[], final: 
 export const schedule = cases.flatMap(({ steps }, caseId) => steps.map((event, step) => ({ caseId, step, event })))
   .sort((a, b) => a.event.at - b.event.at);
 
+// Compare the read model from persisted public records to the spectator's
+// projection. Only this worker sees the matching account and group IDs.
+async function verifyProfileBadges(call: Request, setup: Setup, events: CivicEvent[]) {
+  for (const [account, userId] of setup.users.entries()) {
+    const { profile, badges } = await call("badges", "/profiles/resolve?userId=" + encodeURIComponent(userId));
+    const expected = liveProfileBadges(events, account).map(badge => badge.group
+      ? { ...badge, group: { ...badge.group, id: id(setup.groups.get(badge.group.name)) } }
+      : badge);
+    check(profile?.id === userId && isDeepStrictEqual(badges, expected), "civic-badges");
+  }
+}
+
 export async function runCases(call: Request, credentialSchemaId: string, start: number, signal: AbortSignal,
   send: (notice: CivicNotice) => Promise<void>) {
   const setup = await prepare(call, credentialSchemaId);
   const refs = cases.map((): Records => ({}));
   const expected = cast.map(() => 0);
+  const events: CivicEvent[] = [];
   await withFeedWallets(signal, async wallets => {
     for (const { caseId, step, event } of schedule) {
-      await pause(Math.max(0, start + event.at * 2900 - performance.now()), undefined, { signal });
+      await pause(Math.max(0, start + event.at * reviewIntervalMs - performance.now()), undefined, { signal });
       const record = refs[caseId], spec = cases[caseId];
+      if (event.op === "Settle") {
+        check(record.appealClosesAt, "civic-missing-deadline");
+        while (Date.now() < record.appealClosesAt) {
+          await pause(record.appealClosesAt - Date.now(), undefined, { signal });
+        }
+      }
       let reputation: number[] = [];
       const { bonds, wallet } = await wallets.step(caseId, step, async () => {
         await perform(call, setup, record, caseId, step);
@@ -265,8 +301,14 @@ export async function runCases(call: Request, credentialSchemaId: string, start:
           checkLedger(ledger.totals, bonds, setup.users, step === spec.steps.length - 1);
         }
         if (["Sustained", "Rejected", "Open", "Upheld", "Overturned"].includes(event.op)) expected[event.actor] += rules.jurorRewardWeight;
-        if (event.op === "Sustained") expected[bonds.find(b => b.type === "Challenge")!.account] += rules.successfulChallengeReputation;
-        if (event.op === "Overturned") expected[spec.steps[0].actor] += rules.acceptedAmendmentReputation;
+        if (event.op === "Settle") {
+          const challenge = bonds.find(b => b.type === "Challenge")!;
+          if (challenge.reward) expected[challenge.account] += rules.successfulChallengeReputation;
+          const appeal = bonds.find(b => b.type === "Appeal");
+          if (appeal?.refunded) expected[appeal.account] += rules.acceptedAmendmentReputation;
+        } else if (record.appealClosesAt && !record.settledAt) {
+          check(bonds.every(b => !b.refunded && !b.slashed && !b.reward && !b.treasury), "civic-early-payment");
+        }
         reputation = setup.users.map((account, index) => {
           const profile = users.find((u: any) => u.id === account);
           check(profile?.displayName === cast[index].name && profile.reputation === expected[index] &&
@@ -277,8 +319,14 @@ export async function runCases(call: Request, credentialSchemaId: string, start:
       });
       const evidence = event.op === "SelectJuror" ? record.selection : event.op === "ClearConflict" ? record.disclosure :
         event.op === "Upheld" || event.op === "Overturned" ? record.ruling : undefined;
-      await send({ kind: "civic", caseId, step, bonds, reputation, wallet,
-        ...(event.at === 0 && { directory: wallets.info }), ...(evidence && { evidence }) });
+      const notice: CivicNotice = { kind: "civic", caseId, step, bonds, reputation, wallet,
+        ...(["Sustained", "Rejected"].includes(event.op) && { appealClosesAt: record.appealClosesAt }),
+        ...(event.op === "Settle" && { settledAt: record.settledAt }),
+        ...(event.at === 0 && { directory: wallets.info }), ...(evidence && { evidence }) };
+      // Poll author badges use the API opening instant, before network delivery.
+      events.push({ ...notice, ts: record.openedAt ?? Date.now() });
+      if (events.length === schedule.length) await verifyProfileBadges(call, setup, events);
+      await send(notice);
     }
   });
 }

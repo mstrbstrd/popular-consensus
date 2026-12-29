@@ -58,23 +58,27 @@ has processed the action and the worker has checked the stored records.
 | Pond bench | Approval, a proposal bond and a refund when the poll opens |
 | Dinosaur parade | Suggested redirect, author consent and a new group’s review |
 | Dog treats | A sales pitch, a decline and a free appeal that fails |
-| Quiet hour | A decline overturned by another moderator, a fresh approval and a failed challenge |
-| Water station | A successful sponsorship challenge and a failed bonded appeal |
-| Costume swap | A duplicate claim and a successful bonded appeal that restores the proposal to acceptance review |
+| Quiet hour | Nell’s challenge fails. No appeal arrives. Sana earns 45 PC after the deadline. |
+| Water station | The deadline passes with 155 PC still held. Mira upholds the disclosure finding. Dion earns 95 PC at settlement. |
+| Costume swap | Mira overturns a duplicate claim early. All 155 PC stay held through the deadline. Inez recovers 5 PC and earns 45 PC, then gets her 100 PC back when voting opens. |
 
 **Moderation** follows the latest action. Use **Follow this question** or
 the question selector to keep one history open. Click **Follow live** to
 resume. **Reviews** in the activity list filters out votes and comments.
-The three reviewed proposals that open are separate from the three polls
+The four reviewed proposals that open are separate from the three polls
 used to check the 300 votes. Unpublished drafts in this view are fictional.
 The group queue limits access to authors and eligible reviewers.
 
-**Appeals** follows the two bonded cases. Park Council's Jo and Festival
+**Appeals** shows each first ruling, the countdown and the reason funds are
+still held. The isolated API and test contracts use 15-second windows.
+The worker waits for both clocks. The API requires the deadline to pass and
+every timely appeal to have a verdict. Park Council's Jo and Festival
 Crew's Sam rule on the challenges. Each forwards the appeal to the first
 eligible member of the group's standing roster. Mira was appointed before
 either challenge. The API records her conflict disclosure, checks the
 assignment and excludes the original juror and parties. Mira signs both
-appeal settlements from a separate test wallet. In the rehearsal a single
+verdicts from a separate test wallet. The group owners submit separate
+settlement transactions with fixed recipients. In the rehearsal a single
 process controls all identities. [Group settings](question-review.md#standing-appeal-jurors)
 describe appointments, eligibility and recusal.
 
@@ -85,12 +89,13 @@ the payer's balance and an exact allowance. The worker takes the deposit
 before submitting the bonded action to the API. Payouts follow the checked
 API decision. At each step it checks the signer, escrow stage, transfer
 events, wallet balances, treasury and escrow holdings against the registry.
-The completed trial has 18 escrow transactions, 2,080 PC in participant
+The completed trial has 22 escrow transactions, 2,080 PC in participant
 wallets, 20 PC in the treasury and no outstanding deposits.
 
 **Save record** downloads the current trial's public wallet addresses,
-transaction references, signer indexes, balance snapshots and decision
-artifact hashes as JSON. The actors array gives the order for the balance
+transaction references, signer indexes, balance snapshots, appeal deadlines,
+settlement times, profile badges and decision artifact hashes as JSON.
+The actors array gives the order for the balance
 and reputation arrays, signer indexes and bond owners. Each event's bonds
 describe that question only. Approval and initial funding transactions
 are checked during setup or deposit and omitted from this record. Private
@@ -105,20 +110,21 @@ set a 100 PC proposal bond, 50 PC challenge bond and 5 PC appeal bond.
 For this trial each losing bond sends 5 PC to the treasury. A successful
 challenger receives 95 PC, a proposer facing a failed challenge receives
 45 PC and a failed bonded appeal pays only the fee. These terms leave
-the app’s defaults unchanged. The original challenge pays out immediately.
-When Mira overturns the duplicate ruling, Inez receives her 5 PC appeal
-bond back and the proposal returns to acceptance review. The first 100 PC
-slash and the earlier challenger reward remain settled, as in the API.
+the app’s defaults unchanged. At the first ruling, the proposal and
+challenge deposits stay locked. A juror verdict moves no funds. Only
+the final outcome pays. Nell loses both challenges and receives no reward.
 
 | Posted | Returned | Slashed | Rewards from slashes | Treasury from slashes | Still held |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 660 PC | 405 PC | 255 PC | 235 PC | 20 PC | 0 PC |
+| 660 PC | 455 PC | 205 PC | 185 PC | 20 PC | 0 PC |
 
 **People** shows the 14 profiles. Reputation starts at zero. The worker
-compares stored totals to reputation events. Dion and Nell earn 5 points
-each for their initial wins. Jo earns 8 and Sam earns 4. Mira earns 4 for
-deciding the appeals and Inez earns 2 for winning hers. Points stay with
-the account and do not affect voting weight.
+compares stored totals to reputation events. Dion earns 5 points at settlement.
+Jo earns 8 and Sam earns 6. Mira earns 4 for deciding the appeals and Inez
+earns 2 for winning hers. Open Mira’s profile after both cases settle for
+**Trusted reviewer** and her two group appointments. Compare Rex’s dated
+disclosure finding with Inez’s successful appeal. [Community badges](question-review.md#community-badges)
+and points have no effect on voting weight.
 
 For the focused tests, install Foundry and the local PostgreSQL tools used
 by the crowd setup. Run from the repository root.
@@ -144,7 +150,7 @@ recovers missed events on return. Individual answers and voting credentials
 stay off this stream. After closing, the worker compares each poll's tally
 and acceptance history with the submitted votes and checks the published
 comments against their authors and text. Each review position must agree
-with the question’s treasury ledger and all 36 actions must complete.
+with the question’s treasury ledger and all 40 actions must complete.
 All three results appear together
 after the checks and cleanup succeed. The demo operator can still read votes.
 Fictional public participation leaves the visibility rules for real users

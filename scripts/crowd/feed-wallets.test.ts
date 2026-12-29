@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cases, cast, openingPc, reviewGroups } from "../../apps/web/src/feed-cast.ts";
+import { appealWindowSeconds, cases, cast, openingPc, reviewGroups } from "../../apps/web/src/feed-cast.ts";
+import type { WalletSnapshot } from "../../apps/web/src/feed-types.ts";
 import { civicFixture } from "../../e2e/fixtures/feed-fixture.ts";
 import { withFeedWallets } from "./feed-wallets.ts";
 
@@ -26,10 +27,14 @@ test("real PC transfers match every balance, group escrow, juror and appeal outc
 
     const receipts = new Set<string>();
     const appeals = new Set<string>();
+    const rulings = new Map<number, number>();
+    const settlements = new Set<number>();
+    let previous: WalletSnapshot | undefined;
     let block = 0;
     for (const event of civicFixture()) {
       const { caseId, step: index, wallet: expected } = event;
       const item = cases[caseId], current = item.steps[index];
+      const started = Date.now();
       const { wallet } = await step(caseId, index, async () => event.bonds);
       assert.deepEqual(wallet.balances, expected.balances);
       assert.equal(wallet.held, expected.held);
@@ -45,6 +50,20 @@ test("real PC transfers match every balance, group escrow, juror and appeal outc
         assert.equal(wallet.tx, undefined);
         if (block) assert.equal(wallet.block, block);
       }
+      if (current.op === "Sustained" || current.op === "Rejected") rulings.set(caseId, started);
+      if (["Sustained", "Rejected", "Upheld", "Overturned"].includes(current.op)) {
+        assert.ok(previous && wallet.tx);
+        assert.deepEqual(wallet.balances, previous.balances);
+        assert.equal(wallet.treasury, previous.treasury);
+        assert.equal(wallet.held, previous.held);
+      }
+      if (current.op === "Settle") {
+        // Block timestamps have whole-second precision. No simulated time skips.
+        assert.ok(Date.now() - rulings.get(caseId)! >= (appealWindowSeconds - 1) * 1000);
+        assert.ok(previous && wallet.tx && wallet.held < previous.held && wallet.treasury > previous.treasury);
+        assert.equal(settlements.has(caseId), false);
+        settlements.add(caseId);
+      }
       if (current.op === "Upheld" || current.op === "Overturned") {
         const group = reviewGroups.find(g => g.name === item.group)!;
         assert.equal(wallet.signer, group.appealJuror);
@@ -53,10 +72,34 @@ test("real PC transfers match every balance, group escrow, juror and appeal outc
         assert.notEqual(wallet.signer, item.steps.find(s => s.op === "Challenge")!.actor);
         appeals.add(current.op);
       }
+      previous = wallet;
       block = wallet.block;
     }
+    assert.deepEqual(settlements, new Set(rulings.keys()));
+    assert.equal(settlements.size, 3);
+    assert.equal(previous?.held, 0);
+    assert.equal(previous?.treasury, 20);
     assert.deepEqual(appeals, new Set(["Upheld", "Overturned"]));
     assert.equal(receipts.size, civicFixture().filter(e => e.wallet.tx).length);
+  });
+});
+
+test("an API reporting a premature reward stops the run before settlement", localChain, async () => {
+  await withFeedWallets(new AbortController().signal, async ({ step }) => {
+    for (const { caseId, step: index, bonds } of civicFixture()) {
+      if (cases[caseId].steps[index].op !== "Sustained") {
+        await step(caseId, index, async () => bonds);
+        continue;
+      }
+      const [proposal, challenge] = bonds;
+      // This was the old, balanced but premature payout on the first ruling.
+      await assert.rejects(step(caseId, index, async () => [
+        { ...proposal, slashed: 100, treasury: 5 }, { ...challenge, refunded: 50, reward: 95 }
+      ]), /wallet-early-payout/);
+      await assert.rejects(step(caseId, index, async () => bonds), /wallet-sequence/);
+      return;
+    }
+    assert.fail("No sustained challenge in fixture");
   });
 });
 

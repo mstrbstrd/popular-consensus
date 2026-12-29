@@ -4,9 +4,8 @@ pragma solidity ^0.8.28;
 import {PCToken} from "./PCToken.sol";
 
 /// @notice Single-group escrow for the scripted local feed. Its fixed policy
-/// covers one challenge and one paid appeal after a sustained challenge.
-/// As in the local API, an overturn returns only the appeal bond. The first
-/// ruling's transfers remain final and further question review is off-chain.
+/// covers one challenge and one paid appeal by the losing party. Rulings
+/// never move funds. The final ruling controls all payouts at settlement.
 contract LiveReviewEscrow {
     enum Stage {
         None,
@@ -17,19 +16,23 @@ contract LiveReviewEscrow {
         Appealed,
         Upheld,
         Open,
-        Overturned
+        Overturned,
+        Settled
     }
 
     struct Question {
         address proposer;
         address challenger;
         Stage stage;
+        uint64 appealClosesAt;
+        bool sustained;
     }
 
     uint256 public constant PROPOSAL = 100 ether;
     uint256 public constant CHALLENGE = 50 ether;
     uint256 public constant APPEAL = 5 ether;
     uint256 public constant FEE = 5 ether;
+    uint256 public constant APPEAL_WINDOW = 15 seconds;
 
     PCToken public immutable token;
     address public immutable treasury;
@@ -74,23 +77,17 @@ contract LiveReviewEscrow {
         require(msg.sender == curator, "Review: curator");
         Question storage q = questions[question];
         require(q.stage == Stage.Challenged, "Review: stage");
-        if (sustained) {
-            q.stage = Stage.Sustained;
-            _pay(q.challenger, CHALLENGE);
-            _pay(q.challenger, PROPOSAL - FEE);
-        } else {
-            // The proposal bond stays in escrow until the poll opens.
-            q.stage = Stage.Rejected;
-            _pay(q.proposer, CHALLENGE - FEE);
-        }
-        _pay(treasury, FEE);
+        q.stage = sustained ? Stage.Sustained : Stage.Rejected;
+        q.sustained = sustained;
+        q.appealClosesAt = uint64(block.timestamp + APPEAL_WINDOW);
         emit StageChanged(question, msg.sender, q.stage, held);
     }
 
     function appeal(bytes32 question) external {
         Question storage q = questions[question];
-        require(q.stage == Stage.Sustained, "Review: stage");
-        require(msg.sender == q.proposer, "Review: appellant");
+        require(q.stage == Stage.Sustained || q.stage == Stage.Rejected, "Review: stage");
+        require(block.timestamp < q.appealClosesAt, "Review: late appeal");
+        require(msg.sender == (q.sustained ? q.proposer : q.challenger), "Review: appellant");
         q.stage = Stage.Appealed;
         _post(APPEAL);
         emit StageChanged(question, msg.sender, q.stage, held);
@@ -109,14 +106,38 @@ contract LiveReviewEscrow {
         Question storage q = questions[question];
         require(q.stage == Stage.Appealed, "Review: stage");
         q.stage = outcome;
-        _pay(outcome == Stage.Upheld ? treasury : q.proposer, APPEAL);
+        if (outcome == Stage.Overturned) q.sustained = !q.sustained;
+        emit StageChanged(question, msg.sender, q.stage, held);
+    }
+
+    /// @notice Anyone can trigger the fixed transfers after both conditions
+    /// are met. A timely, undecided appeal keeps all three bonds locked.
+    function settle(bytes32 question) external {
+        Question storage q = questions[question];
+        Stage stage = q.stage;
+        require(
+            stage == Stage.Sustained || stage == Stage.Rejected || stage == Stage.Upheld || stage == Stage.Overturned,
+            "Review: stage"
+        );
+        require(block.timestamp >= q.appealClosesAt, "Review: window open");
+        q.stage = Stage.Settled;
+        if (q.sustained) {
+            _pay(q.challenger, CHALLENGE);
+            _pay(q.challenger, PROPOSAL - FEE);
+        } else {
+            // The proposal bond stays in escrow until the poll opens.
+            _pay(q.proposer, CHALLENGE - FEE);
+        }
+        _pay(treasury, FEE);
+        if (stage == Stage.Upheld) _pay(treasury, APPEAL);
+        if (stage == Stage.Overturned) _pay(q.sustained ? q.challenger : q.proposer, APPEAL);
         emit StageChanged(question, msg.sender, q.stage, held);
     }
 
     function open(bytes32 question) external {
         require(msg.sender == curator, "Review: curator");
         Question storage q = questions[question];
-        require(q.stage == Stage.Proposed || q.stage == Stage.Rejected, "Review: stage");
+        require(q.stage == Stage.Proposed || (q.stage == Stage.Settled && !q.sustained), "Review: stage");
         q.stage = Stage.Open;
         _pay(q.proposer, PROPOSAL);
         emit StageChanged(question, msg.sender, q.stage, held);

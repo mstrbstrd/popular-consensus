@@ -1,0 +1,13 @@
+.settlement-panel {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  border: 1px solid #ead49e;
+  border-radius: 12px;
+  background: #fffaed;
+  padding: 12px 15px;
+  color: #664104;
+  font-size: 14px;
+}
+.settlement-panel p { margin: 0; font-size: 13px; color: inherit; line-height: 1.5; }
+.settlement-panel button { font-size: 13px; padding: 6px 12px; }

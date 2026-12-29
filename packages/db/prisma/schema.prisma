@@ -409,6 +409,12 @@ model Challenge {
   jurorPoolId     String
   ruling          String   @default("Pending")
   resolutionHash  String?
+  ruledAt         DateTime?
+  appealClosesAt  DateTime?
+  settlementTerms Json?
+  finalRuling     String?
+  proposerRewardPc Int?
+  settledAt       DateTime?
   createdAt       DateTime @default(now())
   question        Question @relation(fields: [questionId], references: [id])
   appeals         ChallengeAppeal[]
@@ -915,6 +921,11 @@ model ResultChallenge {
   jurorPoolId     String
   ruling          String   @default("Pending")
   resolutionHash  String?
+  ruledAt         DateTime?
+  appealClosesAt  DateTime?
+  settlementTerms Json?
+  finalRuling     String?
+  settledAt       DateTime?
   createdAt       DateTime @default(now())
   poll            Poll     @relation(fields: [pollId], references: [id])
   result          Result   @relation(fields: [resultId], references: [id])

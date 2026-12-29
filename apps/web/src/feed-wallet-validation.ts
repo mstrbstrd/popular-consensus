@@ -1,4 +1,4 @@
-import { cases, cast, openingPc, reviewGroups } from "./feed-cast";
+import { appealWindowSeconds, cases, cast, openingPc, reviewGroups } from "./feed-cast";
 import { balances, ledger } from "./civic-feed";
 import type { CivicBond, CivicEvent, WalletDirectory } from "./feed-types";
 
@@ -21,7 +21,7 @@ function readDirectory(value: unknown): WalletDirectory | null {
 // the amounts, parties and ordering before displaying its bounded receipt data.
 export function checkedSettlement(
   events: CivicEvent[], caseId: number, step: number, bonds: CivicBond[], input: Record<string, unknown>
-): Pick<CivicEvent, "wallet" | "directory" | "evidence"> | null {
+): Pick<CivicEvent, "wallet" | "directory" | "evidence" | "appealClosesAt" | "settledAt"> | null {
   const initial = events.length === 0;
   const directory = initial ? readDirectory(input.directory) : events[0].directory;
   if (!directory || (!initial && input.directory !== undefined) || !input.wallet || typeof input.wallet !== "object") return null;
@@ -40,7 +40,21 @@ export function checkedSettlement(
   const { op, actor } = steps[step];
   const posts = ["Publish", "Challenge", "BondedAppeal"].includes(op);
   const rules = ["Upheld", "Overturned"].includes(op);
-  const moves = posts || rules || ["Open", "Sustained", "Rejected"].includes(op);
+  const firstRuling = op === "Sustained" || op === "Rejected";
+  const moves = posts || rules || firstRuling || op === "Open" || op === "Settle";
+  const timing: Pick<CivicEvent, "appealClosesAt" | "settledAt"> = {};
+  const { appealClosesAt, settledAt } = input;
+  if (firstRuling) {
+    if (typeof appealClosesAt !== "number" || !Number.isSafeInteger(appealClosesAt) ||
+        appealClosesAt <= 0 || appealClosesAt > Date.now() + appealWindowSeconds * 1000) return null;
+    timing.appealClosesAt = appealClosesAt;
+  } else if (appealClosesAt !== undefined) return null;
+  if (op === "Settle") {
+    const deadline = events.find(e => e.caseId === caseId && e.appealClosesAt)?.appealClosesAt;
+    if (!deadline || typeof settledAt !== "number" || !Number.isSafeInteger(settledAt) ||
+        settledAt < deadline || settledAt > Date.now()) return null;
+    timing.settledAt = settledAt;
+  } else if (settledAt !== undefined) return null;
   const receipt: { tx?: string; signer?: number } = {};
   if (moves) {
     const payer = op === "Publish" ? steps[0].actor : actor;
@@ -60,5 +74,5 @@ export function checkedSettlement(
     if (rules && !events.some(e => e.caseId === caseId && steps[e.step].op === "ClearConflict" && e.evidence)) return null;
   } else if (evidence !== undefined) return null;
   return { wallet: { balances: [...amounts], held, treasury, block, ...receipt },
-    ...(initial && { directory }), ...(evidence && { evidence }) };
+    ...timing, ...(initial && { directory }), ...(evidence && { evidence }) };
 }

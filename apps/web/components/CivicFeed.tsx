@@ -6,7 +6,9 @@ import { cases, cast, reviewGroups, reviewTerms as terms } from "../src/feed-cas
 import { balances, changes, ledger, previousBonds, reviewSteps } from "../src/civic-feed";
 import type { CivicEvent, FeedRun } from "../src/feed-types";
 import "./civic-feed.css";
-import { Appeals, Receipt, Wallets } from "./FeedSettlement";
+import { BadgePreview, ProfileBadges } from "./ProfileBadges";
+import { liveProfileBadges } from "../src/live-profile-badges";
+import { Appeals, EscrowStatus, Receipt, Wallets } from "./FeedSettlement";
 
 type Book = ReturnType<typeof ledger>;
 type Select = (index: number) => void;
@@ -62,15 +64,15 @@ function Action({ event, events, show }: { event: CivicEvent; events: CivicEvent
       {item.steps.some(s => s.group) && <small> · {step.group ?? item.group}</small>}
       <p>{step.detail}</p>
       <Movement events={events} event={event} />
-      {step.op === "Overturned" && <p className="civic-note">Only the appeal bond returns. The original slash and reward stand.</p>}
+      {event.appealClosesAt && <p className="civic-note">No payout at the first ruling. Appeals close at {new Date(event.appealClosesAt).toLocaleTimeString("en-GB")}.</p>}
       <Receipt event={event} events={events} />
     </div>
   </div>;
 }
 
-function Reviews({ events, book, selected, choose, show, live }: {
+function Reviews({ events, book, selected, choose, show, live, appeals }: {
   events: CivicEvent[]; book: Book; selected: number | null;
-  choose: (id: number | null) => void; show: Select; live: boolean;
+  choose: (id: number | null) => void; show: Select; live: boolean; appeals: () => void;
 }) {
   const current = selected === null ? events.at(-1) : book.latest.get(selected);
   if (!current) return <p>{live ? "Funding local test wallets and appointing appeal jurors…" : "No review actions recorded."}</p>;
@@ -95,6 +97,10 @@ function Reviews({ events, book, selected, choose, show, live }: {
       <h2>{item.title}</h2>
       <Action key={step.at} event={current} events={events} show={show} />
     </div>
+    <EscrowStatus events={events} caseId={current.caseId} live={live} />
+    {events.some(e => e.appealClosesAt) && <button type="button" className="civic-track" onClick={appeals}>
+      <Scale size={15} /> Compare appeal windows and payouts
+    </button>}
     {!fixed ? <button type="button" className="civic-track" onClick={() => choose(current.caseId)}>
       <History size={15} /> Follow this question · {current.step + 1} {current.step ? "actions" : "action"}
     </button> : <div className="civic-history">
@@ -132,7 +138,7 @@ function People({ book, events, account, show, choose }: {
   book: Book; events: CivicEvent[]; account: number | null;
   show: (account: number | null) => void; choose: Select;
 }) {
-  const note = <p className="civic-note">Winning a challenge earns {terms.successfulChallengeReputation} points. Winning a bonded appeal earns {terms.acceptedAmendmentReputation}. Jurors earn {terms.jurorRewardWeight} for each ruling or poll opening. Reputation never increases voting weight.</p>;
+  const note = <p className="civic-note">At settlement a winning challenge earns {terms.successfulChallengeReputation} points and a successful appeal earns {terms.acceptedAmendmentReputation}. Jurors earn {terms.jurorRewardWeight} for each ruling or poll opening. Badges and points never increase voting weight.</p>;
   const wallet = events.at(-1)?.wallet;
   if (account === null) return <>
     <h2>People in review</h2>
@@ -140,19 +146,24 @@ function People({ book, events, account, show, choose }: {
     <div className="civic-cast">
       {cast.map((person, i) => <button type="button" key={i} onClick={() => show(i)}>
         <CastFace account={i} />
-        <span>{person.name}<small>{person.role}{wallet && " · " + wallet.balances[i] + " PC"}</small></span>
+        <span>{person.name}<small>{person.role}{wallet && " · " + wallet.balances[i] + " PC"}</small>
+          <BadgePreview badges={liveProfileBadges(events, i)} /></span>
         <b>{book.reputation[i] ?? 0} pts</b>
       </button>)}
     </div>
   </>;
   const person = cast[account];
   const position = balances(book.bonds.filter(b => b.account === account));
-  const activity = events.filter(e => cases[e.caseId].steps[e.step].actor === account ||
-    changes(events, e).points[account]).reverse();
+  const activity = events.filter(e => {
+    const action = cases[e.caseId].steps[e.step];
+    return action.actor === account || changes(events, e).points[account] ||
+      (action.op === "Settle" && e.bonds.some(b => b.account === account));
+  }).reverse();
   return <div className="civic-profile">
     <button type="button" className="civic-track" onClick={() => show(null)}><ArrowLeft size={15} /> All people</button>
     <div className="civic-identity"><CastFace account={account} /><h2>{person.name}</h2><span>{person.role}</span></div>
     <p>{person.bio}</p>
+    <ProfileBadges badges={liveProfileBadges(events, account)} />
     <div className="civic-person-stats">
       <b>{book.reputation[account] ?? 0} reputation points</b>
       {wallet && <b>{wallet.balances[account]} PC available</b>}
@@ -164,8 +175,9 @@ function People({ book, events, account, show, choose }: {
     {note}
     {activity.map(e => {
       const item = cases[e.caseId], action = item.steps[e.step], points = changes(events, e).points[account];
+      const wonAppeal = e.bonds.some(b => b.account === account && b.type === "Appeal" && b.refunded > 0);
       return <button type="button" className="civic-link" key={action.at} onClick={() => choose(e.caseId)}>
-        <span>{action.actor === account ? action.action : action.op === "Overturned" ? "Won an appeal" : "Won a challenge"}{points > 0 && " · +" + points + " points"}
+        <span>{action.actor === account ? action.action : !points ? "Bonds settled" : wonAppeal ? "Won an appeal" : "Won a challenge"}{points > 0 && " · +" + points + " points"}
           <small>{item.title}</small></span><ArrowUpRight size={15} />
       </button>;
     })}
@@ -214,8 +226,8 @@ export function CivicFeed({ events, status, focus }: {
         <div key={title}><dt>{title}</dt><dd>{value} <small>PC</small></dd></div>)}
     </dl>
     <div className="civic-content">
-      {tab === "Moderation" && <Reviews {...{ events, book, selected, choose, show, live }} />}
-      {tab === "Appeals" && <Appeals {...{ events, show, choose }} />}
+      {tab === "Moderation" && <Reviews {...{ events, book, selected, choose, show, live }} appeals={() => setTab("Appeals")} />}
+      {tab === "Appeals" && <Appeals {...{ events, show, choose, live }} />}
       {tab === "Wallets" && <Wallets {...{ events, show, choose, status }} />}
       {tab === "PC ledger" && <Registry {...{ book, show, choose }} />}
       {tab === "People" && <People {...{ book, events, account, show, choose }} />}

@@ -1,5 +1,8 @@
-import { ArrowRight, ArrowUpRight, CheckCircle2, Download, ShieldCheck, Wallet } from "lucide-react";
-import { cases, cast, openingPc, reviewGroups, type CaseStep } from "../src/feed-cast";
+import { useEffect, useState } from "react";
+import { ArrowRight, ArrowUpRight, CheckCircle2, Download, LockKeyhole, ShieldCheck, Wallet } from "lucide-react";
+import { appealWindowSeconds, cases, cast, openingPc, reviewGroups, type CaseStep } from "../src/feed-cast";
+import { balances } from "../src/civic-feed";
+import { liveProfileBadges } from "../src/live-profile-badges";
 import type { CivicEvent } from "../src/feed-types";
 import "./feed-settlement.css";
 
@@ -25,7 +28,8 @@ export function Receipt({ event, events }: { event: CivicEvent; events: CivicEve
       <div>Transaction <code>{wallet.tx}</code></div>
       <div>Signer · {cast[signer].name} <code>{directory.addresses[signer]}</code></div>
       <div>Escrow · {groupOf(event)} <code>{directory.escrowAddresses[group]}</code></div>
-      {prev && <div>{wallet.balances.map((pc, i) => pc !== prev.balances[i] &&
+      {prev && <div>{prev.held === wallet.held && <p>Ruling recorded · No funds moved</p>}
+        {wallet.balances.map((pc, i) => pc !== prev.balances[i] &&
         <p key={i}>{cast[i].name} · {prev.balances[i]} → {format(pc)}</p>)}
         {prev.held !== wallet.held && <p>Held in escrow · {prev.held} → {format(wallet.held)}</p>}
         {prev.treasury !== wallet.treasury && <p>Treasury · {prev.treasury} → {format(wallet.treasury)}</p>}
@@ -42,9 +46,13 @@ function saveRecord(events: CivicEvent[], status: string) {
     status, unit: "PC", initialPerPerson: openingPc, chainId: directory.chainId, token: directory.tokenAddress,
     treasury: directory.treasuryAddress,
     escrows: reviewGroups.map((g, i) => ({ name: g.name, address: directory.escrowAddresses[i] })),
-    actors: cast.map((person, i) => ({ name: person.name, role: person.role, address: directory.addresses[i] })),
+    appealWindowSeconds,
+    actors: cast.map((person, i) => ({ name: person.name, role: person.role, address: directory.addresses[i],
+      badges: liveProfileBadges(events, i) })),
     events: events.map(e => ({
       time: new Date(e.ts).toISOString(), group: groupOf(e), question: cases[e.caseId].title,
+      appealClosesAt: e.appealClosesAt && new Date(e.appealClosesAt).toISOString(),
+      settledAt: e.settledAt && new Date(e.settledAt).toISOString(),
       actor: cast[step(e).actor].name, action: step(e).op, details: step(e).detail,
       artifact: e.evidence, ...e.wallet, reputation: e.reputation, questionBonds: e.bonds
     }))
@@ -79,7 +87,7 @@ export function Wallets({ events, show, choose, status }: View & { status: strin
     </div>
     <p className="civic-note">Each person starts with {openingPc} PC on a fresh local chain. Only test tokens move. Balances below reflect confirmed transactions.</p>
     {last && <div className="trial-recent" key={last.wallet.tx}>
-      <small>Latest transfer · {transactions.length} confirmed</small>
+      <small>Latest transaction · {transactions.length} confirmed</small>
       <button type="button" className="civic-link" onClick={() => choose(last.caseId)}>
         {step(last).action} · {cases[last.caseId].title}<ArrowUpRight size={14} />
       </button>
@@ -111,48 +119,93 @@ export function Wallets({ events, show, choose, status }: View & { status: strin
   </>;
 }
 
-export function Appeals({ events, show, choose }: View) {
-  const appeals = events.filter(e => step(e).op === "BondedAppeal");
+const clock = (ms: number) => new Date(ms).toLocaleTimeString("en-GB");
+
+function appealRecord(events: CivicEvent[], caseId: number) {
+  const history = events.filter(e => e.caseId === caseId);
+  const find = (op: CaseStep["op"]) => history.find(e => step(e).op === op);
+  return {
+    history, current: history.at(-1)!, original: history.find(e => e.appealClosesAt),
+    filed: find("BondedAppeal"), assigned: find("SelectJuror"), clear: find("ClearConflict"),
+    verdict: find("Upheld") ?? find("Overturned"), settled: find("Settle")
+  };
+}
+
+export function EscrowStatus({ events, caseId, live }: { events: CivicEvent[]; caseId: number; live: boolean }) {
+  const { original, current, verdict, settled, filed } = appealRecord(events, caseId);
+  const deadline = original?.appealClosesAt;
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!deadline || settled || !live) return;
+    const tick = () => {
+      const time = Date.now();
+      setNow(time);
+      if (time >= deadline) clearInterval(timer);
+    };
+    const timer = setInterval(tick, 250);
+    tick();
+    return () => clearInterval(timer);
+  }, [deadline, settled, live]);
+  if (!deadline) return null;
+  const left = Math.max(0, Math.ceil((deadline - now) / 1000));
+  const pending = filed && !verdict;
+  const { held } = balances(current.bonds);
+  const recipient = settled?.bonds.find(b => b.reward);
+  const status = !live ? "Run stopped before settlement" : left ?
+    (verdict ? "Verdict recorded" : pending ? "Appeal pending" : "Appeal window open") + " · " + left + "s left" :
+    pending ? "Window closed · Awaiting verdict" : "Window closed · Awaiting settlement";
+  return <div className="trial-hold" data-paid={!!settled}>
+    {settled ? <CheckCircle2 size={18} /> : <LockKeyhole size={17} />}
+    <div>
+      <b>{settled ? "Settled at " + clock(settled.settledAt!) : held + " PC held in escrow"}</b>
+      <span>{settled && recipient ? cast[recipient.account].name + " +" + recipient.reward + " PC reward" : status}</span>
+      <small>Appeal deadline · {clock(deadline)}
+        {settled ? held ? " · " + held + " PC held until voting opens" : " · Escrow cleared" :
+          pending ? " · Funds locked until the juror rules and the window closes" : " · No payouts yet"}</small>
+    </div>
+  </div>;
+}
+
+export function Appeals({ events, show, choose, live }: View & { live: boolean }) {
+  const rulings = events.filter(e => e.appealClosesAt);
   return <>
-    <h2>Bonded appeals</h2>
-    <p className="civic-note">Each group names an appeal juror before a challenge. The first juror, author and challenger cannot decide the appeal. The assigned juror must disclose conflicts before ruling.</p>
-    {!appeals.length && <div className="trial-recent">
-      <b>No bonded appeal filed yet</b>
-      <p>Watch for a challenge after a question enters the registry. Earlier appeals of a moderator’s decline are free and appear in Moderation.</p>
+    <h2>Appeals and escrow</h2>
+    <p className="civic-note">Each first ruling starts a {appealWindowSeconds}-second window in this simulation. Payouts wait for both the deadline and a decision on any appeal. Only the final outcome pays.</p>
+    {!rulings.length && <div className="trial-recent">
+      <b>Waiting for the first registry ruling</b>
+      <p>Watch for a challenge after publication. Earlier appeals of a moderator’s decline are free and appear in Moderation.</p>
     </div>}
-    {appeals.map(filed => {
-      const history = events.filter(e => e.caseId === filed.caseId);
-      const find = (op: CaseStep["op"]) => history.find(e => step(e).op === op);
-      const original = find("Sustained")!;
-      const assigned = find("SelectJuror"), clear = find("ClearConflict");
-      const verdict = find("Upheld") ?? find("Overturned");
+    {rulings.map(original => {
+      const { caseId } = original;
+      const { history, current, filed, assigned, clear, verdict, settled } = appealRecord(events, caseId);
       const won = verdict && step(verdict).op === "Overturned";
-      const current = history.at(-1)!;
-      const reviewer = reviewGroups.find(g => g.name === groupOf(filed))!.appealJuror;
+      const reviewer = reviewGroups.find(g => g.name === groupOf(original))!.appealJuror;
       const actor = step(original).actor;
-      const appellant = step(filed).actor;
-      const bond = current.bonds.find(b => b.type === "Appeal")!;
-      return <article className="trial-appeal" key={filed.caseId}>
-        <div className="civic-heading"><span>{groupOf(filed)}</span>
-          <b data-op={step(current).op}>{step(current).stage}</b></div>
-        <button type="button" className="civic-link" onClick={() => choose(filed.caseId)}>
-          {cases[filed.caseId].title}<ArrowUpRight size={15} />
+      const bond = current.bonds.find(b => b.type === "Appeal");
+      const stage = verdict ?? (settled && !filed ? undefined : current);
+      return <article className="trial-appeal" key={caseId}>
+        <div className="civic-heading"><span>{groupOf(original)}</span>
+          <b data-op={stage && step(stage).op}>{stage ? step(stage).stage : "No appeal filed"}</b></div>
+        <button type="button" className="civic-link" onClick={() => choose(caseId)}>
+          {cases[caseId].title}<ArrowUpRight size={15} />
         </button>
-        <div className="trial-jurors">
-          <button type="button" onClick={() => show(actor)}><small>First ruling</small>{cast[actor].name}</button>
-          <ArrowRight size={16} aria-hidden />
-          <button type="button" onClick={() => show(reviewer)}><small>{assigned ? "Assigned juror" : "Standing juror"}</small>{cast[reviewer].name}</button>
-          <span><ShieldCheck size={16} />{clear ? "No conflict declared" : assigned ? "Disclosure pending" : "Assignment pending"}</span>
-        </div>
-        <p><b>{cast[appellant].name} appealed</b> · {step(filed).detail}</p>
-        {verdict && <p><b>{cast[reviewer].name} {won ? "overturned" : "upheld"}</b> · {step(verdict).detail}</p>}
-        <p className="trial-result">{bond.amount} PC {bond.refunded ? "returned to " + cast[appellant].name :
-          bond.slashed ? "sent to treasury" : "held for review"}</p>
-        {won && <p className="civic-note">Only the appeal bond returns. The original slash and reward stand.</p>}
+        <EscrowStatus events={events} caseId={caseId} live={live} />
+        {filed && bond ? <>
+          <div className="trial-jurors">
+            <button type="button" onClick={() => show(actor)}><small>First ruling</small>{cast[actor].name}</button>
+            <ArrowRight size={16} aria-hidden />
+            <button type="button" onClick={() => show(reviewer)}><small>{assigned ? "Assigned juror" : "Standing juror"}</small>{cast[reviewer].name}</button>
+            <span><ShieldCheck size={16} />{clear ? "No conflict declared" : assigned ? "Disclosure pending" : "Assignment pending"}</span>
+          </div>
+          <p><b>{cast[bond.account].name} appealed</b> · {step(filed).detail}</p>
+          {verdict && <p><b>{cast[reviewer].name} {won ? "overturned" : "upheld"}</b> at {clock(verdict.ts)} · {step(verdict).detail}</p>}
+          <p className="trial-result">Appeal bond · {bond.amount} PC {bond.refunded ? "returned to " + cast[bond.account].name :
+            bond.slashed ? "sent to treasury" : "held for review"}</p>
+        </> : <p>{cast[actor].name} {step(original).action.toLowerCase()}. {step(original).detail}</p>}
         <details className="trial-receipt">
           <summary>Review history and receipts</summary>
-          {[original, filed, assigned, clear, verdict].map(e => e && <div key={e.step}>
-            <b>{cast[step(e).actor].name} · {step(e).action}</b>
+          {history.slice(history.indexOf(original)).map(e => <div key={e.step}>
+            <b>{clock(e.ts)} · {cast[step(e).actor].name} · {step(e).action}</b>
             <p>{step(e).detail}</p>
             <Receipt event={e} events={events} />
           </div>)}

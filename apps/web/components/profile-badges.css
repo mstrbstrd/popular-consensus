@@ -1,0 +1,74 @@
+.pc-badges {
+  grid-column: 1 / -1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.4;
+  color: #435969;
+}
+.pc-badges h3, .pc-badge-title, .pc-badge-peek {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.pc-badges h3 {
+  font-size: 15px;
+  color: var(--ink);
+  margin: 0 0 8px;
+}
+.pc-badges h3 span {
+  background: #edf3f7;
+  color: #475e6c;
+  font-size: 12px;
+  border-radius: 20px;
+  padding: 1px 7px;
+}
+.pc-badges summary {
+  margin: 8px 0;
+  color: var(--cyan-ink);
+  cursor: pointer;
+  font-weight: 700;
+}
+.pc-badges p { margin: 0; }
+.pc-badge-list {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(min(215px, 100%), 1fr));
+}
+[data-badge=Achievement] { --badge-bg: #ebf9f3; --badge-border: #b6e6d2; --badge-ink: #126041; }
+[data-badge=Role] { --badge-bg: #f0f5ff; --badge-border: #cbdaf6; --badge-ink: #2a4789; }
+[data-badge=Conduct] { --badge-bg: #fff6e4; --badge-border: #f0d293; --badge-ink: #854700; }
+.pc-badge-card {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  background: var(--badge-bg);
+  border: 1px solid var(--badge-border);
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+.pc-badge-title { color: var(--badge-ink); font-size: 14px; }
+.pc-badge-title svg, .pc-badge-peek svg { flex: none; }
+.pc-badge-title span {
+  margin-left: auto;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: white;
+  font-size: 12px;
+  font-weight: 700;
+}
+.pc-badges .pc-badge-card :is(small, time) { font-size: 12px; color: #435969; }
+.pc-badge-peek {
+  overflow-wrap: anywhere;
+  color: var(--badge-ink);
+  background: var(--badge-bg);
+  border: 1px solid var(--badge-border);
+  width: fit-content;
+  padding: 2px 6px;
+  margin-top: 5px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.3;
+  font-weight: 700;
+}
+.civic-cast button:has(.pc-badge-peek) { align-items: flex-start; }

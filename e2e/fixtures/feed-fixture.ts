@@ -1,4 +1,4 @@
-import { cases, cast } from "../../apps/web/src/feed-cast.ts";
+import { cases, cast, reviewIntervalMs } from "../../apps/web/src/feed-cast.ts";
 import type { CivicBond, CivicEvent, WalletDirectory } from "../../apps/web/src/feed-types.ts";
 
 function bond(type: CivicBond["type"], account: number, amount: number): CivicBond {
@@ -30,7 +30,7 @@ export function civicFixture(startedAt = 0): CivicEvent[] {
     const bonds = positions[caseId];
     const [proposal, challenge, appeal] = bonds;
     const author = cases[caseId].steps[0].actor;
-    const settles = ["Publish", "Challenge", "Sustained", "Rejected", "Open", "BondedAppeal", "Upheld", "Overturned"].includes(op);
+    const settles = ["Publish", "Challenge", "Sustained", "Rejected", "Open", "Settle", "BondedAppeal", "Upheld", "Overturned"].includes(op);
     const review = ["SelectJuror", "ClearConflict", "Upheld", "Overturned"].includes(op);
     switch (op) {
       case "Publish":
@@ -44,23 +44,9 @@ export function civicFixture(startedAt = 0): CivicEvent[] {
         held += 50;
         break;
       case "Sustained":
-        proposal.slashed = 100;
-        proposal.treasury = 5;
-        challenge.refunded = 50;
-        challenge.reward = 95;
-        balances[challenge.account] += 145;
-        treasury += 5;
-        held -= 150;
-        reputation[challenge.account] += 5;
-        reputation[actor] += 2;
-        break;
       case "Rejected":
-        challenge.slashed = 50;
-        challenge.treasury = 5;
-        proposal.reward = 45;
-        balances[author] += 45;
-        treasury += 5;
-        held -= 50;
+      case "Upheld":
+      case "Overturned":
         reputation[actor] += 2;
         break;
       case "BondedAppeal":
@@ -68,20 +54,32 @@ export function civicFixture(startedAt = 0): CivicEvent[] {
         balances[actor] -= 5;
         held += 5;
         break;
-      case "Upheld":
-        appeal.slashed = 5;
-        appeal.treasury = 5;
-        treasury += 5;
-        held -= 5;
-        reputation[actor] += 2;
-        break;
-      case "Overturned":
-        // Only the appeal deposit returns. The original ruling paid out earlier.
-        appeal.refunded = 5;
-        balances[author] += 5;
-        held -= 5;
-        reputation[author] += 2;
-        reputation[actor] += 2;
+      case "Settle":
+        if (caseId === 4) {
+          proposal.slashed = 100;
+          proposal.treasury = 5;
+          challenge.refunded = 50;
+          challenge.reward = 95;
+          balances[challenge.account] += 145;
+          reputation[challenge.account] += 5;
+          appeal.slashed = 5;
+          appeal.treasury = 5;
+          treasury += 10;
+          held -= 155;
+        } else {
+          challenge.slashed = 50;
+          challenge.treasury = 5;
+          proposal.reward = 45;
+          balances[author] += 45;
+          treasury += 5;
+          held -= 50;
+          if (caseId === 5) {
+            appeal.refunded = 5;
+            balances[author] += 5;
+            held -= 5;
+            reputation[author] += 2;
+          }
+        }
         break;
       case "Open":
         proposal.refunded = 100;
@@ -90,9 +88,13 @@ export function civicFixture(startedAt = 0): CivicEvent[] {
         reputation[actor] += 2;
         break;
     }
+    const ts = startedAt + at * reviewIntervalMs;
     if (settles) block++;
     return {
-      caseId, step, ts: startedAt + at * 1000, bonds: bonds.map(b => ({ ...b })), reputation: [...reputation],
+      caseId, step, ts,
+      ...((op === "Sustained" || op === "Rejected") && { appealClosesAt: ts + 15000 }),
+      ...(op === "Settle" && { settledAt: ts }),
+      bonds: bonds.map(b => ({ ...b })), reputation: [...reputation],
       wallet: {
         balances: [...balances], held, treasury, block,
         ...(settles && { tx: "0x" + block.toString(16).padStart(64, "b"), signer: op === "Publish" ? author : actor })

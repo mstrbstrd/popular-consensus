@@ -177,7 +177,7 @@ test("out-of-order, duplicated or invalid civic snapshots stop the run at the la
 
   const ruling = reviews.findIndex(e => cases[e.caseId].steps[e.step].op === "Sustained");
   const { reputation, bonds: [proposal, challenge] } = reviews[ruling];
-  for (const value of [0, 4, 6, -1, 5.1, "5", 10001]) {
+  for (const value of [5, 4, 6, -1, 5.1, "5", 10001]) {
     const points: unknown[] = [...reputation];
     points[challenge.account] = value;
     reject(ruling, { reputation: points });
@@ -190,7 +190,7 @@ test("out-of-order, duplicated or invalid civic snapshots stop the run at the la
   reject(ruling, { bonds: [{ ...proposal, reward: 95 }, { ...challenge, reward: 0 }] });
   const appeal = reviews.findIndex(e => cases[e.caseId].steps[e.step].op === "BondedAppeal");
   reject(appeal, { bonds: [proposal, challenge] });
-  reject(appeal, { bonds: [{ ...proposal, slashed: 0, treasury: 0 }, { ...challenge, reward: 0 }, reviews[appeal].bonds[2]] });
+  reject(appeal, { bonds: [{ ...proposal, slashed: 100, treasury: 5 }, { ...challenge, refunded: 50, reward: 95 }, reviews[appeal].bonds[2]] });
 });
 
 test("wallet funding requires one distinct address per account, escrow, token and treasury", () => {
@@ -290,9 +290,9 @@ test("bonded appeals require distinct selection, disclosure and decision evidenc
     misassigned[original] += 2;
     reject(i, { reputation: misassigned });
     if (op === "Overturned") {
-      const missingAward = [...reputation];
-      missingAward[steps[0].actor] -= 2;
-      reject(i, { reputation: missingAward });
+      const earlyAward = [...reputation];
+      earlyAward[steps[0].actor] += 2;
+      reject(i, { reputation: earlyAward });
     }
   }
   assert.equal(seen.size, 6);
@@ -301,15 +301,15 @@ test("bonded appeals require distinct selection, disclosure and decision evidenc
 test("civic ledger uses the latest positions per question and the latest reputation across questions", () => {
   const reviews = civicFixture();
   const { latest, bonds, reputation, totals } = ledger(reviews);
-  assert.equal(reviews.length, 36);
+  assert.equal(reviews.length, 40);
   assert.equal(cases.length, 6);
   assert.equal(cast.length, 14);
   assert.equal(latest.size, cases.length);
   assert.equal(bonds.length, 10);
-  assert.deepEqual(totals, { posted: 660, refunded: 405, slashed: 255, reward: 235, treasury: 20, held: 0, net: -20 });
-  assert.deepEqual(reputation, [0, 0, 0, 0, 0, 0, 0, 0, 5, 5, 8, 4, 4, 2]);
-  assert.equal(reviews.filter(e => e.wallet.tx).length, 18);
-  assert.deepEqual(reviews.at(-1)?.wallet.balances, [150, 150, 150, 195, 45, 150, 150, 150, 245, 195, 150, 150, 150, 50]);
+  assert.deepEqual(totals, { posted: 660, refunded: 455, slashed: 205, reward: 185, treasury: 20, held: 0, net: -20 });
+  assert.deepEqual(reputation, [0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 8, 6, 4, 2]);
+  assert.equal(reviews.filter(e => e.wallet.tx).length, 22);
+  assert.deepEqual(reviews.at(-1)?.wallet.balances, [150, 150, 150, 195, 45, 150, 150, 150, 245, 50, 150, 150, 150, 195]);
   for (const { wallet } of reviews) {
     assert.equal(wallet.balances.reduce((a, b) => a + b, 0) + wallet.held + wallet.treasury, 2100);
   }
@@ -321,9 +321,9 @@ test("civic ledger uses the latest positions per question and the latest reputat
     posted: 155, refunded: 50, slashed: 105, reward: 95, treasury: 10, held: 0, net: -10
   });
   assert.deepEqual(balances(bonds.filter(b => b.caseId === 5)), {
-    posted: 155, refunded: 55, slashed: 100, reward: 95, treasury: 5, held: 0, net: -5
+    posted: 155, refunded: 105, slashed: 50, reward: 45, treasury: 5, held: 0, net: -5
   });
-  for (const [name, expected] of [["Rex Hart", -105], ["Dion Scott", 95], ["Nell James", 45], ["Sana Malik", 45], ["Inez Cole", -100]] as const) {
+  for (const [name, expected] of [["Rex Hart", -105], ["Dion Scott", 95], ["Nell James", -100], ["Sana Malik", 45], ["Inez Cole", 45]] as const) {
     assert.equal(balances(bonds.filter(b => cast[b.account].name === name)).net, expected);
   }
 });
@@ -332,17 +332,19 @@ test("changes compares bonds to the previous step of that case and points to the
   const reviews = civicFixture();
   const movements: Record<string, Partial<ReturnType<typeof changes>>> = {
     Publish: { posted: 100 }, Open: { refunded: 100 }, Challenge: { posted: 50 },
-    Rejected: { slashed: 50, reward: 45, treasury: 5 },
-    Sustained: { refunded: 50, slashed: 100, reward: 95, treasury: 5 },
-    BondedAppeal: { posted: 5 }, Upheld: { slashed: 5, treasury: 5 }, Overturned: { refunded: 5 }
+    BondedAppeal: { posted: 5 }
   };
   for (const [index, event] of reviews.entries()) {
     const { op, actor, at } = cases[event.caseId].steps[event.step];
     assert.equal(at, index);
     const points = cast.map(() => 0);
     if (["Open", "Rejected", "Sustained", "Upheld", "Overturned"].includes(op)) points[actor] = 2;
-    if (op === "Sustained") points[event.bonds[1].account] = 5;
-    if (op === "Overturned") points[event.bonds[2].account] = 2;
+    if (op === "Settle") {
+      if (event.caseId === 4) points[event.bonds[1].account] = 5;
+      if (event.caseId === 5) points[event.bonds[2].account] = 2;
+      movements.Settle = event.caseId === 4 ? { refunded: 50, slashed: 105, reward: 95, treasury: 10 } :
+        { refunded: event.caseId === 5 ? 5 : 0, slashed: 50, reward: 45, treasury: 5 };
+    }
     assert.deepEqual(changes(reviews, event), {
       posted: 0, refunded: 0, slashed: 0, reward: 0, treasury: 0, points, ...movements[op]
     }, op);
@@ -401,4 +403,33 @@ test("timeout and launch errors mark the run failed", async () => {
   const broken = new FeedManager(() => { throw new Error("Unavailable"); });
   broken.start(root);
   assert.equal(broken.read(new URLSearchParams())?.status, "failed");
+});
+
+test("payouts require a deadline and an explicit settlement after the window and any appeal", () => {
+  const reviews = civicFixture();
+  const reject = rejectSnapshot(reviews);
+  reject(0, { settledAt: 15_000 });
+  reject(1, { appealClosesAt: 15_000 });
+  for (const id of [3, 4, 5]) {
+    const history = reviews.filter(e => e.caseId === id);
+    const first = history.find(e => e.appealClosesAt)!;
+    const settled = history.find(e => e.settledAt)!;
+    const verdict = history.find(e => ["Upheld", "Overturned"].includes(cases[id].steps[e.step].op));
+    const deadline = first.ts + 15_000;
+    assert.equal(first.appealClosesAt, deadline);
+    assert.ok(settled.settledAt! >= deadline);
+    if (id === 4) assert.ok(verdict!.ts > deadline);
+    if (id === 5) assert.ok(verdict!.ts < deadline);
+    for (const e of history.filter(e => e.ts >= first.ts && e.ts < settled.ts)) {
+      assert.ok(e.bonds.every(b => b.refunded + b.reward + b.slashed + b.treasury === 0));
+      assert.equal(e.reputation[e.bonds[1].account], 0);
+      reject(reviews.indexOf(e), { bonds: settled.bonds });
+    }
+    reject(reviews.indexOf(first), { appealClosesAt: undefined });
+    reject(reviews.indexOf(first), { appealClosesAt: Date.now() + 60_000 });
+    for (const settledAt of [deadline - 1, undefined, Date.now() + 60_000]) {
+      reject(reviews.indexOf(settled), { settledAt });
+    }
+    if (verdict) reject(reviews.indexOf(settled), { reputation: reviews[reviews.indexOf(settled) - 1].reputation });
+  }
 });

@@ -1,0 +1,196 @@
+import { prisma } from "@pc/db";
+import { GovernanceParameterInputSchema } from "@pc/shared";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildServer } from "./server";
+import { resetDemoData } from "./seed";
+
+describe.skipIf(process.env.RUN_DB_TESTS !== "true")("deferred challenge settlement", () => {
+  const app = buildServer();
+  const communityId = "community-vancouver", proposer = "demo-proposer", challenger = "demo-challenger";
+  const curator = "demo-curator", juror = "demo-resident";
+  const post = (url: string, payload: Record<string, unknown>) => app.inject({ method: "POST", url, payload });
+
+  beforeEach(async () => {
+    await resetDemoData();
+    expect((await post(`/communities/${communityId}/appeal-jurors`, { actor: proposer, userId: juror, grant: true })).statusCode).toBe(200);
+  });
+  afterEach(() => { vi.useRealTimers(); });
+  afterAll(async () => { await app.close(); await prisma.$disconnect(); });
+
+  async function dispute(ruling = "Rejected") {
+    const created = await post("/questions", {
+      proposer, communityId, title: "Should the library extend summer hours?",
+      body: "Review covering weekends in July.", sponsorDisclosure: "No sponsor."
+    });
+    const questionId: string = created.json().question.id;
+    const path = "/questions/" + questionId;
+    const submit = () => post(path + "/challenges", { challenger, reasonCode: "MisleadingWording", evidence: "A weekend is missing." });
+    const opened = await Promise.all([submit(), submit()]);
+    expect(opened.map(r => r.statusCode).sort()).toEqual([200, 409]);
+    const { id: challengeId, challengeBondId } = opened.find(r => r.statusCode === 200)!.json().challenge;
+    const target = path + "/challenges/" + challengeId;
+    const ruled = await post(target + "/ruling", { juror: curator, ruling, resolution: "Reviewed the published schedule." });
+    expect(ruled.statusCode).toBe(200);
+    const close = Date.parse(ruled.json().challenge.appealClosesAt);
+    expect(close - Date.parse(ruled.json().challenge.ruledAt)).toBe(3600_000);
+    const settle = () => post(target + "/settle", { curator });
+    const file = (appellantId: string) => post(target + "/appeals", { appellantId, appeal: "Reconsider the summer calendar." });
+    const bonds = () => prisma.bond.findMany({ where: { questionId } });
+    const read = async () => (await app.inject({ method: "GET", url: path + "?userId=" + proposer })).json().question.challenges[0];
+    return { questionId, challengeId, challengeBondId, path, target, submit, settle, file, bonds, read, close };
+  }
+
+  async function decide(appealId: string, ruling: string) {
+    const path = "/challenge-appeals/" + appealId;
+    const assigned = await post(path + "/juror-selection", {
+      selectedBy: curator, jurorId: juror, selectionReason: "Forward to the standing juror."
+    });
+    expect(assigned.statusCode).toBe(200);
+    expect((await post("/juror-assignments/" + assigned.json().assignment.id + "/conflict-disclosure", {
+      jurorId: juror, hasConflict: false, disclosure: "No conflicts."
+    })).statusCode).toBe(200);
+    expect((await post(path + "/ruling", {
+      juror, ruling, resolution: "Checked the summer calendar."
+    })).statusCode).toBe(200);
+  }
+
+  it("rejects late filings, client clocks and early release, then pays once even under concurrent retries", async () => {
+    const review = await dispute();
+    expect((await review.submit()).statusCode).toBe(409);
+    expect((await post(review.target + "/settle", { curator: challenger })).statusCode).toBe(403);
+    expect((await post(review.target + "/settle", { curator, now: review.close })).statusCode).toBe(400);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(review.close - 1);
+    expect((await review.settle()).statusCode).toBe(409);
+    expect(await prisma.registryEvent.count({ where: { eventType: "BondSettled", subjectId: review.challengeBondId } })).toBe(0);
+    vi.setSystemTime(review.close);
+    const [late, first, second] = await Promise.all([review.file(challenger), review.settle(), review.settle()]);
+    expect(late.statusCode).toBe(409);
+    expect([first.statusCode, second.statusCode].sort()).toEqual([200, 409]);
+    expect(await review.read()).toMatchObject({ settledAt: new Date(review.close).toISOString(), appealPending: false, finalRuling: "Rejected" });
+    expect(await review.bonds()).toHaveLength(2);
+    expect(await prisma.registryEvent.count({ where: { eventType: "BondSettled", subjectId: review.challengeBondId } })).toBe(1);
+    expect(await prisma.bond.findFirst({ where: { questionId: review.questionId, bondType: "Proposal" } })).toMatchObject({
+      status: "Escrowed", refundedPc: 0, rewardPc: 20
+    });
+    vi.setSystemTime(review.close + 30_000);
+    expect((await post(review.path + "/accept", { curator })).statusCode).toBe(200);
+    const ledger = await app.inject({ method: "GET", url: `/communities/${communityId}/treasury/ledger?questionId=${review.questionId}` });
+    expect(ledger.json().entries).toContainEqual(expect.objectContaining({
+      challengeId: review.challengeId, entryType: "Reward", accountId: proposer, amountPc: 20,
+      createdAt: new Date(review.close).toISOString()
+    }));
+    expect((await review.settle()).statusCode).toBe(409);
+    expect((await review.file(challenger)).statusCode).toBe(409);
+  });
+
+  it("keeps a timely appeal open past the deadline and pays the opposite side only on settlement", async () => {
+    const review = await dispute();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(review.close - 1);
+    const appeal = await review.file(challenger);
+    expect(appeal.statusCode).toBe(200);
+    vi.setSystemTime(review.close + 5_000);
+    expect((await review.settle()).statusCode).toBe(409);
+    expect(await review.read()).toMatchObject({ appealPending: true, settledAt: null, finalRuling: null });
+    await decide(appeal.json().appeal.id, "Overturned");
+    expect(await review.read()).toMatchObject({ appealPending: false, settledAt: null, finalRuling: null });
+    const held = await review.bonds();
+    expect(held).toHaveLength(3);
+    for (const bond of held) expect(bond).toMatchObject({ status: "Escrowed", treasuryPc: 0, rewardPc: 0, refundedPc: 0, slashedPc: 0 });
+    const settled = await review.settle();
+    expect(settled.statusCode).toBe(200);
+    expect(settled.json().challenge).toMatchObject({ ruling: "Rejected", finalRuling: "Sustained" });
+    expect(await review.bonds()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ bondType: "Proposal", slashedPc: 100, treasuryPc: 5 }),
+      expect.objectContaining({ bondType: "Challenge", refundedPc: 50, rewardPc: 45 }),
+      expect.objectContaining({ bondType: "Appeal", refundedPc: 50 })
+    ]));
+    expect((await review.settle()).statusCode).toBe(409);
+    expect(await prisma.reputationEvent.count({ where: { account: challenger, reason: { in: ["SuccessfulChallenge", "SuccessfulAppeal"] } } })).toBe(2);
+  });
+
+  it("holds a remand through both appeals and blocks amendments until settlement", async () => {
+    const review = await dispute("Remanded");
+    const amend = () => post(review.path + "/amendments", { proposer, body: "Include the first and last weekends in July." });
+    const first = await review.file(proposer);
+    const second = await review.file(challenger);
+    expect([first.statusCode, second.statusCode]).toEqual([200, 200]);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(review.close);
+    await decide(first.json().appeal.id, "Upheld");
+    expect((await amend()).statusCode).toBe(409);
+    expect((await review.settle()).statusCode).toBe(409);
+    expect(await prisma.bond.count({ where: { questionId: review.questionId, status: "Escrowed" } })).toBe(4);
+    await decide(second.json().appeal.id, "Upheld");
+    expect((await amend()).statusCode).toBe(409);
+    expect((await review.settle()).statusCode).toBe(200);
+    expect((await amend()).statusCode).toBe(200);
+    expect((await review.submit()).statusCode).toBe(200);
+    expect((await review.settle()).statusCode).toBe(409);
+    expect(await prisma.bond.count({ where: { questionId: review.questionId, bondType: "Appeal", status: "Slashed" } })).toBe(2);
+  });
+
+  it("returns principal when a winning proposal has already missed its voting deadline", async () => {
+    const review = await dispute("Sustained");
+    const appeal = await review.file(proposer);
+    await decide(appeal.json().appeal.id, "Overturned");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(review.close + 24 * 3600_000);
+    expect((await review.settle()).statusCode).toBe(200);
+    expect(await review.bonds()).toContainEqual(expect.objectContaining({ bondType: "Proposal", status: "Refunded", refundedPc: 100, rewardPc: 20 }));
+    expect((await post(review.path + "/accept", { curator })).statusCode).toBe(409);
+    expect((await review.submit()).statusCode).toBe(409);
+  });
+
+  it("keeps the original terms and deposited amounts after a group changes its rules", async () => {
+    const review = await dispute();
+    await prisma.governanceParameterSet.create({ data: {
+      ...GovernanceParameterInputSchema.parse({
+        proposalBondPc: 900, challengeBondPc: 800, appealBondPc: 700, protocolFeePc: 80,
+        failedChallengeProposerRewardPc: 300, challengeWindowHours: 72
+      }),
+      id: "replacement", communityId, proposalHash: "replacement", proposedBy: curator, effectiveAt: new Date(), status: "Active"
+    } });
+    const appeal = await review.file(challenger);
+    expect(appeal.json().stakedPc).toBe("50");
+    await decide(appeal.json().appeal.id, "Upheld");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(review.close);
+    expect((await review.settle()).statusCode).toBe(200);
+    expect((await post(review.path + "/accept", { curator })).statusCode).toBe(200);
+    expect(await review.bonds()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ bondType: "Proposal", refundedPc: 100, rewardPc: 20 }),
+      expect.objectContaining({ bondType: "Challenge", slashedPc: 50, treasuryPc: 5 }),
+      expect.objectContaining({ bondType: "Appeal", slashedPc: 50, treasuryPc: 5 })
+    ]));
+  });
+
+  it("finishes an older pending appeal without reopening its pre-upgrade payout", async () => {
+    const review = await dispute("Sustained");
+    const appeal = await review.file(proposer);
+    // Simulate the legacy shape. Its first verdict already disbursed the bonds.
+    const settledAt = new Date();
+    await prisma.challenge.update({
+      where: { id: review.challengeId }, data: { ruledAt: null, appealClosesAt: null }
+    });
+    await prisma.bond.updateMany({
+      where: { questionId: review.questionId, bondType: "Proposal" },
+      data: { status: "Slashed", slashedPc: 100, treasuryPc: 5, settledAt }
+    });
+    await prisma.bond.update({
+      where: { id: review.challengeBondId }, data: { status: "Refunded", refundedPc: 50, rewardPc: 45, settledAt }
+    });
+    await decide(appeal.json().appeal.id, "Overturned");
+    expect((await review.settle()).statusCode).toBe(409);
+    expect((await review.submit()).statusCode).toBe(409);
+    expect((await post(review.path + "/accept", { curator })).statusCode).toBe(200);
+    expect(await review.bonds()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ bondType: "Proposal", slashedPc: 100, refundedPc: 0, settledAt }),
+      expect.objectContaining({ bondType: "Challenge", refundedPc: 50, rewardPc: 45, settledAt }),
+      expect.objectContaining({ bondType: "Appeal", refundedPc: 50 })
+    ]));
+    const proposal = (await review.bonds()).find(b => b.bondType === "Proposal")!;
+    expect(await prisma.registryEvent.count({ where: { eventType: "BondSettled", subjectId: proposal.id } })).toBe(0);
+  });
+});

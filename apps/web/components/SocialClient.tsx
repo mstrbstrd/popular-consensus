@@ -3,12 +3,15 @@
 import { readSubmission, submissionRequest, type DemoSubmissionStatus } from "./demo-submission";
 import { DemoBallot, DemoVoteNotice, resultActionError, resultActionHint, useDemoDeadline } from "./DemoBallot";
 import { HelpRequest } from "./HelpRequest";
+import { SettlementPanel, type ReviewChallenge, awaitingSettlement } from "./SettlementPanel";
 import { FeedActivity, FeedControls, FeedPosts, useFeedSimulation } from "./FeedSimulation";
 import "./profile-reputation.css";
+import { BadgePreview, ProfileBadges } from "./ProfileBadges";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import {
   BuiltInAnswerSchemas,
   type BallotResponse,
+  type ProfileBadge,
   type DataUnionAccessGrant,
   type DataUnionBuyer,
   type DataUnionClaim,
@@ -182,9 +185,9 @@ type Question = {
       communityBlockResultHash?: string | null;
       finalStatus?: string;
     } | null;
-    resultChallenges?: Array<{ id: string; reasonCode: string; ruling: string; challenger: string }>;
+    resultChallenges?: ReviewChallenge[];
   } | null;
-  challenges: Array<{ id: string; reasonCode: string; ruling: string; challenger: string }>;
+  challenges: ReviewChallenge[];
 };
 
 type DiscussionPost = {
@@ -262,6 +265,7 @@ type FeedItem = {
 
 type ProfileResolveResponse = {
   profile: UserAccount;
+  badges?: ProfileBadge[];
   profileArtifact?: { hash: string } | null;
 };
 
@@ -622,7 +626,22 @@ function ProfileReputation({ points }: { points: number }) {
   );
 }
 
-function ProfileSummary({ user, role }: { user: UserAccount | null; role?: string }) {
+function MyBadges({ user, compact = false }: { user: UserAccount; compact?: boolean }) {
+  const [badges, setBadges] = useState<ProfileBadge[] | null>(null);
+  useEffect(() => {
+    let active = true;
+    void apiCall<ProfileResolveResponse>("/profiles/resolve?userId=" + encodeURIComponent(user.id))
+      .then(data => {
+        if (active && data.profile?.id === user.id) setBadges(data.badges ?? []);
+      })
+      .catch(() => { if (active) setBadges(null); });
+    return () => { active = false; };
+  }, [user]);
+  if (!badges) return null;
+  return compact ? <BadgePreview badges={badges} /> : <ProfileBadges badges={badges} />;
+}
+
+function ProfileSummary({ user, role, preview = false }: { user: UserAccount | null; role?: string; preview?: boolean }) {
   if (!user) {
     return (
       <section className="panel social-profile">
@@ -644,6 +663,7 @@ function ProfileSummary({ user, role }: { user: UserAccount | null; role?: strin
       <div>
         <h2>{user.displayName}</h2>
         <p className="muted">@{user.username}</p>
+        {preview && <MyBadges key={user.id} user={user} compact />}
       </div>
       <ProfileReputation points={user.reputation} />
       <Link className="mini-action profile-view-link" href={profileHrefForUser(user)}>
@@ -1516,6 +1536,8 @@ export function FeedPageClient({ questionId, liveFeed = false }: { questionId?: 
   const pollStatus = selectedQuestion?.poll?.status ?? "Configured";
   const pendingChallenge = selectedQuestion?.challenges.find((challenge) => challenge.ruling === "Pending") ?? null;
   const pendingResultChallenge = selectedQuestion?.poll?.resultChallenges?.find((challenge) => challenge.ruling === "Pending") ?? null;
+  const heldChallenge = selectedQuestion?.challenges.find(awaitingSettlement);
+  const heldResult = selectedQuestion?.poll?.resultChallenges?.find(awaitingSettlement);
   const deadlinePassed = useDemoDeadline(selectedQuestion?.closesAt);
   const isPollOpen = pollStatus === "Open";
   const isActiveUserProposer = Boolean(selectedQuestion && data.activeUser?.id === selectedQuestion.proposer);
@@ -1524,7 +1546,8 @@ export function FeedPageClient({ questionId, liveFeed = false }: { questionId?: 
   const canClosePoll = Boolean(selectedQuestion?.poll && data.activeUser && canCurateSelectedQuestion && isPollOpen);
   const canPostResult = Boolean(selectedQuestion?.poll && data.activeUser && canCurateSelectedQuestion && pollStatus === "Closed");
   const canChallengeQuestion = Boolean(
-    selectedQuestion && data.activeUser && !isActiveUserProposer && ["Submitted", "Challenged", "Accepted"].includes(selectedQuestion.status)
+    selectedQuestion && data.activeUser && !isActiveUserProposer && !pendingChallenge && !heldChallenge &&
+      ["Submitted", "Challenged", "Accepted"].includes(selectedQuestion.status)
   );
   const canRuleChallenge = Boolean(
     pendingChallenge && data.activeUser && canCurateSelectedQuestion && !isActiveUserProposer && !isActiveUserChallenger
@@ -1536,13 +1559,13 @@ export function FeedPageClient({ questionId, liveFeed = false }: { questionId?: 
       !isActiveUserProposer &&
       pollStatus === "Configured" &&
       ["Submitted", "Accepted"].includes(selectedQuestion.status) &&
-      !pendingChallenge
+      !pendingChallenge && !heldChallenge
   );
-  const canChallengeResult = Boolean(selectedQuestion?.poll?.result && data.activeUser && !pendingResultChallenge);
+  const canChallengeResult = Boolean(selectedQuestion?.poll?.result && data.activeUser && !pendingResultChallenge && !heldResult);
   const canRuleResultChallenge = Boolean(pendingResultChallenge && data.activeUser && canCurateSelectedQuestion);
   const canFinalizeAndArchive = Boolean(
     selectedQuestion?.poll?.result &&
-      !pendingResultChallenge &&
+      !pendingResultChallenge && !heldResult &&
       canCurateSelectedQuestion &&
       ["Published", "Corrected"].includes(selectedQuestion.poll.result.finalStatus ?? "Published")
   );
@@ -1964,6 +1987,17 @@ export function FeedPageClient({ questionId, liveFeed = false }: { questionId?: 
   async function refreshSelectedQuestion() {
     await data.refresh(data.activeUser?.id ?? data.activeUserId, data.selectedCommunityId);
     setFeedRefreshNonce((value) => value + 1);
+  }
+
+  async function settleBonds(result = false) {
+    const challenge = result ? heldResult : heldChallenge;
+    if (!selectedQuestion || !challenge || !data.activeUser || (result && !selectedQuestion.poll)) return;
+    const base = result ? `/polls/${selectedQuestion.poll!.id}/results` : `/questions/${selectedQuestion.id}`;
+    await apiCall(`${base}/challenges/${challenge.id}/settle`, {
+      method: "POST", body: JSON.stringify({ curator: data.activeUser.id })
+    });
+    data.setMessage("The final ruling has been settled.");
+    await refreshSelectedQuestion();
   }
 
   async function challengeQuestion() {
@@ -2573,6 +2607,8 @@ export function FeedPageClient({ questionId, liveFeed = false }: { questionId?: 
                   </button>
                 </div>
                 {pendingChallenge ? <small className="action-hint">Open flag: {pendingChallenge.reasonCode}</small> : null}
+                <SettlementPanel challenge={heldChallenge} canSettle={canCurateSelectedQuestion} pending={pending}
+                  onSettle={() => void runCivicAction(() => settleBonds())} />
               </section>
               <section className="action-group">
                 <div className="group-heading">
@@ -2597,6 +2633,8 @@ export function FeedPageClient({ questionId, liveFeed = false }: { questionId?: 
                   </button>
                 </div>
                 {pendingResultChallenge ? <small className="action-hint">Result flag open: {pendingResultChallenge.reasonCode}</small> : null}
+                <SettlementPanel result challenge={heldResult} canSettle={canCurateSelectedQuestion} pending={pending}
+                  onSettle={() => void runCivicAction(() => settleBonds(true))} />
               </section>
             </div>
           ) : (
@@ -2694,7 +2732,7 @@ export function FeedPageClient({ questionId, liveFeed = false }: { questionId?: 
     <section className={shown ? "social-page with-simulation" : "social-page"}>
       <aside className="social-rail">
         {shown && <FeedActivity key={shown.id} run={shown} onReview={demo.focusReview} />}
-        <ProfileSummary user={data.activeUser} role={activeRole} />
+        <ProfileSummary user={data.activeUser} role={activeRole} preview />
         <section className="panel rail-panel">
           <div className="rail-heading">
             <h2>Communities</h2>
@@ -2909,6 +2947,7 @@ export function PublicProfilePageClient({ username }: { username: string }) {
   const data = useSocialData("all");
   const [profile, setProfile] = useState<UserAccount | null>(null);
   const [profileArtifactHash, setProfileArtifactHash] = useState("");
+  const [badges, setBadges] = useState<ProfileBadge[]>([]);
   const [feedItems, setFeedItems] = useState<FeedItem[]>([]);
   const [selectedQuestionId, setSelectedQuestionId] = useState("");
   const [loading, setLoading] = useState(true);
@@ -2945,6 +2984,7 @@ export function PublicProfilePageClient({ username }: { username: string }) {
         const feedData = await apiCall<{ items: FeedItem[] }>(`/feed?${params.toString()}`);
         if (!active) return;
         setProfile(profileData.profile);
+        setBadges(profileData.badges ?? []);
         setProfileArtifactHash(profileData.profileArtifact?.hash ?? "");
         setFeedItems(feedData.items ?? []);
       } catch (profileError) {
@@ -3055,6 +3095,7 @@ export function PublicProfilePageClient({ username }: { username: string }) {
         </div>
       </section>
 
+      <ProfileBadges badges={badges} />
       <section className="profile-stats-row">
         <div>
           <small>Followers</small>
@@ -3353,6 +3394,7 @@ export function AccountPageClient() {
         </section>
       </div>
 
+      <MyBadges key={data.activeUser.id} user={data.activeUser} />
       <section className="account-grid">
         <form className="panel auth-form" onSubmit={createCommunity}>
           <div className="section-heading">
