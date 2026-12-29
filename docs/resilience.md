@@ -37,6 +37,35 @@ and wait for cleanup. The latest completed result is available until a new
 run or server restart. Filing, voting and service interruptions in these
 trials use disposable services separate from your saved polls.
 
+### Live votes and comments
+
+Open [Questions](http://127.0.0.1:3000/feed?live=1) in the local demo.
+**Start live feed** creates three temporary communities. The library,
+community garden and makers club each get a poll. Three groups of 100
+fictional people visit over about two minutes. Each person opens their
+community feed and votes. Eighteen people per poll also post a scripted
+comment. Each run shuffles the participants and draws fresh answers
+independently of the comment text.
+
+The cards above the saved questions show the latest voter and comment.
+Select the vote count for the full list of fictional participants, or the
+comment count for the conversation. In **Happening now**, choose **Comments**
+to follow all three conversations. **Hide simulation** leaves the run going.
+**Stop feed** ends the trial without publishing results. Reload to rejoin
+an active run or select **Last run** to reopen the latest trial until the
+server restarts or a new trial replaces it.
+
+Each update corresponds to a successful local API action. The server sends
+indices into the fictional cast and script, plus timestamps. The client
+requests changes roughly twice per second while the feed is visible and
+recovers missed events on return. Individual answers and voting credentials
+stay off this stream. After closing, the worker compares each poll's tally
+and acceptance history with the submitted votes and checks the published
+comments against their authors and text. All three results appear together
+after the checks and cleanup succeed. The demo operator can still read votes.
+Fictional public participation leaves the visibility rules for real users
+unchanged.
+
 ## Reproduce the trials
 
 Follow the [crowd setup](crowd-simulation.md) for Node, pnpm, Prisma and

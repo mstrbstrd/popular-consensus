@@ -220,3 +220,24 @@
   .sim-runline { gap: 6px; }
   .sim-runline .sim-jump { padding: 0 6px; }
 }
+
+.sim-feed-entry { display: grid; justify-items: end; gap: 8px; }
+.sim-feed-entry a {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 15px;
+  color: var(--sim-blue);
+  font-size: 14px;
+  font-weight: 750;
+  text-decoration: none;
+  border: 1px solid #bde9fa;
+  background: #ecf9ff;
+  border-radius: 24px;
+}
+.sim-feed-entry a:hover { border-color: var(--cyan); }
+@media (max-width: 825px) {
+  .sim-heading { display: grid; gap: 12px; }
+  .sim-feed-entry { justify-items: start; }
+  .sim-feed-entry a { font-size: 13px; padding: 9px 12px; }
+}

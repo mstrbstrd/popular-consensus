@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
-import { scenarios, type Progress, type Run, type Scenario, type SimulationState } from "./simulation-types";
+import { scenarios, type Progress, type Run, type Scenario } from "./simulation-types";
 import { phases } from "./simulation-phases";
 
 // The browser can choose a preset. The command, arguments, working directory
@@ -158,7 +158,14 @@ async function body(request: Request): Promise<Record<string, unknown> | undefin
   } catch { /* Do not echo malformed inputs. */ }
 }
 
-export async function simulationResponse(request: Request, manager: SimulationManager, root?: string) {
+// Both simulation endpoints use the same loopback, launcher and mutation
+// checks. A read can only return a snapshot of a run, never start a process.
+export async function localRunnerResponse<T, S extends string>(
+  request: Request, root: string | undefined, presets: readonly S[],
+  read: (query: URLSearchParams) => T | null,
+  start: (root: string, scenario: S) => boolean,
+  cancel: (id: string) => boolean
+) {
   const { headers, method } = request;
   const host = headers.get("host") ?? "";
   const url = new URL(request.url);
@@ -167,8 +174,8 @@ export async function simulationResponse(request: Request, manager: SimulationMa
     && url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname);
   const enabled = local && !!root && isAbsolute(root);
   const respond = (status: number, visible = true) => Response.json({
-    enabled: visible && enabled, run: visible && enabled ? manager.run : null
-  } satisfies SimulationState, { status, headers: { "Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "same-origin" } });
+    enabled: visible && enabled, run: visible && enabled ? read(url.searchParams) : null
+  }, { status, headers: { "Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "same-origin" } });
   if (!local || (origin !== null && origin !== "http://" + host)) return respond(403, false);
   if (method === "GET") return respond(200);
   if (!enabled || !root || origin !== "http://" + host || headers.get("x-pc-simulation") !== "1" ||
@@ -176,9 +183,13 @@ export async function simulationResponse(request: Request, manager: SimulationMa
       (headers.has("sec-fetch-site") && headers.get("sec-fetch-site") !== "same-origin")) return respond(403, false);
   if (url.search) return respond(400);
   const input = await body(request);
-  if (method === "POST" && typeof input?.scenario === "string" && scenarios.some(name => name === input.scenario)) {
-    return respond(manager.start(root, input.scenario as Scenario) ? 202 : 409);
-  }
-  if (method === "DELETE" && typeof input?.id === "string") return respond(manager.cancel(input.id) ? 202 : 409);
+  const preset = presets.find(name => name === input?.scenario);
+  if (method === "POST" && preset !== undefined) return respond(start(root, preset) ? 202 : 409);
+  if (method === "DELETE" && typeof input?.id === "string") return respond(cancel(input.id) ? 202 : 409);
   return respond(400);
+}
+
+export function simulationResponse(request: Request, manager: SimulationManager, root?: string) {
+  return localRunnerResponse(request, root, scenarios, () => manager.run,
+    (cwd, scenario) => manager.start(cwd, scenario), id => manager.cancel(id));
 }

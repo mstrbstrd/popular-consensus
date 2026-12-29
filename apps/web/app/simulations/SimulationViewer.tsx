@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import Link from "next/link";
 import {
   Activity, ArrowRight, Check, CircleCheck, Clock3, Gauge, LoaderCircle, MonitorSmartphone, Pause, Play,
   Radio, RefreshCw, RotateCcw, ServerOff, ShieldCheck, Square, UsersRound, WifiOff, Zap
@@ -230,7 +231,10 @@ export function SimulationViewer() {
     <div className="simulation-lab">
       <header className="sim-heading">
         <div><h1>Simulations</h1><p>Watch a recorded poll or run a new one with fictional voters.</p></div>
-        <span className="sim-safe"><ShieldCheck size={17} aria-hidden /> Separate from your saved polls</span>
+        <div className="sim-feed-entry">
+          <Link href="/feed?live=1"><UsersRound size={18} aria-hidden /> Watch votes and comments in the feed <ArrowRight size={16} aria-hidden /></Link>
+          <span className="sim-safe"><ShieldCheck size={17} aria-hidden /> Separate from your saved polls</span>
+        </div>
       </header>
       <div className="sim-layout">
         <aside className="scenario-picker" aria-label="Simulation scenarios">

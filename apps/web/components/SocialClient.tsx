@@ -3,6 +3,7 @@
 import { readSubmission, submissionRequest, type DemoSubmissionStatus } from "./demo-submission";
 import { DemoBallot, DemoVoteNotice, resultActionError, resultActionHint, useDemoDeadline } from "./DemoBallot";
 import { HelpRequest } from "./HelpRequest";
+import { FeedActivity, FeedControls, FeedPosts, useFeedSimulation } from "./FeedSimulation";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import {
   BuiltInAnswerSchemas,
@@ -1409,8 +1410,10 @@ export function SignupPageClient() {
   );
 }
 
-export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
+export function FeedPageClient({ questionId, liveFeed = false }: { questionId?: string; liveFeed?: boolean } = {}) {
   const router = useRouter();
+  const demo = useFeedSimulation(!questionId, liveFeed);
+  const shown = demo.visible ? demo.run : null;
   const data = useSocialData("all");
   const [feedMode, setFeedMode] = useState<FeedMode>("home");
   const [feedScope, setFeedScope] = useState<FeedScope>("global");
@@ -2642,8 +2645,9 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
   }
 
   return (
-    <section className="social-page">
+    <section className={shown ? "social-page with-simulation" : "social-page"}>
       <aside className="social-rail">
+        {shown && <FeedActivity key={shown.id} run={shown} />}
         <ProfileSummary user={data.activeUser} role={activeRole} />
         <section className="panel rail-panel">
           <div className="rail-heading">
@@ -2758,13 +2762,8 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
       </aside>
 
       <div className="social-main">
-        <section className="feed-hero">
-          <div>
-            <p className="eyebrow">Community questions</p>
-            <h1>{siteCopy.nav.feed}</h1>
-            <p className="muted">Ask something silly or weigh in on a local issue. Use made-up details in this demo.</p>
-          </div>
-        </section>
+        <FeedControls demo={demo} />
+        {shown && <FeedPosts key={shown.id} run={shown} />}
 
         <button className="compose-fab" type="button" aria-label="Ask a question" onClick={() => setComposeOpen(true)}>
           <IconOnly icon={Plus} />

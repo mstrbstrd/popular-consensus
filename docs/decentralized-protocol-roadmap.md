@@ -132,6 +132,16 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 
 ## Current Focus
 
+### 29 December · Live participation in Questions
+
+- [x] Show simulated polls alongside saved questions in the [live feed](resilience.md#live-votes-and-comments). Display named votes and comments only after successful API actions in a disposable local database.
+- [x] Let observers follow three conversations, expand a thread or participant list, reconnect to a running trial and hide or stop the simulation.
+- [x] Check 300 votes, 54 comments and three final tallies against stored records. Withhold breakdowns until all three polls pass.
+
+**Still open.** The fictional cast demonstrates visible participation.
+Keep real participants' choice of public or private participation independent
+of ballot secrecy. No real account activity enters this stream.
+
 ### 28 December · Simulations in the app
 
 - [x] Link [Simulations](resilience.md#watch-in-the-app) from the home page, navigation and testing hub. Show seven recorded trials with playback controls and a phone layout.

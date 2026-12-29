@@ -152,6 +152,12 @@ See the [devnet runbook](docs/local-appchain-devnet-runbook.md) to start service
 
 ### Try hundreds of fictional participants
 
+In [Questions](http://127.0.0.1:3000/feed?live=1), select **Start live feed**
+to watch 300 fictional neighbours vote on three polls and post 54 comments.
+Select the vote count to see participants or the comment count to read the
+thread as new comments arrive. This [two-minute exercise](docs/resilience.md#live-votes-and-comments)
+uses the same local prerequisites as the other simulations.
+
 Select **Watch simulations** on the homepage or **Simulations** in the
 navigation. [Open the player](http://127.0.0.1:3000/simulations) to watch
 seven recorded runs, pause or skip to the checked results. With the

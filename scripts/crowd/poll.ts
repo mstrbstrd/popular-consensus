@@ -41,7 +41,7 @@ function requireOpenQuestion(value: unknown, poll: Poll): void {
  * Requires demo mode with authentication disabled in a disposable sandbox.
  * Proposal bonds/fees are explicitly zero; closure later simulates the deadline.
  */
-export async function openPoll(request: Request): Promise<Poll> {
+export async function openPoll(request: Request, topic?: { title: string; body: string; community: string }): Promise<Poll> {
   const runId = randomBytes(6).toString("hex");
   const guide = await request("setup-user-guide", "/users", {
     username: `crowd_guide_${runId}`, displayName: "Synthetic crowd guide", bio: "Disposable concurrency rehearsal account."
@@ -64,7 +64,7 @@ export async function openPoll(request: Request): Promise<Poll> {
   });
   if (issuer?.credentialIssuer?.id !== issuerId) throw new Error("Crowd fixture voting-pass issuer was not created");
   const community = await request("setup-community", "/communities", {
-    creatorId: curatorId, name: "Synthetic picnic rehearsal", slug: `crowd-${runId}`,
+    creatorId: curatorId, name: topic?.community ?? "Synthetic picnic rehearsal", slug: `crowd-${runId}`,
     description: "Disposable crowd simulation. No real community, decision, payment or authority.",
     visibility: "Public", credentialSchemaId
   });
@@ -85,11 +85,11 @@ export async function openPoll(request: Request): Promise<Poll> {
   }
   const created = await request("setup-question", "/questions", {
     proposer: proposerId, communityId, credentialSchemaId, audience: "Public", resultMode: "PeopleVote",
-    title: "Should the fictional picnic include a shaded reading corner?",
-    body: "Choose support, oppose, or abstain in this disposable concurrency simulation. This has no real-world consequence.",
+    title: topic?.title ?? "Should the fictional picnic include a shaded reading corner?",
+    body: topic?.body ?? "Choose support, oppose, or abstain in this disposable concurrency simulation. This has no real-world consequence.",
     sponsorDisclosure: "Synthetic local rehearsal only. No real sponsor, payment or mandate.",
     methodologyLabel: "Synthetic generated participants; never a population finding.",
-    answerSchemaId: "answer-binary-support-oppose", topicIds: ["play", "picnic"], geoScope: "Fictional sandbox"
+    answerSchemaId: "answer-binary-support-oppose", topicIds: topic ? ["simulation"] : ["play", "picnic"], geoScope: "Fictional sandbox"
   });
   const poll: Poll = {
     runId, communityId, questionId: id(created?.question?.id), pollId: id(created?.question?.poll?.id),
