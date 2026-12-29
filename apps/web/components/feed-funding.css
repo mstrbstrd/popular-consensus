@@ -35,3 +35,17 @@
 @media (max-width: 540px) {
   .trial-goal { padding: 12px; }
 }
+
+.trial-goal[data-status=AwaitingVote] { --accent: #613896; --wash: #f5efff; --line: #dbc8f3; }
+.trial-goal[data-status=VoteFailed] { --accent: #7d4807; --wash: #fff6df; --line: #f2d59f; }
+.funding-rule, .funding-votes { font-size: 12px; font-weight: 700; color: var(--accent); }
+.funding-votes { display: flex; gap: 4px 16px; flex-wrap: wrap; align-items: center; }
+.funding-votes span { color: #526571; font-weight: 550; }
+.funding-votes strong { font-size: 13px; }
+.trial-goal .trial-receipt code { display: block; overflow-wrap: anywhere; }
+@container (min-width: 560px) {
+  .trial-goal:not([data-compact=true]) { grid-template-columns: 1fr auto; gap: 5px 9px; padding: 13px 16px; }
+  .trial-goal:not([data-compact=true]) > * { grid-column: 1 / -1; }
+  .trial-goal:not([data-compact=true]) > p:not(.trial-goal-result) { grid-column: 1; }
+  .trial-goal:not([data-compact=true]) .funding-rule { grid-column: 2; align-self: center; }
+}

@@ -48,8 +48,8 @@ export function SettlementPanel({ challenge, result, canSettle, pending, onSettl
       The cross-community council deadline {councilDue ? "passed" : "is"} at{" "}
       <time dateTime={challenge.councilAt}>{new Date(challenge.councilAt).toLocaleString()}</time>.
       {councilDue
-        ? " Reserve authority has expired. An eligible outside delegate must decide this appeal before settlement."
-        : " If the reserves withdraw or miss this deadline, a curator can then refer the appeal to an outside delegate."}
+        ? " Reserve authority has expired. Two matching votes from three outside delegates are required before settlement."
+        : " If the reserves withdraw or miss this deadline, a curator can then refer the appeal to three outside delegates."}
     </p>}
     {canSettle && <button type="button" onClick={onSettle} disabled={!ready || pending}>
       Settle {label} bonds

@@ -17,15 +17,15 @@ export function liveProfileBadges(events: CivicEvent[], account: number) {
     if (primaryJurors.includes(account)) evidence.push({ kind: "AppealJuror", group });
     if (reserveJurors.includes(account)) evidence.push({ kind: "ReserveJuror", group });
   }
-  const jurors = new Map<number, number>();
+  const heard = new Set<number>();
   for (const { caseId, step, bonds, ts, settledAt } of events) {
     const item = cases[caseId];
     const action = item.steps[step];
     const proposal = bonds.find(b => b.type === "Proposal");
     if (action.op === "Open" && proposal?.account === account) evidence.push({ kind: "PollAuthor", at: ts });
-    if (action.op === "Upheld" || action.op === "Overturned") jurors.set(caseId, action.actor);
+    if (action.actor === account && (action.vote || action.op === "Upheld" || action.op === "Overturned")) heard.add(caseId);
     if (action.op !== "Settle" || settledAt === undefined) continue;
-    if (jurors.get(caseId) === account) evidence.push({ kind: "AppealReview", at: settledAt });
+    if (heard.has(caseId)) evidence.push({ kind: "AppealReview", at: settledAt });
     const name = action.group ?? item.group;
     if (proposal?.slashed) {
       if (proposal.account === account) evidence.push({

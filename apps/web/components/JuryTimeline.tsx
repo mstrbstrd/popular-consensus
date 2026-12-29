@@ -46,7 +46,10 @@ export function JuryTimeline({ events, caseId, live, show, openAppeal }: Props) 
   if (!group.reserveJurors.length || !history.length) return null;
   const selected = history.filter(e => action(e).juror !== undefined).at(-1);
   const current = selected && action(selected).juror;
-  const cleared = history.find(e => action(e).op === "ClearConflict");
+  const cleared = history.filter(e => action(e).op === "ClearConflict");
+  const votes = history.filter(e => e.councilBallot);
+  const tally = votes.at(-1)?.councilBallot;
+  const split = tally?.upheld === 1 && tally.overturned === 1;
   const verdict = history.find(e => ["Upheld", "Overturned"].includes(action(e).op));
   const paid = history.find(e => e.settledAt);
   const { held } = balances(history.at(-1)!.bonds);
@@ -54,15 +57,18 @@ export function JuryTimeline({ events, caseId, live, show, openAppeal }: Props) 
   const name = current !== undefined ? cast[current].name : "";
   const recused = withdrawals.some(e => action(e).actor === current);
   const exhausted = group.reserveJurors.every(a => withdrawals.some(e => action(e).actor === a));
-  const title = verdict ? name + " " + action(verdict).action.toLowerCase()
-    : council ? name + (cleared ? " is reviewing for the council" : " assigned by council order")
+  const title = verdict ? "Council " + (action(verdict).op === "Upheld" ? "upheld" : "overturned") + " the ruling · 2–1"
+    : split ? "Council split 1–1"
+    : council ? votes.length ? "First council vote recorded" : "Three delegates assigned"
     : exhausted ? "All reserves withdrew"
     : escalated ? recused ? "Next reserve pending" : name + " assigned from the reserve jury"
     : deadline ? "All primary jurors withdrew"
     : withdrawals.length ? withdrawals.length + " of " + group.primaryJurors.length + " primary jurors withdrew"
     : "Primary jury";
   const status = !live && !paid ? "Review stopped" : paid ? "Settled" : verdict ? "Awaiting settlement"
-    : council ? cleared ? "No conflict declared" : "Disclosure pending"
+    : split ? "Deciding vote pending"
+    : council ? votes.length ? "Two matching votes needed" :
+      cleared.length === 3 ? "All conflicts checked" : cleared.length + " of 3 conflicts checked"
     : escalated ? councilSeconds ? "Council eligible in " + councilSeconds + "s" : "Council eligible · Awaiting assignment"
     : deadline ? seconds ? "Reserve eligible in " + seconds + "s" : "Reserve eligible · Awaiting assignment"
     : current !== undefined && !recused ? "Disclosure pending" : "Assignment pending";
@@ -83,7 +89,7 @@ export function JuryTimeline({ events, caseId, live, show, openAppeal }: Props) 
         const active = current === account && !withdrawal;
         const note = withdrawal ? "Withdrew · " + clock(withdrawal.ts) :
           council?.timedOutJuror === account ? "Timed out" :
-          active ? verdict ? "Ruled" : cleared ? "Reviewing" : escalated && !council ? "Awaiting reply" : "Assigned" :
+          active ? verdict ? "Ruled" : cleared.length ? "Reviewing" : escalated && !council ? "Awaiting reply" : "Assigned" :
           label === "Reserve jury" ? "On reserve" : "Available";
         return <button type="button" key={account} onClick={() => show(account)} data-active={active}>
           <span>{cast[account].name}</span><small>{note}</small>
@@ -112,9 +118,31 @@ export function JuryTimeline({ events, caseId, live, show, openAppeal }: Props) 
       </div>
       <p>{council?.timedOutJuror !== undefined
         ? cast[council.timedOutJuror].name + " did not respond. The reserve assignment expired."
-        : exhausted ? "Both reserves declared conflicts." : "If no reserve rules in time, an outside delegate can take the case."}
+        : exhausted ? "Both reserves declared conflicts." : "If no reserve rules in time, three outside delegates can take the case."}
         {council?.councilAssignedAt ? " Referred at " + clock(council.councilAssignedAt) + "." : " Funds stay locked."}</p>
-      {list(group.councilJurors, group.councilHome + " · Outside " + group.name)}
+      <div className="jury-votes" aria-label="Council votes">
+        <div className="jury-score">
+          <strong>{group.councilHome} · Outside {group.name}</strong>
+          {council && <span role="status">{tally?.upheld ?? 0} uphold · {tally?.overturned ?? 0} overturn</span>}
+        </div>
+        <div className="jury-seats">
+          {group.councilJurors.map(account => {
+            const ballot = votes.find(e => action(e).actor === account)?.councilBallot;
+            const clear = cleared.some(e => action(e).actor === account);
+            return <button type="button" key={account} onClick={() => show(account)} data-vote={ballot?.ruling}>
+              <span>{cast[account].name}</span>
+              <b>{ballot ? ballot.ruling === "Upheld" ? "Uphold" : "Overturn" :
+                clear ? "Ready to vote" : council ? "Checking conflicts" : "On standby"}</b>
+            </button>;
+          })}
+        </div>
+        {council && <p>{verdict ? "Majority reached." : split ? "One vote each way. The last vote decides." :
+          "Two matching votes decide the appeal."} {votes.length > 0 && !paid && "Escrow stays locked."}</p>}
+      </div>
+      {votes.length > 0 && <details className="trial-receipt">
+        <summary>How the council voted ({votes.length})</summary>
+        {votes.map(e => <div key={e.step}><b>{cast[action(e).actor].name} · {action(e).action}</b><p>{action(e).detail}</p></div>)}
+      </details>}
     </div>}
     {!!withdrawals.length && <details className="trial-receipt">
       <summary>Why jurors withdrew ({withdrawals.length})</summary>

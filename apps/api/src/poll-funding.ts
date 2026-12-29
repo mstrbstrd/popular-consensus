@@ -1,7 +1,9 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { prisma, type Prisma } from "@pc/db";
+import { hashJson, type ArtifactStorageAdapter } from "@pc/artifacts";
 import { z } from "zod";
 import { config } from "./config";
+import { readPollRoundSnapshot } from "./poll-round";
 import { requireState, withReviewErrors } from "./question-review";
 
 type Tx = Prisma.TransactionClient;
@@ -12,8 +14,9 @@ type Hooks = {
 const openingBalance = 150;
 const amount = z.number().int().min(1).max(1_000_000);
 const actor = z.string().min(1).max(256);
-const start = z.object({ actor, goalPc: amount, purpose: z.string().trim().min(5).max(240) }).strict();
-const pledge = z.object({ actor, amountPc: amount, authorize: z.literal(true), requestId: z.string().uuid().optional() }).strict();
+const requirePassingVote = z.boolean().default(false);
+const start = z.object({ actor, goalPc: amount, purpose: z.string().trim().min(5).max(240), requirePassingVote }).strict();
+const pledge = z.object({ actor, amountPc: amount, authorize: z.literal(true), requestId: z.string().uuid().optional(), requirePassingVote }).strict();
 const cancel = z.object({ actor, pledgeId: z.string().min(1).max(100).optional() }).strict();
 const endpoint = "/polls/:pollId/funding";
 const rehearsal = () => process.env.PC_CROWD_SANDBOX === "true" && !config.requireAuth;
@@ -64,9 +67,10 @@ export function registerPollFunding(app: FastifyInstance, hooks: Hooks) {
 }
 
 const pollView = {
-  status: true,
+  status: true, roundSnapshotHash: true,
   question: { select: {
     proposer: true, status: true, audience: true, opensAt: true, closesAt: true,
+    answerSchemaId: true, resultMode: true,
     community: { select: { id: true, visibility: true, registryStatus: true } }
   } }
 } satisfies Prisma.PollSelect;
@@ -92,9 +96,18 @@ function open(poll: PollView, now: Date) {
   return poll.status === "Open" && q.status === "Open" && q.opensAt <= now && q.closesAt > now;
 }
 
-function status(funding: Pick<Funding, "fundedAt" | "cancelledAt" | "closesAt">, poll: PollView, now: Date) {
+function voteEligible(poll: PollView) {
+  return !!poll.roundSnapshotHash && poll.question.answerSchemaId === "answer-binary-support-oppose" &&
+    ["PeopleVote", "ShowBoth"].includes(poll.question.resultMode);
+}
+
+const fundingState = {
+  fundedAt: true, cancelledAt: true, closesAt: true, goalReachedAt: true, requirePassingVote: true, decidedAt: true
+} as const;
+function status(funding: Pick<Funding, keyof typeof fundingState>, poll: PollView, now: Date) {
   if (funding.fundedAt) return "Funded";
   if (funding.cancelledAt) return "Cancelled";
+  if (funding.requirePassingVote && funding.goalReachedAt) return funding.decidedAt ? "VoteFailed" : "AwaitingVote";
   return open(poll, now) && funding.closesAt > now ? "Open" : "Expired";
 }
 
@@ -112,7 +125,7 @@ async function walletFor(tx: Tx, userId: string, pollId: string, now: Date) {
   const entries = await tx.pollPledge.findMany({
     where: { userId, cancelledAt: null },
     select: { id: true, pollId: true, amountPc: true, funding: {
-      select: { fundedAt: true, cancelledAt: true, closesAt: true, poll: { select: pollView } }
+      select: { ...fundingState, poll: { select: pollView } }
     } }
   });
   let balancePc = openingBalance + (income._sum.goalPc ?? 0);
@@ -123,7 +136,7 @@ async function walletFor(tx: Tx, userId: string, pollId: string, now: Date) {
     if (state === "Funded") {
       balancePc -= entry.amountPc;
       if (entry.pollId === pollId) paidPc = entry.amountPc;
-    } else if (state === "Open") {
+    } else if (state === "Open" || state === "AwaitingVote") {
       reservedPc += entry.amountPc;
       if (entry.pollId === pollId) {
         pledgePc = entry.amountPc;
@@ -141,11 +154,15 @@ async function snapshot(tx: Tx, pollId: string, userId: string | null, now = new
   return {
     campaign: funding && {
       pollId, goalPc: funding.goalPc, purpose: funding.purpose, status: status(funding, poll, now),
+      requirePassingVote: funding.requirePassingVote, goalReachedAt: funding.goalReachedAt ?? funding.fundedAt,
+      decidedAt: funding.decidedAt, resultArtifactHash: funding.resultArtifactHash,
+      finalSupport: funding.finalSupport, finalOppose: funding.finalOppose,
       beneficiaryId: funding.beneficiaryId, beneficiary: funding.beneficiary,
       committedPc: total(funding.pledges), collectedPc: funding.fundedAt ? funding.goalPc : 0,
       backers: funding.pledges.length, closesAt: funding.closesAt, fundedAt: funding.fundedAt
     },
     wallet,
+    canRequirePassingVote: voteEligible(poll),
     canStart: !funding && open(poll, now) && poll.question.proposer === userId
   };
 }
@@ -164,8 +181,10 @@ async function change(tx: Tx, pollId: string, action: Action) {
   if ("goalPc" in action) {
     requireState(userId === question.proposer, 403, "Only the poll author can add a goal.");
     requireState(!funding, 409, "This poll already has a funding goal.");
+    requireState(!action.requirePassingVote || voteEligible(poll), 409, "Choose a Support / Oppose poll that counts individual votes.");
     await tx.pollFunding.create({ data: {
-      pollId, beneficiaryId: userId, purpose: action.purpose, goalPc: action.goalPc, closesAt: question.closesAt
+      pollId, beneficiaryId: userId, purpose: action.purpose, goalPc: action.goalPc,
+      closesAt: question.closesAt, requirePassingVote: action.requirePassingVote
     } });
     return;
   }
@@ -183,6 +202,7 @@ async function change(tx: Tx, pollId: string, action: Action) {
     return;
   }
   requireState(userId !== funding.beneficiaryId, 403, "You cannot pledge to your own campaign.");
+  requireState(action.requirePassingVote === funding.requirePassingVote, 409, "Review the collection rule and authorize it again.");
   requireState(!existing, 409, "Cancel your current pledge before making a new one.");
   const next = total(funding.pledges) + action.amountPc;
   requireState(next <= funding.goalPc, 409, "Choose an amount within the remaining goal.");
@@ -195,10 +215,16 @@ async function change(tx: Tx, pollId: string, action: Action) {
     409, "This authorization has already been used.");
   const acceptedAt = new Date();
   requireState(status(funding, poll, acceptedAt) === "Open", 409, "The funding deadline has passed.");
-  await tx.pollPledge.create({ data: { id: action.requestId, pollId, userId, amountPc: action.amountPc, createdAt: acceptedAt } });
+  await tx.pollPledge.create({ data: {
+    id: action.requestId, pollId, userId, amountPc: action.amountPc,
+    requirePassingVote: action.requirePassingVote, createdAt: acceptedAt
+  } });
   if (next === funding.goalPc) {
-    // This single transition posts all debits and the matching credit together.
-    await tx.pollFunding.update({ where: { pollId }, data: { fundedAt: acceptedAt } });
+    // Freeze the full set of authorizations. A conditional campaign remains
+    // reserved across poll closure, result publication and any challenges.
+    await tx.pollFunding.update({ where: { pollId }, data: {
+      goalReachedAt: acceptedAt, fundedAt: funding.requirePassingVote ? null : acceptedAt
+    } });
   }
 }
 
@@ -212,12 +238,94 @@ export async function feedFunding(pollIds: string[]) {
       poll: { question: { audience: "Public", community: { visibility: "Public" } } }
     },
     select: {
-      pollId: true, goalPc: true, fundedAt: true, closesAt: true, cancelledAt: true,
+      pollId: true, goalPc: true, ...fundingState,
       poll: { select: pollView }, pledges: { where: { cancelledAt: null }, select: { amountPc: true } }
     }
   });
   const now = new Date();
   return new Map(campaigns.map(c => [c.pollId, {
-    goalPc: c.goalPc, committedPc: total(c.pledges), status: status(c, c.poll, now)
+    goalPc: c.goalPc, committedPc: total(c.pledges), status: status(c, c.poll, now),
+    ...(c.requirePassingVote && { requirePassingVote: true })
   }]));
+}
+
+const tallyCount = z.number().int().nonnegative().safe();
+const countsSchema = z.object({ support: tallyCount, oppose: tallyCount, abstain: tallyCount }).strict();
+const tallySchema = z.object({
+  artifactKind: z.literal("result-artifact"), schemaVersion: z.literal("pc-result-artifact-v1"),
+  pollId: z.string(), questionId: z.string(), roundSnapshotHash: z.string(), resultMode: z.string(),
+  answerSchema: z.object({ answerSchemaId: z.literal("answer-binary-support-oppose") }),
+  counts: countsSchema, turnout: tallyCount, invalidBallots: z.literal(0),
+  proofReference: z.string(), privacyReport: z.object({ passes: z.literal(true), privacyThreshold: tallyCount }).passthrough(),
+  tallyPublicationProof: z.object({ hash: z.string(), validationStatus: z.literal("Verified") })
+});
+const publicationSchema = z.object({
+  artifactKind: z.literal("tally-publication-proof"), schemaVersion: z.literal("pc-tally-publication-proof-v1"),
+  pollId: z.string(), questionId: z.string(), aggregateCountsHash: z.string(), validationStatus: z.literal("Verified"),
+  validationChecks: z.array(z.object({ id: z.string(), ok: z.literal(true) })).nonempty()
+});
+const correctionSchema = z.object({
+  artifactKind: z.literal("result-artifact-correction"), schemaVersion: z.literal("pc-result-artifact-correction-v1"),
+  previousArtifactHash: z.string(), artifact: z.record(z.string(), z.unknown())
+});
+
+// Called inside result finalization, after the question lock and the challenge,
+// appeal and bond checks. No caller can submit a pass/fail claim or a count.
+export async function settleVoteFunding(tx: Tx, pollId: string, store: ArtifactStorageAdapter) {
+  const funding = await tx.pollFunding.findFirst({
+    where: { pollId, requirePassingVote: true, goalReachedAt: { not: null }, cancelledAt: null, decidedAt: null },
+    include: { pledges: { where: { cancelledAt: null } } }
+  });
+  if (!funding) return;
+  const hold = "Could not verify this campaign’s final result. Pledges remain reserved.";
+  const poll = await tx.poll.findUniqueOrThrow({
+    where: { id: pollId }, include: { result: true, question: { include: { community: true } } }
+  });
+  const { question, result } = poll;
+  requireState(result?.finalStatus === "Finalized" && poll.status === "ResultPublished" &&
+    question.status === "Finalized" && question.audience === "Public" && question.community?.visibility === "Public" &&
+    voteEligible(poll) && readPollRoundSnapshot(poll) && result.tallyPublicationProofHash &&
+    funding.beneficiaryId === question.proposer && funding.closesAt.getTime() === question.closesAt.getTime() &&
+    funding.goalReachedAt && funding.goalReachedAt < funding.closesAt && !funding.fundedAt &&
+    funding.pledges.every(p => p.requirePassingVote && p.amountPc > 0 && p.createdAt <= funding.goalReachedAt!) &&
+    total(funding.pledges) === funding.goalPc, 409, hold);
+
+  const sealed = await store.verify(result.resultArtifactHash);
+  requireState(sealed.valid, 409, hold);
+  let document = sealed.value, reference = result.resultArtifactHash;
+  // A correction wraps the original tally. Check the chain before using any
+  // embedded counts, including after an appeal restores an earlier artifact.
+  for (;;) {
+    const correction = correctionSchema.safeParse(document);
+    if (!correction.success) break;
+    const { previousArtifactHash, artifact } = correction.data;
+    requireState(hashJson(artifact) === previousArtifactHash && await tx.registryEvent.findFirst({
+      where: { eventType: "ResultCorrected", subjectId: question.id, newHash: reference, previousHash: previousArtifactHash }
+    }), 409, hold);
+    document = artifact;
+    reference = previousArtifactHash;
+  }
+  const resultData = tallySchema.safeParse(document);
+  const proof = await store.verify(result.tallyPublicationProofHash);
+  const proofData = publicationSchema.safeParse(proof.value);
+  requireState(resultData.success && proof.valid && proofData.success && await tx.registryEvent.findFirst({
+    where: { eventType: "ResultPublished", subjectId: question.id, newHash: reference }
+  }), 409, hold);
+  const tally = resultData.data, publication = proofData.data;
+  const { support, oppose, abstain } = tally.counts;
+  requireState(tally.pollId === pollId && tally.questionId === question.id && tally.resultMode === question.resultMode &&
+    tally.roundSnapshotHash === poll.roundSnapshotHash && tally.turnout === result.turnout && result.invalidBallots === 0 &&
+    support + oppose + abstain === tally.turnout && tally.turnout >= poll.privacyThreshold &&
+    hashJson(tally.counts) === result.aggregateCountsHash && tally.privacyReport.privacyThreshold === poll.privacyThreshold &&
+    hashJson(tally.privacyReport) === result.privacyReportHash && tally.proofReference === result.tallyPublicationProofHash &&
+    tally.tallyPublicationProof.hash === result.tallyPublicationProofHash && publication.pollId === pollId &&
+    publication.questionId === question.id && publication.aggregateCountsHash === result.aggregateCountsHash &&
+    publication.validationChecks.some(check => check.id === "aggregate-counts-hash"), 409, hold);
+
+  const decidedAt = new Date();
+  await tx.pollFunding.update({
+    where: { pollId, decidedAt: null, fundedAt: null, cancelledAt: null },
+    data: { decidedAt, fundedAt: support > oppose ? decidedAt : null, finalSupport: support,
+      finalOppose: oppose, resultArtifactHash: result.resultArtifactHash }
+  });
 }

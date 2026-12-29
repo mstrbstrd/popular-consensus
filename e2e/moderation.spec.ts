@@ -231,6 +231,8 @@ test("owners nominate a delegate for other groups and approve an outside partner
   await settings.click();
   await expect(council).toContainText("different owner");
   await expect(council).toContainText("miss the council deadline");
+  await expect(council).toContainText("three outside delegates");
+  await expect(council).toContainText("Two matching votes decide the appeal");
   await button("Nominate delegate Theo Brooks").click();
   await expect(button("Remove delegate Theo Brooks")).toBeVisible();
   await expect(button("Appoint primary Theo Brooks")).toHaveCount(0);

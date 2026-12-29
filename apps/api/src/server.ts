@@ -1,7 +1,7 @@
 import cors from "@fastify/cors";
 import { pathToFileURL } from "node:url";
 import { registerHelpRequestRoutes } from "./help-requests";
-import { feedFunding, registerPollFunding } from "./poll-funding";
+import { feedFunding, registerPollFunding, settleVoteFunding } from "./poll-funding";
 import { lockGroup, registerQuestionReview, requireState, withReviewErrors, type Publication } from "./question-review";
 import { eligibleCouncil } from "./appeal-council";
 import { z } from "zod";
@@ -246,7 +246,9 @@ const appointAppealJuror = z.object({
 const appealJurorSelection = {
   primaryRule: "first-eligible-standing-juror-before-challenge",
   reserveRule: "first-eligible-reserve-after-escalation",
-  councilRule: "first-eligible-cross-community-councillor-after-deadline",
+  councilRule: "first-three-eligible-cross-community-delegates-after-deadline",
+  councilSize: 3,
+  councilThreshold: 2,
   councilRequiresPreapprovedPublicPartner: true,
   councilDeadlineFrom: "first-reserve-assignment-or-eligibility-without-reserves",
   appointmentBeforeChallengeRequired: true,
@@ -333,6 +335,7 @@ const COMMUNITY_GATED_ARTIFACT_KINDS = new Set<string>([
   "question-challenge-resolution",
   "challenge-appeal",
   "challenge-appeal-resolution",
+  "council-ballot",
   "juror-selection",
   "juror-conflict-disclosure",
   "discussion-post",
@@ -4402,8 +4405,8 @@ export function buildServer() {
     const { selectedBy, jurorId, selectionReason } = parsed.data;
     if (!await reviewActor(request, reply, selectedBy)) return;
     requireState(selectedBy !== jurorId, 403, "A juror cannot select themselves.");
-    const { assignment, selectionArtifact, councilAt } = await prisma.$transaction(async tx => {
-      const hearing = await lockAppealHearing(tx, appealId, jurorId);
+    const { records, councilAt } = await prisma.$transaction(async tx => {
+      const hearing = await lockAppealHearing(tx, appealId, jurorId, true);
       requireState(await tx.communityMember.findFirst({
         where: { communityId: hearing.communityId, ...directMemberWhere(selectedBy), role: { in: CURATOR_ROLES } }
       }), 403, "Only an active group curator can request an appeal assignment.");
@@ -4413,10 +4416,22 @@ export function buildServer() {
         ? await startCouncilClock(tx, hearing, selectedAt) : hearing.appeal.councilAt;
       requireState(hearing.role !== "Reserve" || !councilAt || selectedAt < councilAt.getTime(), 409, "The reserve hearing deadline has passed.");
       hearing.target.standing!.councilAt = councilAt?.toISOString() ?? null;
-      const result = await createJurorAssignment(hearing.target, jurorId, selectedBy, selectionReason, artifactStore, tx, selectedAt);
-      return { ...result, councilAt };
+      const records = [];
+      if (hearing.role === "Council") {
+        for (const { delegate, assignment } of hearing.seats) {
+          if (assignment) continue;
+          const target = { ...hearing.target, standing: { ...hearing.target.standing!, ...councilNomination(delegate) } };
+          records.push(await createJurorAssignment(target, delegate.userId, selectedBy, selectionReason, artifactStore, tx, selectedAt));
+        }
+      } else {
+        records.push(await createJurorAssignment(hearing.target, jurorId, selectedBy, selectionReason, artifactStore, tx, selectedAt));
+      }
+      return { records, councilAt };
     });
-    return { assignment: await hydrateJurorAssignment(assignment, artifactStore), selectionArtifact, councilAt };
+    const assignments = await Promise.all(records.map(r => hydrateJurorAssignment(r.assignment, artifactStore)));
+    const selectionArtifacts = records.map(r => r.selectionArtifact);
+    return { assignment: assignments[0], selectionArtifact: selectionArtifacts[0], councilAt,
+      ...(assignments[0].councilHomeId && { assignments, selectionArtifacts }) };
   }));
 
   app.post("/juror-assignments/:assignmentId/conflict-disclosure", (request, reply) => withReviewErrors(reply, async () => {
@@ -4462,13 +4477,13 @@ export function buildServer() {
     const { appealId } = request.params as { appealId: string };
     const parsed = ResolveChallengeAppealRequestSchema.extend({
       juror: z.string().min(1), resolution: z.string().trim().min(1).max(2000)
-    }).safeParse(request.body);
+    }).strict().safeParse(request.body);
     requireState(parsed.success, 400, "Provide an appeal juror, ruling and resolution.");
     const input = parsed.data;
     if (!await reviewActor(request, reply, input.juror)) return;
 
     const result = await prisma.$transaction(async tx => {
-      const { appeal, originalJuror, assignment: jurorAssignment, role } = await lockAppealHearing(tx, appealId, input.juror);
+      const { appeal, originalJuror, assignment: jurorAssignment, role, seats } = await lockAppealHearing(tx, appealId, input.juror);
       requireState(jurorAssignment, 403, "The appeal juror must be explicitly assigned.");
       requireState(jurorAssignment.conflictStatus === "Clear" && jurorAssignment.conflictDisclosureHash,
         409, "The appeal juror must explicitly disclose conflicts before ruling.");
@@ -4481,6 +4496,14 @@ export function buildServer() {
       } });
       requireState(bond, 409, "No matching open appeal bond.");
 
+      const council = role === "Council" ? await castCouncilBallot(tx, artifactStore, appeal, seats, input) : null;
+      if (council && !council.verdict) {
+        return { updated: appeal, council, resolution: null, resolutionArtifact: null, correctedArtifact: null };
+      }
+      const ruling = council?.verdict ?? input.ruling;
+      const resolution = council
+        ? `The appeals council voted ${council.tally.upheld} to uphold and ${council.tally.overturned} to overturn the ruling.`
+        : input.resolution;
       const resolutionArtifact = await artifactStore.write(
         withArtifactSchema("challenge-appeal-resolution", {
           appealId,
@@ -4489,29 +4512,32 @@ export function buildServer() {
           challengeId: appeal.challengeId,
           resultChallengeId: appeal.resultChallengeId,
           appealedRuling: appeal.appealedRuling,
-          ruling: input.ruling,
-          juror: input.juror,
+          ruling,
           originalJuror,
           role,
           escalationAt: appeal.escalationAt?.toISOString() ?? null,
           councilAt: appeal.councilAt?.toISOString() ?? null,
-          homeCommunityId: jurorAssignment.councilHomeId,
-          jurorAssignmentId: jurorAssignment.id,
-          conflictDisclosureHash: jurorAssignment.conflictDisclosureHash,
-          resolution: input.resolution
+          ...(council ? {
+            panel: council.panel, ballots: council.ballots, tally: council.tally, threshold: appealJurorSelection.councilThreshold,
+            assignmentHashes: seats.map(s => s.assignment!.selectionHash)
+          } : {
+            juror: input.juror, jurorAssignmentId: jurorAssignment.id,
+            conflictDisclosureHash: jurorAssignment.conflictDisclosureHash
+          }),
+          resolution
         })
       );
       await storeArtifact(resolutionArtifact, "challenge-appeal-resolution", tx);
 
       let correctedArtifact: { hash: string; path: string; value: unknown } | null = null;
       let restoredResultArtifactHash: string | null = null;
-      if (input.ruling === "Overturned" && appeal.targetType === "ResultChallenge" && appeal.resultChallenge) {
+      if (ruling === "Overturned" && appeal.targetType === "ResultChallenge" && appeal.resultChallenge) {
         if (appeal.appealedRuling === "Rejected") {
           const previousArtifact = await artifactStore.read(appeal.resultChallenge.result.resultArtifactHash);
           correctedArtifact = await artifactStore.write(
             withArtifactSchema("result-artifact-correction", {
               previousArtifactHash: appeal.resultChallenge.result.resultArtifactHash,
-              correctionReason: input.resolution,
+              correctionReason: resolution,
               correctionAppealId: appealId,
               correctedAt: Date.now(),
               artifact: previousArtifact
@@ -4552,14 +4578,14 @@ export function buildServer() {
       const updated = await tx.challengeAppeal.update({
         where: { id: appealId, status: "Pending" },
         data: {
-          status: input.ruling,
+          status: ruling,
           resolutionHash: resolutionArtifact.hash,
-          resolvedBy: input.juror,
+          resolvedBy: council ? null : input.juror,
           resolvedAt
         }
       });
 
-      if (input.ruling === "Overturned") {
+      if (ruling === "Overturned") {
         if (appeal.targetType === "QuestionChallenge" && appeal.challenge) {
           await tx.question.update({
             where: { id: appeal.questionId },
@@ -4587,21 +4613,23 @@ export function buildServer() {
       if (!original.appealClosesAt) {
         await tx.bond.update({
           where: { id: bond.id, status: "Escrowed" },
-          data: { ...resolveAppealBond(bond, input.ruling, governance), settledAt: new Date() }
+          data: { ...resolveAppealBond(bond, ruling, governance), settledAt: new Date() }
         });
         protocolEvents.push(await ingestProtocolEvent(tx, prepareProtocolEvent({
           eventType: "BondSettled", subjectId: appeal.appealBondId, actor: input.juror, previousHash: null,
-          newHash: hashJson({ appealId, ruling: input.ruling })
+          newHash: hashJson({ appealId, ruling })
         })));
-        if (input.ruling === "Overturned") await addReputation(appeal.appellantId, "SuccessfulAppeal", governance.acceptedAmendmentReputation, appealId, tx);
+        if (ruling === "Overturned") await addReputation(appeal.appellantId, "SuccessfulAppeal", governance.acceptedAmendmentReputation, appealId, tx);
       }
       for (const protocolEvent of protocolEvents) await recordProtocolCommitments(protocolEvent, tx);
-      await addReputation(input.juror, "JurorService", governance.jurorRewardWeight, appealId, tx);
-      return { updated, resolutionArtifact, correctedArtifact };
+      const reviewers = council ? council.ballots.map(ballot => ballot.juror) : [input.juror];
+      for (const reviewer of reviewers) await addReputation(reviewer, "JurorService", governance.jurorRewardWeight, appealId, tx);
+      return { updated, resolution, resolutionArtifact, correctedArtifact, council };
     });
 
-    const { updated, resolutionArtifact, correctedArtifact } = result;
-    return { appeal: toChallengeAppealView(updated, await readChallengeAppealText(updated.appealHash, artifactStore), input.resolution), resolutionArtifact, correctedArtifact };
+    const { updated, resolution, resolutionArtifact, correctedArtifact, council } = result;
+    return { appeal: toChallengeAppealView(updated, await readChallengeAppealText(updated.appealHash, artifactStore), resolution),
+      resolutionArtifact, correctedArtifact, ...(council && { ballotArtifact: council.ballotArtifact, tally: council.tally }) };
   }));
 
   const settle = (request: FastifyRequest, reply: FastifyReply) => withReviewErrors(reply, async () => {
@@ -4648,14 +4676,27 @@ export function buildServer() {
   app.post("/questions/:questionId/challenges/:challengeId/settle", settle);
   app.post("/polls/:pollId/results/challenges/:challengeId/settle", settle);
 
-  app.post("/polls/:pollId/finalize", async (request, reply) => {
+  app.post("/polls/:pollId/finalize", (request, reply) => withReviewErrors(reply, async () => {
     const { pollId } = request.params as { pollId: string };
     const input = FinalizeResultRequestSchema.parse(request.body ?? {});
     const poll = await prisma.poll.findUnique({
       where: { id: pollId },
-      include: { result: true, question: true, resultChallenges: { include: { appeals: true } } }
+      include: {
+        result: true, question: true, resultChallenges: { include: { appeals: true } },
+        funding: { select: { requirePassingVote: true, goalReachedAt: true } }
+      }
     });
     if (!poll?.result) return reply.code(404).send({ error: "Published result not found" });
+    if (poll.funding?.requirePassingVote && poll.funding.goalReachedAt) {
+      // A conditional transfer needs the curator's own session. The disposable
+      // rehearsal can use an unregistered fictional actor instead.
+      if (process.env.PC_CROWD_SANDBOX === "true") {
+        if (!await reviewActor(request, reply, input.curator)) return;
+      } else {
+        const session = await readAuthSession(request);
+        requireState(session && session.userId === input.curator, 403, "Sign in as the curator to finalize this funded poll.");
+      }
+    }
     const curatorCheck = await requireCommunityCurator(poll.question.communityId, input.curator, reply, request);
     if (!curatorCheck) return;
     if (!(await ensureCommunityProtocolWritable(poll.question.communityId, reply))) return;
@@ -4690,12 +4731,13 @@ export function buildServer() {
       const protocolEvent = await ingestProtocolEvent(tx, resultFinalizedEvent);
       const result = await tx.result.update({ where: { id: poll.result!.id }, data: { finalStatus: "Finalized" } });
       const question = await tx.question.update({ where: { id: poll.questionId }, data: { status: "Finalized" } });
+      await settleVoteFunding(tx, pollId, artifactStore);
       await recordProtocolCommitments(protocolEvent, tx);
       return { result, question };
     });
     if (!finalized) return reply.code(409).send({ error: "The result is no longer ready for finalization" });
     return finalized;
-  });
+  }));
 
   app.post("/questions/:questionId/archive", async (request, reply) => {
     const { questionId } = request.params as { questionId: string };
@@ -4758,6 +4800,8 @@ export function buildServer() {
         appeal.resolutionHash ? [{ kind: "challenge-appeal-resolution", hash: appeal.resolutionHash, role: "challenge-appeal-resolution" }] : []
       ),
       ...question.jurorAssignments.map((assignment) => ({ kind: "juror-selection", hash: assignment.selectionHash, role: "juror-selection" })),
+      ...question.jurorAssignments.flatMap(a => a.councilVoteHash
+        ? [{ kind: "council-ballot", hash: a.councilVoteHash, role: "council-ballot" }] : []),
       ...question.jurorAssignments.flatMap((assignment) =>
         assignment.conflictDisclosureHash
           ? [{ kind: "juror-conflict-disclosure", hash: assignment.conflictDisclosureHash, role: "juror-conflict-disclosure" }]
@@ -7367,6 +7411,9 @@ type JurorAssignmentView = {
   challengeAppealId: string | null;
   jurorId: string;
   councilHomeId: string | null;
+  councilVote: string | null;
+  councilVoteHash: string | null;
+  councilVotedAt: Date | null;
   selectedBy: string;
   selectionHash: string;
   selectionReason: string;
@@ -7598,6 +7645,7 @@ type PublicQuestionProtocolInput = {
     resultChallengeId: string | null;
     challengeAppealId: string | null;
     jurorId: string;
+    councilVoteHash: string | null;
     selectedBy: string;
     selectionHash: string;
     conflictDisclosureHash: string | null;
@@ -8626,6 +8674,7 @@ type JurorTargetContext = {
     originalJuror: string; originalResolutionHash: string; appointedBy: string; appointedAt: string;
     role: HearingRole; escalationAt: string | null; councilAt: string | null;
     homeCommunityId?: string; approvedBy?: string; approvedAt?: string;
+    panel?: string[];
     withdrawals: Withdrawal[]; timedOut: PriorJuror[];
   };
 };
@@ -8703,7 +8752,8 @@ async function startCouncilClock(tx: Prisma.TransactionClient, hearing: AppealHe
   if (hearing.appeal.councilAt) return hearing.appeal.councilAt;
   // Leave the previous, open-ended reserve hearing intact when the community
   // never approved outside review or the case has a restricted audience.
-  if (!(await councilFor(tx, hearing)).length) return null;
+  const distinct = new Set((await councilFor(tx, hearing)).map(d => d.userId));
+  if (distinct.size < appealJurorSelection.councilSize) return null;
   const terms = hearing.first.settlementTerms ? frozenTerms(hearing.first) : DEFAULT_GOVERNANCE;
   const seconds = process.env.PC_CROWD_SANDBOX === "true" && process.env.PC_COUNCIL_ESCALATION_SECONDS
     ? Number(process.env.PC_COUNCIL_ESCALATION_SECONDS)
@@ -8744,9 +8794,93 @@ async function escalateAfterWithdrawal(
   return { escalationAt, councilAt: reservesRemain ? null : await startCouncilClock(tx, hearing, escalationAt.getTime()) };
 }
 
+type CouncilDelegate = Awaited<ReturnType<typeof eligibleCouncil>>[number];
+type CouncilSeat = { delegate: CouncilDelegate; assignment?: AppealHearing["assignments"][number] };
+
+function councilNomination(delegate: CouncilDelegate) {
+  return { homeCommunityId: delegate.communityId, approvedAt: delegate.approvedAt.toISOString(), approvedBy: delegate.approvedBy,
+    appointedBy: delegate.appointedBy, appointedAt: delegate.appointedAt.toISOString() };
+}
+
+// Preserve valid seats across referrals. Losing eligibility removes a ballot
+// from consideration immediately, even before a curator fills the vacancy.
+async function councilSeats(tx: Prisma.TransactionClient, hearing: AppealHearing, selecting: boolean) {
+  let candidates = await councilFor(tx, hearing);
+  const seated = hearing.assignments.filter(a => a.councilHomeId && a.status === "Selected");
+  const occupied = new Map(seated.map(a => [a.jurorId, a]));
+  const seats: CouncilSeat[] = [];
+  for (const a of seated) {
+    if (candidates.some(d => d.userId === a.jurorId && d.communityId === a.councilHomeId)) continue;
+    if (selecting) {
+      const stale = await tx.jurorAssignment.update({
+        where: { id: a.id, status: "Selected" }, data: { status: "Ineligible" }
+      });
+      hearing.withdrawals.push(withdrawalRecord(stale));
+      hearing.ineligibleActors.push(a.jurorId);
+    }
+  }
+  if (selecting && seated.some(a => hearing.ineligibleActors.includes(a.jurorId))) candidates = await councilFor(tx, hearing);
+  for (const delegate of candidates) {
+    const assignment = occupied.get(delegate.userId);
+    if (assignment?.councilHomeId === delegate.communityId) seats.push({ delegate, assignment });
+  }
+  for (const delegate of candidates) {
+    if (seats.length >= appealJurorSelection.councilSize) break;
+    if (occupied.has(delegate.userId) || seats.some(s => s.delegate.userId === delegate.userId)) continue;
+    seats.push({ delegate });
+  }
+  return seats;
+}
+
+// Every ballot and any resulting verdict share the same group lock and
+// transaction. A referral can change which seats count, but never lets a
+// person contribute twice or transfers an old ballot to a replacement.
+async function castCouncilBallot(
+  tx: Prisma.TransactionClient, artifactStore: ArtifactStorageAdapter, appeal: AppealHearing["appeal"],
+  seats: CouncilSeat[], input: { juror: string; ruling: "Upheld" | "Overturned"; resolution: string }
+) {
+  const panel = seats.map(s => s.delegate.userId);
+  requireState(seats.length === appealJurorSelection.councilSize && new Set(panel).size === seats.length && seats.every(s => s.assignment),
+    409, "Fill all three independent council seats before voting.");
+  const voter = seats.find(s => s.delegate.userId === input.juror)?.assignment;
+  requireState(voter?.conflictDisclosureHash && voter.conflictStatus === "Clear", 409, "Clear the conflict check first.");
+  requireState(!voter.councilVoteHash, 409, "This delegate already voted on this appeal.");
+  const castAt = new Date();
+  const ballotArtifact = await artifactStore.write(withArtifactSchema("council-ballot", {
+    appealId: appeal.id, questionId: appeal.questionId, appealHash: appeal.appealHash,
+    role: "Council", juror: input.juror, homeCommunityId: voter.councilHomeId, panel,
+    jurorAssignmentId: voter.id, selectionHash: voter.selectionHash, conflictDisclosureHash: voter.conflictDisclosureHash,
+    escalationAt: appeal.escalationAt?.toISOString(), councilAt: appeal.councilAt?.toISOString(),
+    ruling: input.ruling, resolution: input.resolution, castAt: castAt.toISOString()
+  }));
+  await storeArtifact(ballotArtifact, "council-ballot", tx);
+  await tx.jurorAssignment.update({
+    where: { id: voter.id, status: "Selected", conflictStatus: "Clear", councilVoteHash: null },
+    data: { councilVote: input.ruling, councilVoteHash: ballotArtifact.hash, councilVotedAt: castAt }
+  });
+  const event = await ingestProtocolEvent(tx, prepareProtocolEvent({
+    eventType: "CouncilBallotCast", subjectId: appeal.questionId, actor: voter.jurorId,
+    previousHash: voter.conflictDisclosureHash, newHash: ballotArtifact.hash, emittedAt: castAt
+  }));
+  await recordProtocolCommitments(event, tx);
+  const ballots = seats.map(s => s.assignment!).filter(a => a.councilVoteHash)
+    .sort((a, b) => a.councilVotedAt!.getTime() - b.councilVotedAt!.getTime())
+    .map(a => {
+      requireState(a.conflictStatus === "Clear" && a.conflictDisclosureHash && (a.councilVote === "Upheld" || a.councilVote === "Overturned"),
+        409, "An earlier council ballot is missing its disclosure or vote.");
+      return { juror: a.jurorId, ruling: a.councilVote, ballotHash: a.councilVoteHash! };
+    });
+  ballots.push({ juror: input.juror, ruling: input.ruling, ballotHash: ballotArtifact.hash });
+  const upheld = ballots.filter(b => b.ruling === "Upheld").length;
+  const tally = { upheld, overturned: ballots.length - upheld };
+  const { councilThreshold } = appealJurorSelection;
+  const verdict = upheld >= councilThreshold ? "Upheld" as const : tally.overturned >= councilThreshold ? "Overturned" as const : null;
+  return { verdict, ballots, tally, ballotArtifact, panel };
+}
+
 // Curators can only forward a case in the order fixed before the challenge.
 // A reserve can never serve as a shortcut around an unavailable primary panel.
-async function lockAppealHearing(tx: Prisma.TransactionClient, appealId: string, jurorId?: string) {
+async function lockAppealHearing(tx: Prisma.TransactionClient, appealId: string, jurorId?: string, selecting = false) {
   const initial = await tx.challengeAppeal.findUnique({
     where: { id: appealId }, select: { question: { select: { communityId: true } } }
   });
@@ -8770,26 +8904,18 @@ async function lockAppealHearing(tx: Prisma.TransactionClient, appealId: string,
     ineligibleActors.push(expired);
     assignment = undefined;
   }
-  const council = role === "Council" ? await councilFor(tx, hearing) : [];
-  const active = assignment;
-  let delegate = council[0];
-  if (role === "Council" && active?.councilHomeId) {
-    const standing = council.find(m => m.userId === active.jurorId && m.communityId === active.councilHomeId);
-    if (standing) delegate = standing;
-    else {
-      // Joining the referring group ends independence. Only a successful
-      // referral can retire this assignment, and it preserves the delegate's
-      // actual disclosure instead of attributing a conflict statement to them.
-      const stale = await tx.jurorAssignment.update({
-        where: { id: active.id, status: "Selected" }, data: { status: "Ineligible" }
-      });
-      hearing.withdrawals.push(withdrawalRecord(stale));
-      ineligibleActors.push(stale.jurorId);
-      assignment = undefined;
-      delegate = (await councilFor(tx, hearing))[0];
+  const seats = role === "Council" ? await councilSeats(tx, hearing, selecting) : [];
+  const seat = seats.find(s => s.delegate.userId === jurorId);
+  if (role === "Council") {
+    requireState(seat, 403, "Only an eligible council delegate can hear this appeal.");
+    if (selecting) {
+      requireState(seats.length === appealJurorSelection.councilSize, 409, "Three distinct eligible council delegates are required.");
+      requireState(!seat.assignment, 409, "This delegate already has a seat on the council.");
+      requireState(seat === seats.find(s => !s.assignment), 403, "Refer the first unseated eligible delegate.");
     }
+    assignment = seat.assignment;
   }
-  const next = role === "Council" ? delegate : eligible.find(member => member.role === role);
+  const next = role === "Council" ? seat?.delegate : eligible.find(member => member.role === role);
   requireState(jurorId !== undefined || next, 409, "No eligible juror was appointed before this challenge. No appeal bond was taken.");
   requireState(next && (!jurorId || next.userId === jurorId), 403, "Only the next eligible standing juror can hear this appeal.");
   requireState(!appeal.escalationAt || Date.now() >= appeal.escalationAt.getTime(), 409, "The reserve jury escalation deadline has not passed.");
@@ -8798,14 +8924,14 @@ async function lockAppealHearing(tx: Prisma.TransactionClient, appealId: string,
     resultChallengeId: null, challengeAppealId: appealId, targetHash: appeal.appealHash, ineligibleActors,
     standing: { originalJuror, originalResolutionHash, role, escalationAt: appeal.escalationAt?.toISOString() ?? null,
       councilAt: appeal.councilAt?.toISOString() ?? null, timedOut: hearing.timedOut,
-      ...(delegate && { homeCommunityId: delegate.communityId, approvedAt: delegate.approvedAt.toISOString(), approvedBy: delegate.approvedBy }),
+      ...(seat && { ...councilNomination(seat.delegate), panel: seats.map(s => s.delegate.userId) }),
       appointedBy: next.appointedBy, appointedAt: next.appointedAt.toISOString(), withdrawals: hearing.withdrawals }
   };
   requireState(!assignment || (assignment.jurorId === jurorId && assignment.selectedBy !== jurorId &&
-    assignment.councilHomeId === (delegate?.communityId ?? null) &&
+    assignment.councilHomeId === (seat?.delegate.communityId ?? null) &&
     assignment.targetType === "ChallengeAppeal" && assignment.questionId === appeal.questionId),
     409, "The active assignment does not match this hearing.");
-  return { ...hearing, communityId, target, assignment, role };
+  return { ...hearing, communityId, target, assignment, role, seats };
 }
 
 async function loadJurorAssignmentsForQuestion(questionId: string, artifactStore: ArtifactStorageAdapter): Promise<JurorAssignmentView[]> {
@@ -8823,6 +8949,9 @@ async function hydrateJurorAssignment(
     challengeAppealId: string | null;
     jurorId: string;
     councilHomeId: string | null;
+    councilVote: string | null;
+    councilVoteHash: string | null;
+    councilVotedAt: Date | null;
     selectedBy: string;
     selectionHash: string;
     conflictDisclosureHash: string | null;
@@ -8852,6 +8981,9 @@ function toJurorAssignmentView(
     challengeAppealId: string | null;
     jurorId: string;
     councilHomeId: string | null;
+    councilVote: string | null;
+    councilVoteHash: string | null;
+    councilVotedAt: Date | null;
     selectedBy: string;
     selectionHash: string;
     conflictDisclosureHash: string | null;
@@ -8872,6 +9004,9 @@ function toJurorAssignmentView(
     challengeAppealId: assignment.challengeAppealId,
     jurorId: assignment.jurorId,
     councilHomeId: assignment.councilHomeId,
+    councilVote: assignment.councilVote,
+    councilVoteHash: assignment.councilVoteHash,
+    councilVotedAt: assignment.councilVotedAt,
     selectedBy: assignment.selectedBy,
     selectionHash: assignment.selectionHash,
     selectionReason,
@@ -9436,6 +9571,7 @@ function buildCivicRecordProtocol(
       challengeAppealResolutionHashes: compactHashArray(question.challengeAppeals.map((appeal) => appeal.resolutionHash)),
       jurorSelectionHashes: question.jurorAssignments.map((assignment) => assignment.selectionHash),
       jurorConflictDisclosureHashes: compactHashArray(question.jurorAssignments.map((assignment) => assignment.conflictDisclosureHash)),
+      councilVoteHashes: compactHashArray(question.jurorAssignments.map(a => a.councilVoteHash)),
       credentialIssuerMetadataHashes: credentialIssuerAnnotations.map((annotation) => annotation.metadataHash),
       credentialIssuerSuspensionHashes: compactHashArray(credentialIssuerAnnotations.map((annotation) => annotation.suspensionHash)),
       eventStreamHash: hashJson(events.map((event) => ({ eventType: event.eventType, subjectId: event.subjectId, previousHash: event.previousHash, newHash: event.newHash }))),
@@ -9543,6 +9679,7 @@ function buildJurorAssignmentsProtocol(questionId: string, assignments: JurorAss
     },
     hashes: {
       selectionHashes: assignments.map((assignment) => assignment.selectionHash),
+      councilVoteHashes: compactHashArray(assignments.map(a => a.councilVoteHash)),
       conflictDisclosureHashes: compactHashArray(assignments.map((assignment) => assignment.conflictDisclosureHash))
     },
     statuses: {
@@ -11159,6 +11296,7 @@ function buildCommunityExportProtocol(
       challengeAppealResolutionHashes: compactHashArray(challengeAppeals.map((appeal) => appeal.resolutionHash)),
       jurorSelectionHashes: jurorAssignments.map((assignment) => assignment.selectionHash),
       jurorConflictDisclosureHashes: compactHashArray(jurorAssignments.map((assignment) => assignment.conflictDisclosureHash)),
+      councilVoteHashes: compactHashArray(jurorAssignments.map(a => a.councilVoteHash)),
       governanceParameterProposalHashes: governanceParameterSets.map((set) => set.proposalHash),
       governanceParameterActivationHashes: compactHashArray(governanceParameterSets.map((set) => set.activationHash)),
       emergencySuspensionReasonHashes: emergencySuspensions.map((suspension) => suspension.reasonHash),
@@ -11508,6 +11646,7 @@ function collectCommunityExportArtifactReferences(
 
   for (const assignment of jurorAssignments) {
     add("juror-selection", assignment.selectionHash, "juror-selection");
+    add("council-ballot", assignment.councilVoteHash, "council-ballot");
     add("juror-conflict-disclosure", assignment.conflictDisclosureHash, "juror-conflict-disclosure");
   }
 
@@ -11527,6 +11666,7 @@ function collectCommunityExportArtifactReferences(
     }
     for (const assignment of question.jurorAssignments) {
       add("juror-selection", assignment.selectionHash, "juror-selection");
+      add("council-ballot", assignment.councilVoteHash, "council-ballot");
       add("juror-conflict-disclosure", assignment.conflictDisclosureHash, "juror-conflict-disclosure");
     }
     for (const post of question.discussionPosts) {
@@ -13086,6 +13226,7 @@ async function canReadArtifact(kind: string, hash: string, userId: string | unde
         { poll: { is: { ballots: { some: { eligibilityProofArtifactHash: hash } } } } },
         { challenges: { some: { OR: [{ evidenceHash: hash }, { resolutionHash: hash }] } } },
         { challengeAppeals: { some: { OR: [{ appealHash: hash }, { resolutionHash: hash }] } } },
+        { jurorAssignments: { some: { councilVoteHash: hash } } },
         { discussionPosts: { some: { bodyHash: hash } } },
         { moderationRecords: { some: { reasonHash: hash } } }
       ]

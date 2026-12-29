@@ -158,7 +158,10 @@ type ChildProposal = {
 
 type Question = {
   id: string;
-  funding?: { goalPc: number; committedPc: number; status: "Open" | "Funded" | "Expired" };
+  funding?: {
+    goalPc: number; committedPc: number; requirePassingVote?: boolean;
+    status: "Open" | "Funded" | "Expired" | "AwaitingVote" | "VoteFailed"
+  };
   title: string;
   status: string;
   version: number;
@@ -844,11 +847,13 @@ function PostCard({
     );
     const goal = question.funding;
     if (!goal || goal.status === "Expired") return post;
+    const label = goal.status === "AwaitingVote" ? "Awaiting final vote" : goal.status === "VoteFailed" ? "Pledges released" :
+      goal.status === "Funded" ? "Funded" : goal.requirePassingVote ? "Pledge with a vote condition" : "Pledge";
     return (
       <div className="fund-post">
         {post}
         <Link className="fund-link" href={href + "#funding"}>
-          <IconLabel icon={CircleDollarSign}>{goal.status === "Funded" ? "Funded" : "Pledge"} · {goal.committedPc} of {goal.goalPc} PC</IconLabel>
+          <IconLabel icon={CircleDollarSign}>{label} · {goal.committedPc} of {goal.goalPc} PC</IconLabel>
         </Link>
       </div>
     );
@@ -2878,7 +2883,7 @@ export function FeedPageClient({ questionId, liveFeed = false }: { questionId?: 
           <div className="section-heading">
             <div>
               <h2>{feedScope === "profile" ? "My profile" : feedScope === "community" ? "This community" : feedScope === "global" ? "Everyone" : feedScope === "following" ? "Following" : "For You"}</h2>
-              <p className="muted">{data.loading || feedLoading ? "Loading questions" : `${filteredFeedItems.length} visible posts`}</p>
+              <p className="muted">{data.loading || feedLoading ? "Loading questions" : `${filteredFeedItems.length} visible ${filteredFeedItems.length === 1 ? "post" : "posts"}`}</p>
             </div>
           </div>
           <div className="feed-tabs" role="tablist" aria-label="Feed scopes">

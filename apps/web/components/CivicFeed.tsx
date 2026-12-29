@@ -9,7 +9,7 @@ import "./civic-feed.css";
 import { BadgePreview, ProfileBadges } from "./ProfileBadges";
 import { liveProfileBadges } from "../src/live-profile-badges";
 import { Appeals, EscrowStatus, Receipt, Wallets } from "./FeedSettlement";
-import type { FundingEvent } from "../src/feed-funding";
+import { campaigns, type FundingEvent } from "../src/feed-funding";
 import { FeedFunding } from "./FeedFunding";
 import { JuryTimeline } from "./JuryTimeline";
 
@@ -193,8 +193,8 @@ function People({ book, events, account, show, choose }: {
 
 const views = [["Moderation", ShieldCheck], ["Appeals", Scale], ["Funding", PiggyBank], ["Wallets", Wallet], ["PC ledger", Coins], ["People", UsersRound]] as const;
 
-export function CivicFeed({ events, status, focus, funding = [] }: {
-  events: CivicEvent[]; funding?: FundingEvent[]; status: FeedRun["status"]; focus: { caseId: number } | null;
+export function CivicFeed({ events, status, focus, funding = [], counts }: {
+  events: CivicEvent[]; funding?: FundingEvent[]; counts?: number[][]; status: FeedRun["status"]; focus: { caseId: number } | null;
 }) {
   const [highlight, setHighlight] = useState<number>();
   const [tab, setTab] = useState<typeof views[number][0]>("Moderation");
@@ -203,6 +203,10 @@ export function CivicFeed({ events, status, focus, funding = [] }: {
   const book = ledger(events);
   const { totals } = book;
   const live = status === "running";
+  const conditional = new Map(funding.filter(e => campaigns.some(c => c.topic === e.topic && c.requirePassingVote)).map(e => [e.topic, e]));
+  const reserved = [...conditional.values()].filter(e => e.status === "AwaitingVote").reduce((n, e) => n + e.committedPc, 0);
+  const release = [...conditional.values()].find(e => e.status === "VoteFailed");
+  const collection = [...conditional.values()].find(e => e.status === "Funded");
   function reveal() {
     const panel = document.getElementById("live-reviews");
     if (panel && panel.getBoundingClientRect().top < 0) panel.scrollIntoView({ block: "start" });
@@ -233,11 +237,18 @@ export function CivicFeed({ events, status, focus, funding = [] }: {
         <div key={title}><dt>{title}</dt><dd>{value} <small>PC</small></dd></div>)}
     </dl>}
     <div className="civic-content">
+      {tab === "Moderation" && (live || status === "passed") && (reserved > 0 || release) &&
+        <button type="button" className="civic-funding-link" onClick={() => { setTab("Funding"); reveal(); }}>
+          <PiggyBank size={17} aria-hidden />
+          <span>{collection && collection.collectedPc + " PC collected · "}
+            {release ? release.committedPc + " PC released after the vote" : reserved + " PC waiting for a passing vote"}</span>
+          <ArrowUpRight size={15} aria-hidden />
+        </button>}
       {tab === "Moderation" && <Reviews {...{ events, book, selected, choose, show, live }}
         appeals={id => { setHighlight(id); setTab("Appeals"); reveal(); }} />}
       {tab === "Appeals" && <Appeals {...{ events, show, choose, live, highlight }} />}
-      {tab === "Funding" && <FeedFunding funding={funding} stopped={!live} />}
-      {tab === "Wallets" && <Wallets {...{ events, show, choose, status, funding }} />}
+      {tab === "Funding" && <FeedFunding funding={funding} stopped={status === "cancelled" || status === "failed"} counts={counts} />}
+      {tab === "Wallets" && <Wallets {...{ events, show, choose, status, funding, counts }} />}
       {tab === "PC ledger" && <Registry {...{ book, show, choose }} />}
       {tab === "People" && <People {...{ book, events, account, show, choose }} />}
     </div>

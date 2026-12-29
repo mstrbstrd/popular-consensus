@@ -186,8 +186,8 @@ function CouncilPartners({ group, write }: { group: ReviewGroup; write: Write })
   const choice = options.find(p => p.id === selected);
   return <section className="qr-jurors" aria-label="Cross-community appeals council">
     <h3>Cross-community appeals council</h3>
-    <p>Choose a partner before a challenge. If reserves withdraw or miss the council deadline, a curator can refer a public appeal to an outside delegate.</p>
-    <p>The partner must have a different owner. Its delegate cannot belong to this group. Payouts wait for a decision and the end of the filing window.</p>
+    <p>Choose partners before a challenge. If reserves withdraw or miss the council deadline, a curator can refer a public appeal to three outside delegates.</p>
+    <p>Each partner must have a different owner. Delegates cannot belong to this group. Each gets one vote. Two matching votes decide the appeal. A split keeps funds in escrow until the third vote.</p>
     {active.map(partner => <div key={partner.id} className="qr-member">
       <b>{partner.name}<span>Partner</span></b>
       <button type="button" aria-label={"Remove partner " + partner.name}

@@ -24,9 +24,12 @@ const escrowAbi = parseAbi([
   "event JurorWithdrew(bytes32 indexed question, address indexed juror, uint64 escalationAt)",
   "event ReserveAssigned(bytes32 indexed question, address indexed juror)",
   "event CouncilScheduled(bytes32 indexed question, uint64 councilAt)",
-  "event CouncilAssigned(bytes32 indexed question, address indexed juror, address expiredReserve)",
+  "event CouncilAssigned(bytes32 indexed question, address[3] members, address expiredReserve)",
+  "event CouncilVoted(bytes32 indexed question, address indexed member, uint8 vote, uint8 uphold, uint8 overturn)",
   "function questions(bytes32) view returns (address, address, uint8, uint64, bool)",
   "function assignedJuror(bytes32) view returns (address)",
+  "function councilSeats(bytes32,uint256) view returns (address)",
+  "function councilVotes(bytes32,address) view returns (uint8)",
   "function held() view returns (uint256)"
 ]);
 
@@ -149,7 +152,7 @@ async function setup(origin: string, chainId: number, signal: AbortSignal): Prom
   for (const { name, owner, primaryJurors, reserveJurors, councilHome, councilJurors, moderators } of reviewGroups) {
     if (councilJurors.length) {
       const home = reviewGroups.find(group => group.name === councilHome);
-      check(home && home.name !== name && home.owner !== owner &&
+      check(home && home.name !== name && home.owner !== owner && councilJurors.length >= 3 &&
         councilJurors.every(i => !moderators.includes(i)), "wallet-council-home");
     }
     escrowAddresses.push(await deploy(escrow, [tokenAddress, treasuryAddress, addresses[owner],
@@ -212,6 +215,7 @@ async function setup(origin: string, chainId: number, signal: AbortSignal): Prom
     Publish: ["propose", 1, reviewTerms.proposalBondPc], Challenge: ["challenge", 2, reviewTerms.challengeBondPc],
     Sustained: ["rule", 3, 0], Rejected: ["rule", 4, 0], BondedAppeal: ["appeal", 5, reviewTerms.appealBondPc],
     WithdrawJuror: ["withdrawJuror", 5, 0], Escalate: ["escalate", 5, 0], Council: ["conveneCouncil", 5, 0],
+    CouncilVote: ["voteCouncil", 5, 0],
     Upheld: ["uphold", 6, 0], Open: ["open", 7, 0], Overturned: ["overturn", 8, 0], Settle: ["settle", 9, 0]
   } as const;
   const deadlines = new Map<number, bigint>();
@@ -231,7 +235,10 @@ async function setup(origin: string, chainId: number, signal: AbortSignal): Prom
     const op = event.op;
     // The withdrawal transaction already advanced the reserve roster. Later
     // API assignments check that transfer of authority without a second tx.
-    const nextReserve = op === "Escalate" && item.steps.slice(0, index).some(s => s.op === "Escalate");
+    const prior = item.steps.slice(0, index);
+    const nextReserve = op === "Escalate" && prior.some(s => s.op === "Escalate");
+    const onCouncil = prior.some(s => s.op === "Council");
+    const voting = onCouncil && (op === "CouncilVote" || op === "Upheld" || op === "Overturned");
     const plan = !nextReserve && op in plans ? plans[op as keyof typeof plans] : null;
     const signer = op === "Publish" ? item.steps[0].actor : event.actor;
     const actor = actors[signer];
@@ -239,7 +246,19 @@ async function setup(origin: string, chainId: number, signal: AbortSignal): Prom
     const assigned = (blockNumber?: bigint) => reader.readContract({
       address, abi: escrowAbi, functionName: "assignedJuror", args: [question], blockNumber
     });
-    if (op === "SelectJuror" || nextReserve || op === "WithdrawJuror" || op === "ClearConflict") {
+    const seat = (i: number, blockNumber?: bigint) => reader.readContract({
+      address, abi: escrowAbi, functionName: "councilSeats", args: [question, BigInt(i)], blockNumber
+    });
+    const ballot = (blockNumber?: bigint) => reader.readContract({
+      address, abi: escrowAbi, functionName: "councilVotes", args: [question, actor.address], blockNumber
+    });
+    check((op !== "CouncilVote" || voting) && voting === (event.vote !== undefined), "wallet-vote-operation");
+    if (onCouncil && (op === "ClearConflict" || voting)) {
+      const position = councilJurors.indexOf(signer);
+      check(position >= 0 && position < 3 && isAddressEqual(await seat(position), actor.address) &&
+        await ballot() === 0, "wallet-council-member");
+      if (voting) check(prior.some(s => s.op === "ClearConflict" && s.actor === signer), "wallet-council-disclosure");
+    } else if (op === "SelectJuror" || nextReserve || op === "WithdrawJuror" || op === "ClearConflict") {
       const juror = op === "SelectJuror" || nextReserve ? event.juror : signer;
       check(juror !== undefined && isAddressEqual(await assigned(), addresses[juror]), "wallet-assignment");
     }
@@ -261,7 +280,8 @@ async function setup(origin: string, chainId: number, signal: AbortSignal): Prom
     }
     async function execute() {
       check(plan, "wallet-operation");
-      const [functionName, stage, stake] = plan;
+      const [method, stage, stake] = plan;
+      const functionName = voting ? "voteCouncil" : method;
       const allowance = () => reader.readContract({ address: tokenAddress, abi: erc20Abi, functionName: "allowance",
         args: [actor.address, address] });
       if (stake) {
@@ -272,7 +292,8 @@ async function setup(origin: string, chainId: number, signal: AbortSignal): Prom
         check(await allowance() === pc(stake), "wallet-approval");
       }
       const hash = await writer.writeContract({ address, abi: escrow.abi, functionName, account: actor,
-        args: functionName === "rule" ? [question, op === "Sustained"] : [question] });
+        args: voting ? [question, event.vote === "Overturned"] :
+          functionName === "rule" ? [question, op === "Sustained"] : [question] });
       const tx = await receipt(hash, actor.address, address);
       if (stake) check(await allowance() === 0n, "wallet-allowance");
       const logs = tx.logs.filter(log => isAddressEqual(log.address, address));
@@ -333,16 +354,28 @@ async function setup(origin: string, chainId: number, signal: AbortSignal): Prom
       }
       if (op === "Council") {
         const council = parseEventLogs({ logs, abi: escrowAbi, eventName: "CouncilAssigned" });
-        const withdrawn = item.steps.slice(0, index).filter(s => s.op === "WithdrawJuror").map(s => s.actor);
+        const withdrawn = prior.filter(s => s.op === "WithdrawJuror").map(s => s.actor);
         const expired = reserveJurors.find(i => !withdrawn.includes(i));
-        const juror = event.juror;
-        check(juror !== undefined && councilJurors[0] === juror &&
+        const seated = await Promise.all([0, 1, 2].map(i => seat(i, tx.blockNumber)));
+        check(councilJurors[0] === event.juror &&
           council.length === 1 && council[0].args.question === question &&
-          isAddressEqual(council[0].args.juror, addresses[juror]) &&
+          seated.every((member, i) => isAddressEqual(member, addresses[councilJurors[i]]) &&
+            isAddressEqual(member, council[0].args.members[i])) &&
           (expired === undefined ? BigInt(council[0].args.expiredReserve) === 0n :
             isAddressEqual(council[0].args.expiredReserve, addresses[expired])) &&
-          isAddressEqual(await assigned(tx.blockNumber), addresses[juror]), "wallet-council-selection");
+          BigInt(await assigned(tx.blockNumber)) === 0n, "wallet-council-selection");
       }
+      const ballots = parseEventLogs({ logs, abi: escrowAbi, eventName: "CouncilVoted" });
+      if (voting) {
+        const votes = [...prior, event].filter(s => s.vote);
+        const uphold = votes.filter(s => s.vote === "Upheld").length;
+        const overturn = votes.length - uphold;
+        const outcome = uphold === 2 ? "Upheld" : overturn === 2 ? "Overturned" : "CouncilVote";
+        const recorded = ballots[0]?.args;
+        check(ballots.length === 1 && recorded.question === question && isAddressEqual(recorded.member, actor.address) &&
+          recorded.vote === (event.vote === "Upheld" ? 1 : 2) && await ballot(tx.blockNumber) === recorded.vote &&
+          recorded.uphold === uphold && recorded.overturn === overturn && outcome === op, "wallet-council-tally");
+      } else check(!ballots.length, "wallet-unexpected-vote");
       return { tx, held: events[0].args.held };
     }
     // Lock the payer's tokens before submitting a bonded API action. For

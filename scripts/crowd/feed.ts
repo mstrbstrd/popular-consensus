@@ -53,8 +53,21 @@ export function checkDiscussion(questionId: string, expected: Comment[], thread:
   check(remaining.size === 0, "discussion-missing");
 }
 
+// Give the conditional campaigns opposite outcomes on every rehearsal.
+// Shuffle before voting. The actual tally still has to match every receipt.
+export function rehearsalBallots(topic: number): (0 | 1 | 2)[] {
+  const strong = randomInt(52, 65), abstain = randomInt(5, 14);
+  const choices: (0 | 1 | 2)[] = Array.from({ length: 100 }, (_, i) =>
+    i < abstain ? 2 : (i < abstain + strong) === (topic !== 2) ? 0 : 1);
+  for (let i = choices.length - 1; i > 0; i--) {
+    const j = randomInt(i + 1);
+    [choices[i], choices[j]] = [choices[j], choices[i]];
+  }
+  return choices;
+}
+
 async function runThread(call: Request, poll: Poll, topic: number, start: number, signal: AbortSignal) {
-  const plan = visitors(topic);
+  const plan = visitors(topic), choices = rehearsalBallots(topic);
   const funding = await openFunding(call, poll, topic, send);
   const commitments: string[] = [];
   const expected = [0, 0, 0];
@@ -77,8 +90,7 @@ async function runThread(call: Request, poll: Poll, topic: number, start: number
     });
     check(credential?.holderAlias === user.id && credential.credentialId && credential.secret, "wrong-pass");
     const pass = { credentialId: credential.credentialId, credentialSecret: credential.secret, requestId: randomUUID() };
-    // Draw a fresh synthetic choice independently of any discussion text.
-    const draw = randomInt(100), choice = draw < 55 ? 0 : draw < 90 ? 1 : 2;
+    const choice = choices[index];
     const receipt = await visit(call, poll, {
       id: person, role: "vote", action: "once", choice, returning: false, arriveMs: 0,
       readMs: 0, decideMs: 300 + randomInt(300), checkMs: 0, revisit: false
@@ -104,7 +116,7 @@ async function runThread(call: Request, poll: Poll, topic: number, start: number
   check(Object.values(audit(commitments, events, expected, counts)).every(Boolean), "acceptance-history");
   check(comments.length === topics[topic].comments.length, "missing-comments");
   checkDiscussion(poll.questionId, comments, await call("discussion", discussion));
-  return counts;
+  return { counts, funding };
 }
 
 async function run() {
@@ -120,13 +132,20 @@ async function run() {
     }
     const start = performance.now();
     try {
-      const [results] = await Promise.all([
+      const [threads] = await Promise.all([
         Promise.all(polls.map((poll, topic) => runThread(request, poll, topic, start, stop))),
         runCases(request, polls[0].credentialSchemaId, start, stop, send)
       ]);
+      // Leave full pledges reserved through tally publication. Let observers
+      // see the two finalized results arrive separately after the hearings.
+      for (const { funding, counts: votes } of threads) {
+        if (!funding) continue;
+        await pause(2100, undefined, { signal: stop });
+        await funding.finalize(votes);
+      }
       const { counts } = await request("final", "/__crowd");
       check(counts?.ballots === 300 && counts.ballotAcceptedEvents === 300 && counts.participationReceipts === 0, "stored-once");
-      return results;
+      return threads.map(thread => thread.counts);
     } finally { controller.abort(); }
   });
   for (const [topic, counts] of results.entries()) await send({ kind: "result", topic, counts });

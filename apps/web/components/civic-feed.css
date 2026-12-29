@@ -149,3 +149,12 @@
 @container (max-width: 350px) {
   .civic-tabs svg { display: none; }
 }
+
+.civic .civic-funding-link {
+  display: flex; align-items: center; gap: 7px; padding: 5px 10px;
+  color: #0c594f; background: #effaf5; border: 1px solid #ccead9;
+  text-align: left; border-radius: 9px; font-size: 13px; font-variant-numeric: tabular-nums;
+}
+.civic-funding-link svg { flex: none; }
+.civic-funding-link svg:last-child { margin-left: auto; }
+.civic .civic-funding-link:hover { background: #dff7ee; }

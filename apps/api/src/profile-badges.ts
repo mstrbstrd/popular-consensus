@@ -6,9 +6,11 @@ const publicQuestion: Prisma.QuestionWhereInput = {
   audience: "Public", status: { notIn: ["Superseded", "Drafted"] },
   OR: [{ communityId: null }, { community: { is: active } }]
 };
+const voted = { status: "Selected", councilHomeId: { not: null }, councilVoteHash: { not: null }, conflictStatus: "Clear" };
 const outcome = {
   challenger: true, finalRuling: true, settledAt: true,
-  appeals: { select: { appellantId: true, status: true, resolvedBy: true } }
+  appeals: { select: { appellantId: true, status: true, resolvedBy: true,
+    jurorAssignments: { where: voted, select: { jurorId: true } } } }
 } as const;
 
 // Everyone sees the same public evidence, including the profile owner. Never
@@ -24,7 +26,8 @@ export async function publicProfileBadges(
   };
   const participation = [
     { challenger: userId },
-    { appeals: { some: { OR: [{ appellantId: userId }, { resolvedBy: userId }] } } }
+    { appeals: { some: { OR: [{ appellantId: userId }, { resolvedBy: userId },
+      { jurorAssignments: { some: { ...voted, jurorId: userId } } }] } } }
   ];
   const [memberships, polls, proposals, results] = await Promise.all([
     db.communityMember.findMany({
@@ -77,7 +80,8 @@ export async function publicProfileBadges(
     if (challenge.finalRuling === "Sustained" && challenge.challenger === userId) evidence.push({ kind: "ChallengeWon", at });
     for (const appeal of challenge.appeals) {
       if (appeal.status === "Overturned" && appeal.appellantId === userId) evidence.push({ kind: "AppealWon", at });
-      if (appeal.resolvedBy === userId && (appeal.status === "Overturned" || appeal.status === "Upheld")) {
+      const served = appeal.resolvedBy === userId || appeal.jurorAssignments.some(a => a.jurorId === userId);
+      if (served && (appeal.status === "Overturned" || appeal.status === "Upheld")) {
         evidence.push({ kind: "AppealReview", at });
       }
     }

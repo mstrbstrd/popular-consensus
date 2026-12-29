@@ -12,7 +12,11 @@ import { withFeedWallets } from "./feed-wallets.ts";
 import type { Request } from "./poll.ts";
 
 export type CivicNotice = Omit<CivicEvent, "ts"> & { kind: "civic" };
+type Seat = { account: number; assignment: string; selection: string; disclosure?: string };
 type Records = {
+  seats?: Seat[];
+  votes?: { juror: string; ruling: "Upheld" | "Overturned"; ballotHash: string }[];
+  councilBallot?: CivicEvent["councilBallot"];
   submissionId?: string; questionId?: string; challengeId?: string; appealId?: string;
   assignmentId?: string; selection?: string; disclosure?: string; ruling?: string;
   appealClosesAt?: number; settledAt?: number; openedAt?: number;
@@ -192,7 +196,7 @@ async function perform(call: Request, setup: Setup, refs: Records, caseId: numbe
         (role === "Primary") === (withdrawn.length < groupSpec.primaryJurors.length) &&
         withdrawn.every((account, i) => account === local[i]), "civic-jury-order");
       const jurorId = setup.users[selected];
-      const { assignment, selectionArtifact } = await call("assignment", `/challenge-appeals/${id(refs.appealId)}/juror-selection`, {
+      const { assignment, selectionArtifact, assignments, selectionArtifacts } = await call("assignment", `/challenge-appeals/${id(refs.appealId)}/juror-selection`, {
         selectedBy: actor, jurorId, selectionReason: detail
       });
       const excluded = spec.steps.slice(0, step)
@@ -215,7 +219,7 @@ async function perform(call: Request, setup: Setup, refs: Records, caseId: numbe
           proof.homeCommunityId === assignment.councilHomeId && proof.approvedBy === setup.users[groupSpec.owner] &&
           proof.appointedBy === setup.users[reviewGroups.find(g => g.name === groupSpec.councilHome)!.owner] &&
           Date.parse(proof.approvedAt) < refs.challengedAt! &&
-          proof.selectionRule === "first-eligible-cross-community-councillor-after-deadline" &&
+          proof.selectionRule === "first-three-eligible-cross-community-delegates-after-deadline" &&
           proof.homeCommunityId !== communityId && !local.includes(selected), "civic-council-selection");
         if (silent !== undefined) {
           check(proof.timedOut?.length === 1 && proof.timedOut[0].jurorId === setup.users[silent] &&
@@ -223,6 +227,22 @@ async function perform(call: Request, setup: Setup, refs: Records, caseId: numbe
             !proof.timedOut[0].conflictDisclosureHash && proof.ineligibleActors.includes(setup.users[silent]), "civic-council-timeout");
           refs.timedOutJuror = silent;
         } else check(!proof.timedOut?.length && withdrawn.length === local.length, "civic-council-exhaustion");
+        const panel = groupSpec.councilJurors.map(index => setup.users[index]);
+        check(panel.length === 3 && new Set(panel).size === 3 && assignments?.length === 3 &&
+          selectionArtifacts?.length === 3 && selectionArtifacts[0].hash === selectionArtifact.hash, "civic-panel-size");
+        refs.seats = groupSpec.councilJurors.map((member, index) => {
+          const row = assignments[index], record = selectionArtifacts[index], chosen = record?.value;
+          check(row?.jurorId === panel[index] && row.selectedBy === actor && row.challengeAppealId === refs.appealId &&
+            row.selectionHash === record?.hash && row.councilHomeId === proof.homeCommunityId && row.status === "Selected" &&
+            row.conflictStatus === "PendingDisclosure" && chosen?.role === "Council" &&
+            chosen.jurorId === row.jurorId && chosen.challengeAppealId === refs.appealId &&
+            isDeepStrictEqual(chosen.panel, panel) && chosen.homeCommunityId === proof.homeCommunityId &&
+            Date.parse(chosen.appointedAt) < refs.challengedAt! && chosen.appointedBy === proof.appointedBy &&
+            chosen.councilAt === proof.councilAt && chosen.selectedAt >= refs.councilAt! &&
+            isDeepStrictEqual(chosen.withdrawals, proof.withdrawals) && isDeepStrictEqual(chosen.timedOut, proof.timedOut) &&
+            !local.includes(member) && !excluded.includes(row.jurorId), "civic-panel-member");
+          return { account: member, assignment: id(row.id), selection: id(row.selectionHash) };
+        });
         refs.councilAssignedAt = proof.selectedAt;
       } else if (reserve) {
         check(refs.escalatesAt && Date.parse(proof.escalationAt) === refs.escalatesAt &&
@@ -242,7 +262,12 @@ async function perform(call: Request, setup: Setup, refs: Records, caseId: numbe
     case "WithdrawJuror":
     case "ClearConflict": {
       const withdrawing = op === "WithdrawJuror";
-      check(account === refs.selectedJuror, "civic-disclosure-actor");
+      const seat = refs.seats?.find(seat => seat.account === account);
+      if (seat) {
+        check(!seat.disclosure && !withdrawing, "civic-panel-disclosure");
+        refs.assignmentId = seat.assignment;
+        refs.selection = seat.selection;
+      } else check(!refs.seats && account === refs.selectedJuror, "civic-disclosure-actor");
       const { assignment, disclosureArtifact, escalationAt } = await call("disclosure", `/juror-assignments/${id(refs.assignmentId)}/conflict-disclosure`, {
         jurorId: actor, hasConflict: withdrawing, disclosure: detail
       });
@@ -255,6 +280,7 @@ async function perform(call: Request, setup: Setup, refs: Records, caseId: numbe
         (!refs.councilAt || Date.parse(proof.councilAt) === refs.councilAt) &&
         proof.challengeAppealId === refs.appealId && proof.escalationAt === escalationAt, "civic-disclosure");
       refs.disclosure = id(disclosureArtifact.hash);
+      if (seat) seat.disclosure = refs.disclosure;
       if (withdrawing) {
         const primary = reviewGroups.find(g => g.name === group)!.primaryJurors;
         if (account === primary.at(-1)) {
@@ -268,20 +294,40 @@ async function perform(call: Request, setup: Setup, refs: Records, caseId: numbe
       } else check(escalationAt === (refs.escalatesAt ? new Date(refs.escalatesAt).toISOString() : null), "civic-escalation-record");
       break;
     }
+    case "CouncilVote":
     case "Upheld":
     case "Overturned": {
-      const { appeal, resolutionArtifact } = await call("bonded-ruling", `/challenge-appeals/${id(refs.appealId)}/ruling`, {
-        juror: actor, ruling: op, resolution: detail
+      const vote = spec.steps[step].vote;
+      const seat = refs.seats?.find(member => member.account === account);
+      const panel = refs.seats?.map(member => setup.users[member.account]);
+      const votes = refs.votes ??= [];
+      check(vote && seat?.disclosure && panel?.length === 3 && !votes.some(v => v.juror === actor), "civic-panel-voter");
+      const { appeal, ballotArtifact, resolutionArtifact, tally } = await call("council-vote", `/challenge-appeals/${id(refs.appealId)}/ruling`, {
+        juror: actor, ruling: vote, resolution: detail
       });
+      const ballot = ballotArtifact?.value;
+      check(ballot?.role === "Council" && ballot.appealId === refs.appealId &&
+        ballot.juror === actor && ballot.ruling === vote && ballot.resolution === detail &&
+        ballot.jurorAssignmentId === seat.assignment && ballot.conflictDisclosureHash === seat.disclosure &&
+        isDeepStrictEqual(ballot.panel, panel) && Date.parse(ballot.councilAt) === refs.councilAt, "civic-panel-ballot");
+      const hash = id(ballotArtifact.hash);
+      votes.push({ juror: actor, ruling: vote, ballotHash: hash });
+      const upheld = votes.filter(v => v.ruling === "Upheld").length, overturned = votes.length - upheld;
+      const verdict = upheld >= 2 ? "Upheld" : overturned >= 2 ? "Overturned" : "Pending";
+      check(tally?.upheld === upheld && tally.overturned === overturned && appeal?.id === refs.appealId &&
+        appeal.status === verdict && !appeal.resolvedBy, "civic-panel-tally");
+      refs.councilBallot = { ruling: vote, hash, upheld, overturned };
+      if (op === "CouncilVote") {
+        check(verdict === "Pending" && !resolutionArtifact, "civic-premature-verdict");
+        break;
+      }
       const proof = resolutionArtifact?.value;
       const original = setup.users[spec.steps.find(s => s.op === "Sustained")!.actor];
-      check(appeal?.id === refs.appealId && appeal.status === op && appeal.resolvedBy === actor &&
-        refs.selectedJuror === account && proof?.role === (refs.councilAssignedAt ? "Council" : refs.escalatedAt ? "Reserve" : "Primary") &&
-        proof.escalationAt === (refs.escalatesAt ? new Date(refs.escalatesAt).toISOString() : null) &&
-        (!refs.councilAt || Date.parse(proof.councilAt) === refs.councilAt) &&
-        actor !== original && proof?.originalJuror === original && proof.juror === actor &&
-        proof.jurorAssignmentId === id(refs.assignmentId) && proof.conflictDisclosureHash === id(refs.disclosure),
-        "civic-bonded-ruling");
+      check(verdict === op && proof?.role === "Council" && proof.ruling === op && proof.originalJuror === original &&
+        Date.parse(proof.escalationAt) === refs.escalatesAt && Date.parse(proof.councilAt) === refs.councilAt &&
+        isDeepStrictEqual(proof.panel, panel) && proof.tally?.upheld === upheld && proof.tally.overturned === overturned &&
+        proof.ballots?.length === votes.length && votes.every(v => proof.ballots.some((b: typeof v) =>
+          b.juror === v.juror && b.ruling === v.ruling && b.ballotHash === v.ballotHash)), "civic-panel-resolution");
       const { question: saved } = await call("appeal-outcome", question());
       check(saved?.id === refs.questionId && saved.status === (op === "Overturned" ? "Accepted" : "Rejected"), "civic-appeal-state");
       refs.ruling = id(resolutionArtifact.hash);
@@ -393,7 +439,10 @@ export async function runCases(call: Request, credentialSchemaId: string, start:
           check(ledger.communityId === group, "civic-ledger-scope");
           checkLedger(ledger.totals, bonds, setup.users, step === spec.steps.length - 1);
         }
-        if (["Sustained", "Rejected", "Open", "Upheld", "Overturned"].includes(event.op)) expected[event.actor] += rules.jurorRewardWeight;
+        if (["Sustained", "Rejected", "Open"].includes(event.op)) expected[event.actor] += rules.jurorRewardWeight;
+        if (event.op === "Upheld" || event.op === "Overturned") {
+          for (const v of record.votes!) expected[setup.users.indexOf(v.juror)] += rules.jurorRewardWeight;
+        }
         if (event.op === "Settle") {
           const challenge = bonds.find(b => b.type === "Challenge")!;
           if (challenge.reward) expected[challenge.account] += rules.successfulChallengeReputation;
@@ -412,13 +461,15 @@ export async function runCases(call: Request, credentialSchemaId: string, start:
       });
       const evidence = ["SelectJuror", "Escalate", "Council"].includes(event.op) ? record.selection :
         event.op === "ClearConflict" || event.op === "WithdrawJuror" ? record.disclosure :
+        event.op === "CouncilVote" ? record.councilBallot?.hash :
         event.op === "Upheld" || event.op === "Overturned" ? record.ruling : undefined;
       const notice: CivicNotice = { kind: "civic", caseId, step, bonds, reputation, wallet,
         ...(["Sustained", "Rejected"].includes(event.op) && { appealClosesAt: record.appealClosesAt }),
         ...(event.op === "Settle" && { settledAt: record.settledAt }),
         ...(event.op === "WithdrawJuror" && !record.escalatedAt && record.escalatesAt && { escalatesAt: record.escalatesAt }),
         ...(event.op === "Escalate" && { escalatedAt: record.escalatedAt, councilAt: record.councilAt }),
-        ...(event.op === "Council" && { councilAssignedAt: record.councilAssignedAt }),
+        ...(event.op === "Council" && { councilAssignedAt: record.councilAssignedAt, panelSelections: record.seats!.map(seat => seat.selection) }),
+        ...(event.vote && { councilBallot: record.councilBallot }),
         ...(event.op === "Council" && record.timedOutJuror !== undefined && { timedOutJuror: record.timedOutJuror }),
         ...(event.at === 0 && { directory: wallets.info }), ...(evidence && { evidence }) };
       // Poll author badges use the API opening instant, before network delivery.

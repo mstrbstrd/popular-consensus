@@ -769,6 +769,9 @@ export const JurorAssignmentSchema = z
     jurorId: z.string(),
     selectedBy: z.string(),
     councilHomeId: z.string().nullable().optional(),
+    councilVote: z.enum(["Upheld", "Overturned"]).nullable().optional(),
+    councilVoteHash: z.string().nullable().optional(),
+    councilVotedAt: z.union([z.string().datetime(), z.date()]).nullable().optional(),
     selectionHash: z.string(),
     selectionReason: z.string().optional(),
     conflictDisclosureHash: z.string().nullable(),
@@ -1484,9 +1487,9 @@ export const MinimumProtocolCommitments = [
     kind: "ruling",
     subject: "Juror selection, conflict disclosures, question rulings, result rulings, resolution hashes, corrected result artifacts, and settlement effects.",
     description: "Rulings must anchor the selected juror, conflict disclosure, decision, public rationale artifact, and any corrected result commitment.",
-    eventTypes: ["JurorSelected", "JurorConflictDisclosed", "ChallengeRuled", "ResultChallengeRuled", "ResultCorrected", "ChallengeAppealRuled"],
+    eventTypes: ["JurorSelected", "JurorConflictDisclosed", "ChallengeRuled", "ResultChallengeRuled", "ResultCorrected", "CouncilBallotCast", "ChallengeAppealRuled"],
     requiredHashes: ["selectionHash", "conflictDisclosureHash", "resolutionHash", "ruling", "correctedArtifactHash", "challengeBondId"],
-    requiredArtifacts: ["juror-selection", "juror-conflict-disclosure", "question-challenge-resolution", "result-challenge-resolution", "challenge-appeal-resolution", "result-artifact-correction"],
+    requiredArtifacts: ["juror-selection", "juror-conflict-disclosure", "question-challenge-resolution", "result-challenge-resolution", "council-ballot", "challenge-appeal-resolution", "result-artifact-correction"],
     replayChecks: ["result-artifact-hash-from-events", "archive-result-artifact-hash", "event-previous-hash-continuity"],
     contractModule: "ChallengeCourt"
   },
@@ -1664,8 +1667,8 @@ export const CanonicalProtocolModules = [
     id: "ChallengeCourt",
     label: "Challenge and juror court",
     owns: ["challenge openings", "juror assignment", "conflict disclosure", "rulings", "appeals"],
-    transactionTypes: ["openChallenge", "selectJuror", "discloseConflict", "ruleChallenge", "appealRuling", "ruleAppeal"],
-    eventTypes: ["ChallengeOpened", "ResultChallenged", "JurorSelected", "JurorConflictDisclosed", "ChallengeRuled", "ResultChallengeRuled", "ChallengeAppealed", "ResultChallengeAppealed", "ChallengeAppealRuled"],
+    transactionTypes: ["openChallenge", "selectJuror", "discloseConflict", "ruleChallenge", "appealRuling", "councilBallotCast", "ruleAppeal"],
+    eventTypes: ["ChallengeOpened", "ResultChallenged", "JurorSelected", "JurorConflictDisclosed", "ChallengeRuled", "ResultChallengeRuled", "ChallengeAppealed", "ResultChallengeAppealed", "CouncilBallotCast", "ChallengeAppealRuled"],
     indexesTo: ["civicRecord", "challengeAppeals", "jurorAssignments", "communityExport"]
   },
   {

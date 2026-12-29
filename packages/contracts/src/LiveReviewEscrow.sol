@@ -34,6 +34,12 @@ contract LiveReviewEscrow {
         Council
     }
 
+    enum CouncilVote {
+        None,
+        Uphold,
+        Overturn
+    }
+
     // Each appeal advances independently through three preappointed rosters.
     // The worker verifies outside community appointments through the API.
     struct Hearing {
@@ -60,13 +66,19 @@ contract LiveReviewEscrow {
     mapping(address => bool) private onRoster;
     mapping(bytes32 => Question) public questions;
     mapping(bytes32 => Hearing) public hearings;
+    mapping(bytes32 => address[3]) public councilSeats;
+    mapping(bytes32 => mapping(address => CouncilVote)) public councilVotes;
     uint256 public held;
 
     event StageChanged(bytes32 indexed question, address indexed actor, Stage stage, uint256 held);
     event JurorWithdrew(bytes32 indexed question, address indexed juror, uint64 escalationAt);
     event ReserveAssigned(bytes32 indexed question, address indexed juror);
     event CouncilScheduled(bytes32 indexed question, uint64 councilAt);
-    event CouncilAssigned(bytes32 indexed question, address indexed juror, address expiredReserve);
+    event CouncilAssigned(bytes32 indexed question, address[3] members, address expiredReserve);
+    event CouncilSeatChanged(bytes32 indexed question, address indexed previous, address successor);
+    event CouncilVoted(
+        bytes32 indexed question, address indexed member, CouncilVote vote, uint8 uphold, uint8 overturn
+    );
 
     constructor(
         PCToken token_,
@@ -85,6 +97,7 @@ contract LiveReviewEscrow {
         _appoint(primaryJurors, primaries);
         _appoint(reserveJurors, reserves);
         _appoint(councilJurors, council);
+        require(council.length == 0 || council.length >= 3, "Review: council size");
     }
 
     function _appoint(address[] storage roster, address[] memory members) private {
@@ -100,9 +113,8 @@ contract LiveReviewEscrow {
     function assignedJuror(bytes32 question) public view returns (address) {
         if (questions[question].stage != Stage.Appealed) return address(0);
         Hearing storage h = hearings[question];
-        if (h.tier != Tier.Council && h.councilAt != 0 && block.timestamp >= h.councilAt) return address(0);
-        address[] storage roster =
-            h.tier == Tier.Primary ? primaryJurors : (h.tier == Tier.Reserve ? reserveJurors : councilJurors);
+        if (h.tier == Tier.Council || (h.councilAt != 0 && block.timestamp >= h.councilAt)) return address(0);
+        address[] storage roster = h.tier == Tier.Primary ? primaryJurors : reserveJurors;
         return h.index < roster.length ? roster[h.index] : address(0);
     }
 
@@ -116,12 +128,20 @@ contract LiveReviewEscrow {
     /// Recusals advance the current roster without moving funds or
     /// resetting either clock. A missing reserve roster skips assignment.
     function withdrawJuror(bytes32 question) external {
-        require(msg.sender == assignedJuror(question), "Review: appeal juror");
         Hearing storage h = hearings[question];
-        ++h.index;
-        if (h.tier == Tier.Primary && h.index == primaryJurors.length) {
-            h.escalationAt = uint64(block.timestamp + RESERVE_DELAY);
-            if (reserveJurors.length == 0) _scheduleCouncil(question, h.escalationAt);
+        if (h.tier == Tier.Council) {
+            uint256 seat = _councilSeat(question);
+            address successor = h.index < councilJurors.length ? councilJurors[h.index++] : address(0);
+            councilSeats[question][seat] = successor;
+            delete councilVotes[question][msg.sender];
+            emit CouncilSeatChanged(question, msg.sender, successor);
+        } else {
+            require(msg.sender == assignedJuror(question), "Review: appeal juror");
+            ++h.index;
+            if (h.tier == Tier.Primary && h.index == primaryJurors.length) {
+                h.escalationAt = uint64(block.timestamp + RESERVE_DELAY);
+                if (reserveJurors.length == 0) _scheduleCouncil(question, h.escalationAt);
+            }
         }
         emit JurorWithdrew(question, msg.sender, h.escalationAt);
         emit StageChanged(question, msg.sender, Stage.Appealed, held);
@@ -152,9 +172,45 @@ contract LiveReviewEscrow {
         require(block.timestamp >= h.councilAt, "Review: wait");
         address expiredReserve = h.index < reserveJurors.length ? reserveJurors[h.index] : address(0);
         h.tier = Tier.Council;
-        h.index = 0;
-        emit CouncilAssigned(question, councilJurors[0], expiredReserve);
+        h.index = 3;
+        councilSeats[question] = [councilJurors[0], councilJurors[1], councilJurors[2]];
+        emit CouncilAssigned(question, councilSeats[question], expiredReserve);
         emit StageChanged(question, msg.sender, Stage.Appealed, held);
+    }
+
+    function _councilSeat(bytes32 question) private view returns (uint256) {
+        require(questions[question].stage == Stage.Appealed, "Review: stage");
+        require(hearings[question].tier == Tier.Council, "Review: no council");
+        for (uint256 i; i < 3; ++i) {
+            if (councilSeats[question][i] == msg.sender) return i;
+        }
+        revert("Review: council member");
+    }
+
+    /// Only current seats count. A withdrawal voids that member's ballot.
+    /// Two matching signatures resolve the case without moving any funds.
+    function voteCouncil(bytes32 question, bool overturnRuling) external {
+        _councilSeat(question);
+        require(councilVotes[question][msg.sender] == CouncilVote.None, "Review: already voted");
+        CouncilVote vote = overturnRuling ? CouncilVote.Overturn : CouncilVote.Uphold;
+        councilVotes[question][msg.sender] = vote;
+        uint8 upholdCount;
+        uint8 overturnCount;
+        for (uint256 i; i < 3; ++i) {
+            address member = councilSeats[question][i];
+            require(member != address(0), "Review: vacant seat");
+            CouncilVote ballot = councilVotes[question][member];
+            if (ballot == CouncilVote.Uphold) ++upholdCount;
+            if (ballot == CouncilVote.Overturn) ++overturnCount;
+        }
+        emit CouncilVoted(question, msg.sender, vote, upholdCount, overturnCount);
+        Question storage q = questions[question];
+        if (upholdCount == 2) q.stage = Stage.Upheld;
+        if (overturnCount == 2) {
+            q.stage = Stage.Overturned;
+            q.sustained = !q.sustained;
+        }
+        emit StageChanged(question, msg.sender, q.stage, held);
     }
 
     function propose(bytes32 question) external {

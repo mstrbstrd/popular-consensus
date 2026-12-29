@@ -132,13 +132,20 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 
 ## Current Focus
 
-### 29 December · Cross-community appeals council and poll crowdfunding
+### 29 December · Three council votes and optional poll approval
+
+- [x] Refer an eligible public appeal to three distinct [outside delegates](question-review.md#standing-appeal-jurors). Check conflicts and membership for each ballot. Record each vote, including dissent. Two matching votes decide the case. A 1–1 split keeps the appeal open and every deposit in escrow.
+- [x] Enforce the same majority on the simulation chain. Reject duplicate and late votes. Let people inspect each member’s choice, running tally, conflict disclosure and receipt in [Appeals](resilience.md#live-votes-and-comments). Award service to actual voters. Settlement still requires a separate action.
+- [x] Let authors [require a passing vote](poll-funding.md) on eligible public polls before taking pledges. Confirm the rule with each backer. A full goal stays reserved until the server verifies the final individual tally. More support than opposition collects the pledges. A tie or loss releases them. Abstentions do not affect the comparison.
+- [x] Show both 2–1 rulings and three funding outcomes beside live voting. The library collects at the goal. The oven collects after approval. The repair café reaches its goal and releases every pledge after losing. Save council ballots, funding rules, final counts and evidence references in the trial record.
+
+### 29 December · Initial cross-community council and poll crowdfunding
 
 - [x] Allow public groups with different owners to agree on outside review. The partner nominates delegates and the referring group accepts that partner before a challenge. A delegate must be independent of the referring group and the dispute. Verify eligibility again before ruling.
 - [x] Start a separate council deadline at the first reserve assignment. If no local reserves qualify, measure the delay from reserve eligibility. Keep the same deadline through further withdrawals. Distinguish signed withdrawals, lost eligibility and silence in the evidence. Keep deposits locked until settlement.
-- [x] Show [both council referrals](resilience.md#live-votes-and-comments) alongside voting. The park reserves withdraw. The festival reserve times out. Library Circle’s first eligible delegate clears conflicts in each case, upholds one ruling and overturns the other. The two case histories, clocks, receipts and public badges survive a page reload.
+- [x] Show [both council referrals](resilience.md#live-votes-and-comments) alongside voting. The park reserves withdraw. The festival reserve times out. The initial single-delegate trial upheld one ruling and overturned the other. The new trial uses three delegates. The two case histories, clocks, receipts and public badges survive a page reload.
 - [x] Let a signed-in author add [one optional goal](poll-funding.md) to an open public poll. Reserve each authorized pledge against the backer’s available demo balance. Collect once for the author when the goal is reached. Release reservations on cancellation or an unmet deadline. Keep the vote independent.
-- [x] Check and show a 120 PC funded oven and a repair café that closes at 70 of 100 PC. Include aggregate funding history in the saved trial record. Keep these demo balances separate from the test chain for moderation bonds.
+- [x] In the initial trial, verify a 120 PC funded oven and a repair café closing at 70 of 100 PC. Include aggregate funding history in the saved trial record. Keep these demo balances separate from the test chain for moderation bonds.
 
 ### 29 December · Reserve jury after the last withdrawal
 
@@ -168,8 +175,9 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 
 **Next decisions for a pilot**
 
-- [ ] Decide whether pilot groups require a multi-member council vote. The current council hears each case through one eligible outside delegate. Define recovery if a primary goes silent, the council cannot act or the curator is offline. Escrow remains locked without a decision.
-- [ ] Before using anything of monetary value, agree on funding recipients, dispute and refund rules, custody, and whether any campaigns should require a passing vote in addition to reaching the goal. The local trial only transfers demo credits.
+- [ ] Define recovery if a primary goes silent, the council cannot seat three eligible members or reach a majority, or the curator is offline. Escrow remains locked without a decision.
+- [ ] Agree on a release deadline for full pledges when a result cannot be finalized. Today the reservation persists if the vote cannot be published, the curator is absent or a dispute remains open. Decide whether to guarantee time for an initial result challenge before allowing finalization.
+- [ ] Before real payments, agree on recipients, dispute and refund rules and custody. All current campaigns use demo credits.
 - [ ] Review badge thresholds, correction requests and conduct expiry with pilot groups. Evaluate whether two completed appeals are enough evidence for the reviewer milestone.
 - [ ] Establish separately controlled jurors and custody. Define a fallback for a missing editorial reviewer and earlier appeals without a roster.
 - [ ] Validate other governance settings and design recovery from partial API and chain failures. Funded transfers currently run only on the disposable simulation chain. A mismatch stops the trial and discards its state.

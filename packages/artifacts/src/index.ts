@@ -37,6 +37,7 @@ export const ArtifactSchemaVersions = {
   "question-challenge-resolution": "pc-question-challenge-resolution-v1",
   "challenge-appeal": "pc-challenge-appeal-v1",
   "challenge-appeal-resolution": "pc-challenge-appeal-resolution-v1",
+  "council-ballot": "pc-council-ballot-v1",
   "juror-selection": "pc-juror-selection-v1",
   "juror-conflict-disclosure": "pc-juror-conflict-disclosure-v1",
   "discussion-post": "pc-discussion-post-v1",

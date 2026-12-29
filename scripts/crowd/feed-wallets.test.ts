@@ -35,6 +35,7 @@ test("real PC transfers match every balance, group escrow, juror and appeal outc
     const lastPrimary = new Map<number, number>();
     const firstReserve = new Map<number, number>();
     const referred = new Set<number>();
+    const votes = cases.map(() => new Map<number, string>());
     const routes = new Set<string>();
     let previous: WalletSnapshot | undefined;
     let block = 0;
@@ -58,7 +59,7 @@ test("real PC transfers match every balance, group escrow, juror and appeal outc
         if (block) assert.equal(wallet.block, block);
       }
       if (current.op === "Sustained" || current.op === "Rejected") rulings.set(caseId, started);
-      if (["Sustained", "Rejected", "WithdrawJuror", "Escalate", "Council", "Upheld", "Overturned"].includes(current.op)) {
+      if (["Sustained", "Rejected", "WithdrawJuror", "Escalate", "Council", "CouncilVote", "Upheld", "Overturned"].includes(current.op)) {
         assert.ok(previous);
         if (current.op !== "Escalate" || !firstReserve.has(caseId)) assert.ok(wallet.tx);
         assert.deepEqual(wallet.balances, previous.balances);
@@ -102,27 +103,40 @@ test("real PC transfers match every balance, group escrow, juror and appeal outc
         assert.equal(settlements.has(caseId), false);
         settlements.add(caseId);
       }
-      if (current.op === "Upheld" || current.op === "Overturned") {
+      if (current.op === "CouncilVote" || current.op === "Upheld" || current.op === "Overturned") {
         assert.ok(referred.has(caseId));
-        assert.equal(wallet.signer, group.councilJurors[0]);
+        assert.ok(current.vote && wallet.signer !== undefined);
+        const ballots = votes[caseId];
+        assert.ok(!ballots.has(wallet.signer));
+        assert.ok(group.councilJurors.slice(0, 3).includes(wallet.signer));
+        ballots.set(wallet.signer, current.vote);
+        const count = [...ballots.values()].filter(vote => vote === current.vote).length;
         assert.ok(!withdrawn.includes(wallet.signer!));
         assert.notEqual(wallet.signer, group.owner);
         assert.notEqual(wallet.signer, item.steps[0].actor);
         assert.notEqual(wallet.signer, item.steps.find(s => s.op === "Challenge")!.actor);
-        appeals.add(current.op);
+        if (current.op === "CouncilVote") {
+          assert.equal(count, 1);
+          assert.equal(event.bonds.reduce((sum, bond) => sum + bond.amount - bond.refunded - bond.slashed, 0), 155);
+        } else {
+          assert.equal(count, 2);
+          assert.equal(current.vote, current.op);
+          appeals.add(current.op);
+        }
       }
       previous = wallet;
       block = wallet.block;
     }
     assert.deepEqual(settlements, new Set(rulings.keys()));
     assert.deepEqual(referred, new Set(firstReserve.keys()));
+    for (const id of referred) assert.equal(votes[id].size, 3);
     assert.deepEqual(routes, new Set(["silent", "exhausted"]));
     assert.equal(withdrawals.flat().length, 5);
     assert.equal(settlements.size, 3);
     assert.equal(previous?.held, 0);
     assert.equal(previous?.treasury, 20);
     assert.deepEqual(appeals, new Set(["Upheld", "Overturned"]));
-    assert.equal(receipts.size, 31);
+    assert.equal(receipts.size, 35);
   });
 });
 

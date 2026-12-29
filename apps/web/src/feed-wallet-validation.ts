@@ -21,7 +21,7 @@ function readDirectory(value: unknown): WalletDirectory | null {
 // the amounts, parties and ordering before displaying its bounded receipt data.
 export function checkedSettlement(
   events: CivicEvent[], caseId: number, step: number, bonds: CivicBond[], input: Record<string, unknown>
-): Pick<CivicEvent, "wallet" | "directory" | "evidence" | "appealClosesAt" | "settledAt" | "escalatesAt" | "escalatedAt" | "councilAt" | "councilAssignedAt" | "timedOutJuror"> | null {
+): Pick<CivicEvent, "wallet" | "directory" | "evidence" | "appealClosesAt" | "settledAt" | "escalatesAt" | "escalatedAt" | "councilAt" | "councilAssignedAt" | "timedOutJuror" | "councilBallot" | "panelSelections"> | null {
   const initial = events.length === 0;
   const directory = initial ? readDirectory(input.directory) : events[0].directory;
   if (!directory || (!initial && input.directory !== undefined) || !input.wallet || typeof input.wallet !== "object") return null;
@@ -43,7 +43,7 @@ export function checkedSettlement(
   const firstRuling = op === "Sustained" || op === "Rejected";
   const history = events.filter(e => e.caseId === caseId);
   const firstReserve = history.find(e => e.escalatedAt);
-  const moves = posts || rules || firstRuling || ["Open", "Settle", "WithdrawJuror", "Council"].includes(op) ||
+  const moves = op === "CouncilVote" || posts || rules || firstRuling || ["Open", "Settle", "WithdrawJuror", "Council"].includes(op) ||
     (op === "Escalate" && !firstReserve);
   const timing: Pick<CivicEvent, "appealClosesAt" | "settledAt" | "escalatesAt" | "escalatedAt" | "councilAt" | "councilAssignedAt" | "timedOutJuror"> = {};
   const { appealClosesAt, settledAt } = input;
@@ -68,14 +68,18 @@ export function checkedSettlement(
     receipt.signer = payer;
   } else if (tx !== undefined || signer !== undefined) return null;
 
-  const { evidence, escalatesAt, escalatedAt, councilAt, councilAssignedAt, timedOutJuror } = input;
+  const { evidence, escalatesAt, escalatedAt, councilAt, councilAssignedAt, timedOutJuror, panelSelections } = input;
+  const councilProof: Pick<CivicEvent, "panelSelections" | "councilBallot"> = {};
+  const proof = (value: unknown): value is string => typeof value === "string" && /^sha256:[0-9a-f]{64}$/.test(value) &&
+    !/^sha256:0+$/.test(value) && !events.some(e => e.evidence === value || e.councilBallot?.hash === value || e.panelSelections?.includes(value));
+  if (op !== "Council" && panelSelections !== undefined) return null;
+  if (!steps[step].vote && input.councilBallot !== undefined) return null;
   if (op !== "Council" && (councilAssignedAt !== undefined || timedOutJuror !== undefined)) return null;
   if (op !== "Escalate" && councilAt !== undefined) return null;
   if (op !== "WithdrawJuror" && escalatesAt !== undefined) return null;
   if (op !== "Escalate" && escalatedAt !== undefined) return null;
-  if (["SelectJuror", "WithdrawJuror", "Escalate", "Council", "ClearConflict"].includes(op) || rules) {
-    if (typeof evidence !== "string" || !/^sha256:[0-9a-f]{64}$/.test(evidence) || /^sha256:0+$/.test(evidence) ||
-        events.some(e => e.evidence === evidence)) return null;
+  if (["SelectJuror", "WithdrawJuror", "Escalate", "Council", "CouncilVote", "ClearConflict"].includes(op) || rules) {
+    if (!proof(evidence)) return null;
     const group = reviewGroups.find(g => g.name === cases[caseId].group);
     if (!group) return null;
     const previous = history.at(-1);
@@ -121,11 +125,33 @@ export function checkedSettlement(
         if (prior.juror === undefined || timedOutJuror !== prior.juror) return null;
         timing.timedOutJuror = timedOutJuror;
       } else if (prior.op !== "WithdrawJuror" || timedOutJuror !== undefined || withdrawn.length !== roster.length) return null;
+      if (group.councilJurors.length !== 3 || new Set(group.councilJurors).size !== 3 ||
+          group.councilJurors.some(i => roster.includes(i) || i === group.owner) ||
+          !Array.isArray(panelSelections) || panelSelections.length !== 3 || new Set(panelSelections).size !== 3 ||
+          panelSelections[0] !== evidence || !panelSelections.every(proof)) return null;
+      councilProof.panelSelections = [...panelSelections];
       timing.councilAssignedAt = councilAssignedAt;
+    } else if (history.some(e => e.panelSelections)) {
+      if (!group.councilJurors.includes(actor) || history.some(e => steps[e.step].actor === actor && e.councilBallot)) return null;
+      const clear = history.find(e => steps[e.step].actor === actor && steps[e.step].op === "ClearConflict");
+      if (op === "ClearConflict") {
+        if (clear) return null;
+      } else {
+        if (!clear?.evidence || !input.councilBallot || typeof input.councilBallot !== "object") return null;
+        const { hash, ruling, upheld, overturned } = input.councilBallot as Record<string, unknown>;
+        const votes = history.flatMap(e => e.councilBallot ? [e.councilBallot.ruling] : []);
+        if ((ruling !== "Upheld" && ruling !== "Overturned") || ruling !== steps[step].vote || !proof(hash) ||
+            (hash === evidence) !== (op === "CouncilVote") ||
+            votes.filter(v => v === "Upheld").length >= 2 || votes.filter(v => v === "Overturned").length >= 2) return null;
+        votes.push(ruling);
+        const yes = votes.filter(v => v === "Upheld").length, no = votes.length - yes;
+        if (upheld !== yes || overturned !== no || op !== (yes === 2 ? "Upheld" : no === 2 ? "Overturned" : "CouncilVote")) return null;
+        councilProof.councilBallot = { hash, ruling, upheld: yes, overturned: no };
+      }
     } else if (op === "ClearConflict") {
       if (!["SelectJuror", "Escalate", "Council"].includes(prior.op) || prior.juror !== actor || !previous.evidence) return null;
     } else if (prior.op !== "ClearConflict" || prior.actor !== actor || !previous.evidence) return null;
   } else if (evidence !== undefined) return null;
   return { wallet: { balances: [...amounts], held, treasury, block, ...receipt },
-    ...timing, ...(initial && { directory }), ...(evidence && { evidence }) };
+    ...timing, ...councilProof, ...(initial && { directory }), ...(evidence && { evidence }) };
 }

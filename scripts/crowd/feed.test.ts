@@ -7,11 +7,12 @@ import { civicFixture } from "../../e2e/fixtures/feed-fixture.ts";
 import { checkedSettlement } from "../../apps/web/src/feed-wallet-validation.ts";
 import type { CivicEvent } from "../../apps/web/src/feed-types.ts";
 import { measure } from "./metrics.ts";
-import { openPoll } from "./poll.ts";
+import { visit } from "./participants.ts";
+import { closeAndCount, openPoll } from "./poll.ts";
 import { openFunding, type FundingNotice } from "./feed-funding.ts";
 import { fundingFixture } from "../../e2e/fixtures/feed-fixture.ts";
 import { withSandbox } from "./sandbox.ts";
-import { checkDiscussion, visitors } from "./feed.ts";
+import { checkDiscussion, rehearsalBallots, visitors } from "./feed.ts";
 
 test("each real feed run schedules 300 different fictional voters and 54 ordered comments", () => {
   const members = new Set<string>();
@@ -54,7 +55,7 @@ test("the cast is distinct from voters and each moderation step has a qualified 
     for (const account of roster) participants.add(account);
   }
   assert.equal(participants.size, cast.length);
-  assert.equal(schedule.length, 51);
+  assert.equal(schedule.length, 59);
   const next = cases.map(() => 0);
   for (const [index, { caseId, step, event }] of schedule.entries()) {
     assert.equal(event.at, index);
@@ -82,8 +83,11 @@ test("the cast is distinct from voters and each moderation step has a qualified 
       assert.notEqual(group.councilHome, group.name);
       assert.equal(event.juror, group.councilJurors[0]);
     }
-    if (["WithdrawJuror", "ClearConflict", "Upheld", "Overturned"].includes(event.op)) {
-      assert.equal(event.actor, previous.reverse().find(s => s.juror !== undefined)?.juror);
+    if (["WithdrawJuror", "ClearConflict", "CouncilVote", "Upheld", "Overturned"].includes(event.op)) {
+      if (previous.some(s => s.op === "Council")) {
+        assert.ok(group.councilJurors.includes(event.actor));
+        if (event.vote) assert.ok(previous.some(s => s.op === "ClearConflict" && s.actor === event.actor));
+      } else assert.equal(event.actor, previous.reverse().find(s => s.juror !== undefined)?.juror);
       assert.ok(!withdrawals.includes(event.actor));
       for (const party of spec.steps.filter(s => ["Submit", "Challenge", "Sustained", "BondedAppeal"].includes(s.op))) {
         assert.notEqual(event.actor, party.actor);
@@ -154,12 +158,15 @@ test("all notices agree with the disposable API, original transfer receipts and 
       // vary by run. Validate those before comparing the independent balances.
       const checked = checkedSettlement(sent, event.caseId, event.step, event.bonds, notice);
       assert.ok(checked);
-      assert.deepEqual({ ...event, wallet: { ...event.wallet, block: 0, tx: !!event.wallet.tx },
+      const compare = (e: Omit<CivicEvent, "ts">) => ({
+        panelSelections: e.panelSelections?.length, councilBallot: e.councilBallot && { ...e.councilBallot, hash: !!e.councilBallot.hash }
+      });
+      assert.deepEqual({ ...event, ...compare(event), wallet: { ...event.wallet, block: 0, tx: !!event.wallet.tx },
         directory: !!event.directory, evidence: !!event.evidence, ts: 0,
         escalatesAt: !!event.escalatesAt, escalatedAt: !!event.escalatedAt,
         councilAt: !!event.councilAt, councilAssignedAt: !!event.councilAssignedAt,
         appealClosesAt: !!event.appealClosesAt, settledAt: !!event.settledAt },
-      { ...wanted, wallet: { ...wanted.wallet, block: 0, tx: !!wanted.wallet.tx },
+      { ...wanted, ...compare(wanted), wallet: { ...wanted.wallet, block: 0, tx: !!wanted.wallet.tx },
         directory: !!wanted.directory, evidence: !!wanted.evidence, ts: 0,
         escalatesAt: !!wanted.escalatesAt, escalatedAt: !!wanted.escalatedAt,
         councilAt: !!wanted.councilAt, councilAssignedAt: !!wanted.councilAssignedAt,
@@ -167,29 +174,41 @@ test("all notices agree with the disposable API, original transfer receipts and 
       sent.push({ ...event, ts: Date.now() });
     });
     assert.equal(sent.length, expected.length);
-    assert.equal(sent.filter(e => e.wallet.tx).length, 31);
-    assert.equal(sent.filter(e => e.evidence).length, 17);
+    assert.equal(sent.filter(e => e.wallet.tx).length, 35);
+    assert.equal(sent.filter(e => e.evidence).length, 25);
     assert.equal(report().unexpected, 0);
   });
 });
 
-test("the two simulated goals settle once or release every pledge on poll close", {
+test("goal-only collection and two full goals wait for the correct finalized result", {
   skip: process.env.RUN_CROWD_SANDBOX_TESTS !== "true", timeout: 60_000
 }, async () => {
   await withSandbox(async (origin, signal) => {
     const { request } = measure(origin, signal);
-    for (const topic of [1, 2]) {
+    for (const topic of [0, 1, 2]) {
       const poll = await openPoll(request);
       const messages: FundingNotice[] = [];
       const campaign = await openFunding(request, poll, topic, async event => { messages.push(event); });
       assert.ok(campaign);
-      for (const i of [6, 8, 18, 29, 32, 48, 55]) {
+      for (const i of [6, 8, 18, 29, 32, 48, 55, 68]) {
         const { user } = await request("backer", "/users", { username: "supporter_" + topic + "_" + i, displayName: "Test supporter" });
         await campaign.visit(i, user.id);
       }
-      await request("close", "/polls/" + poll.pollId + "/close", { curator: poll.curatorId, simulateDeadline: true });
+      const choices = rehearsalBallots(topic);
+      assert.equal(choices.length, 100);
+      assert.ok(choices.filter(choice => choice === (topic === 2 ? 1 : 0)).length > 50);
+      for (let n = 0; n < 3; n++) {
+        await visit(request, poll, { id: topic * 10 + n, role: "vote", action: "once", choice: topic === 2 ? 1 : 0,
+          returning: false, arriveMs: 0, readMs: 0, decideMs: 0, checkMs: 0, revisit: false }, new Map(), signal);
+      }
+      const counts = await closeAndCount(request, poll);
       await campaign.close();
-      assert.deepEqual(messages, fundingFixture().filter(e => e.topic === topic).map(({ ts, ...e }) => ({ ...e, kind: "funding" })));
+      assert.equal(messages.at(-1)?.status, topic === 0 ? "Funded" : "AwaitingVote");
+      await campaign.finalize(counts);
+      const expected = fundingFixture().filter(e => e.topic === topic);
+      if (topic) assert.match(messages.at(-1)!.resultArtifactHash!, /^sha256:[0-9a-f]{64}$/);
+      assert.deepEqual(messages.map(({ resultArtifactHash, ...rest }) => rest),
+        expected.map(({ ts, resultArtifactHash, ...e }) => ({ ...e, kind: "funding" })));
     }
   });
 });

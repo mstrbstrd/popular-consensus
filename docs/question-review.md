@@ -80,8 +80,8 @@ The group sets both lists before the challenge. For each question or
 result appeal, the API excludes the first juror, the parties, anyone who
 already withdrew and anyone who joined the roster too late. It checks
 direct active membership, then takes the earliest eligible appointment
-with a user ID tie break. One juror hears each appeal. The group curator
-can forward the case only to that person.
+with a user ID tie break. One primary or reserve juror serves at a time.
+If the case reaches an outside council, three delegates hear it together.
 
 1. Filing requires an eligible primary juror. A missing primary stops
    the filing before the API charges an appeal bond.
@@ -105,11 +105,16 @@ can forward the case only to that person.
 ## Cross-community appeals council
 
 In the [live feed](http://127.0.0.1:3000/feed?live=1), choose **Appeals**.
-For the water station, both Park Council reserves declare conflicts. For
-the costume swap, Festival Crew’s reserve misses the deadline. Eli Tran
-from Library Circle checks for conflicts in each case, upholds the
-sponsorship finding and overturns the duplicate finding. The two groups
-settle separately. Each case keeps all 155 test PC through the handoff.
+Library Circle’s three delegates each check for conflicts and explain
+their vote. Both cases reach a 1–1 split before the deciding ballot.
+
+| Appeal | Why it goes outside | Eli Tran | Bea Ellis | Sol Kim | Result |
+| --- | --- | --- | --- | --- | --- |
+| Water station | Both Park Council reserves withdraw | Uphold | Overturn | Uphold | Sponsorship finding upheld 2–1 |
+| Costume swap | Festival Crew’s reserve misses the deadline | Overturn | Uphold | Overturn | Duplicate finding overturned 2–1 |
+
+Each group settles separately. Its 155 test PC stay in escrow through the
+handoff, split and verdict. The curator then settles the final outcome.
 
 ### Set up a partnership
 
@@ -126,11 +131,34 @@ settle separately. Each case keeps all 155 test PC through the handoff.
    groups have different owners. It excludes a partner controlled by a
    party to the case and excludes local members, parties, the original
    juror and prior withdrawn or timed-out jurors. Delegates must still
-   hold active direct membership and their original nomination. The first
-   eligible nominee by appointment time, then user ID and home group ID,
-   hears the case. The curator cannot skip ahead. The delegate must
-   disclose conflicts before ruling. If they recuse themselves the next
-   eligible delegate can serve without a new waiting period.
+   hold active direct membership and their original nomination.
+4. At least three distinct delegates must qualify across the approved
+   partners for the council clock to start. A delegate nominated by
+   multiple groups can hold one seat. The server assigns the first three
+   eligible delegates together, ordered by appointment time, then user ID
+   and home group ID. The curator cannot skip ahead. Extra nominations
+   provide substitutes if a delegate has a conflict.
+
+### How the panel decides
+
+All three seats must be filled. Each delegate clears their own conflict
+check before voting. The first two matching votes decide the appeal. A
+2–0 decision closes voting immediately. A 1–1 split requires the third
+vote. Each delegate has one ballot, including when several requests
+arrive at the same time. The server keeps the appeal pending and blocks
+settlement, poll opening and result finalization until the majority rules.
+
+If a delegate withdraws or loses eligibility before a decision, their
+ballot remains in the audit trail and stops counting. The other eligible
+delegates keep their seats and ballots. The curator fills vacancies in
+order from the original nominees without restarting either deadline.
+Each replacement needs a fresh conflict disclosure. With fewer than three
+eligible delegates, the panel cannot vote and escrow stays locked.
+
+Everyone whose ballot counted, including a dissenter, earns service points
+when the majority decides. The **Jury service** or **Trusted reviewer**
+achievement counts the case after settlement. A silent third delegate in
+a 2–0 decision receives neither credit.
 
 ### Deadlines and evidence
 
@@ -151,9 +179,15 @@ can then request a referral. The live trial performs that step automatically.
 | --- | --- |
 | `POST /communities/:id/appeal-jurors` | Send `actor`, `userId`, `grant` and `role`. Choose `Primary` (default), `Reserve` or `Council`. Revoke with the same role and `grant: false`. |
 | `POST /communities/:id/appeal-council` | The referring owner sends `actor`, `homeCommunityId` and `grant`. The owner’s `GET /question-reviews` lists `councilPartners`. |
-| `POST /challenge-appeals/:appealId/juror-selection` | The curator sends `selectedBy`, `jurorId` and `selectionReason`. The selection artifact records the role, deadline, previous selection and disclosure hashes, and for a council delegate the home group and approval. |
+| `POST /challenge-appeals/:appealId/juror-selection` | The curator sends `selectedBy`, the first eligible unseated `jurorId` and `selectionReason`. Council referrals return `assignments` and `selectionArtifacts` for all newly filled seats. Each selection records the panel, home group, approval, deadlines and prior withdrawals. |
 | `POST /juror-assignments/:assignmentId/conflict-disclosure` | The assigned person supplies `jurorId`, `hasConflict` and `disclosure`. A declared conflict records a withdrawal. |
-| `POST /challenge-appeals/:appealId/ruling` | The cleared juror supplies `juror`, `ruling` and `resolution`. The ruling references the conflict disclosure. |
+| `POST /challenge-appeals/:appealId/ruling` | A cleared juror sends `juror`, `ruling` and `resolution`. For the council this casts one ballot. The response includes `ballotArtifact` and `tally`. The `resolutionArtifact` stays null until two votes match. |
+
+Council ballots are public review records. Each links the delegate’s
+assignment, conflict disclosure, vote and rationale. The majority
+resolution includes the three-person `panel`, counted `ballots`, their
+hashes and the final `tally`. The appeal’s `resolvedBy` is null for this
+collective verdict. The community export includes the individual records.
 
 The question view reports pending deadlines as `escalationAt` and
 `councilAt`. The appeal record and community export retain these times
@@ -166,9 +200,9 @@ Both events retain the original disclosures and earn no service points.
 
 Restricted questions and groups without an eligible prearranged council
 keep the local process. No outside reviewer receives private material.
-If delegates run out, a curator is unavailable, or a primary or council
-juror stops responding, the appeal can remain unresolved. Escrow stays
-locked. Earlier cases without a roster still need a recovery policy.
+If delegates run out, a curator is unavailable, a primary is silent, or
+the council cannot reach a majority, the appeal can remain unresolved.
+Escrow stays locked. Earlier cases without a roster still need a recovery policy.
 The simulation uses separate fictional accounts under a single operator.
 
 The launcher uses a development API that supports fictional accounts without

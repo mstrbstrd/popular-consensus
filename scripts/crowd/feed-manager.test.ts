@@ -26,7 +26,7 @@ function fixture(timeout?: number) {
   const send = (input: unknown) => child.emit("message", input);
   const fill = (reviews = civicFixture()) => {
     for (let topic = 0; topic < 3; topic++) send({ kind: "open", topic });
-    for (const event of fundingFixture()) send({ kind: "funding", ...event });
+    for (const event of fundingFixture().filter(e => !e.resultArtifactHash)) send({ kind: "funding", ...event });
     let review = 0;
     for (let person = 0; person < 300; person++) {
       if (review < reviews.length && person === Math.floor(300 * review / reviews.length)) {
@@ -36,6 +36,7 @@ function fixture(timeout?: number) {
       send({ kind: "vote", topic, person });
       if (person < 54) send({ kind: "comment", topic, person, line: Math.floor(person / 3) });
     }
+    if (reviews.length === reviewSteps) for (const event of fundingFixture().filter(e => e.resultArtifactHash)) send({ kind: "funding", ...event });
   };
   return { manager, child, send, fill, signals, launches, start, cancel, read };
 }
@@ -109,18 +110,18 @@ test("resuming needs a matching run, advances each cursor independently and sani
 });
 
 test("only a complete, successful run publishes three aggregate results after worker cleanup", () => {
-  for (const mode of ["success", "exit-error", "missing", "duplicate", "bad-count", "fraction"]) {
+  for (const mode of ["success", "exit-error", "missing", "duplicate", "bad-count", "fraction", "funding-mismatch"]) {
     const { manager, send, fill, read, child } = fixture();
     manager.start(root);
     fill();
     const counts = [51, 39, 10];
     for (const topic of [1, 0]) send({ kind: "result", topic, counts });
     if (mode !== "missing") send({ kind: "result", topic: mode === "duplicate" ? 1 : 2,
-      counts: mode === "bad-count" ? [50, 50, 1] : mode === "fraction" ? [0.5, 99.5, 0] : counts });
+      counts: mode === "bad-count" ? [50, 50, 1] : mode === "fraction" ? [0.5, 99.5, 0] : mode === "funding-mismatch" ? counts : [39, 51, 10] });
     assert.equal(read().counts, undefined);
     child.emit("close", mode === "exit-error" ? 1 : 0);
     assert.equal(read().status, mode === "success" ? "passed" : "failed");
-    assert.deepEqual(read().counts, mode === "success" ? [counts, counts, counts] : undefined);
+    assert.deepEqual(read().counts, mode === "success" ? [counts, counts, [39, 51, 10]] : undefined);
     assert.equal(read().events.length, 354);
     assert.equal(read().civic?.length, reviewSteps);
   }
@@ -269,7 +270,7 @@ test("bonded appeals require distinct selection, disclosure and decision evidenc
   for (const [i, { caseId, step, evidence, wallet, reputation }] of reviews.entries()) {
     const { steps } = cases[caseId];
     const { op, actor } = steps[step];
-    if (!["SelectJuror", "WithdrawJuror", "Escalate", "Council", "ClearConflict", "Upheld", "Overturned"].includes(op)) {
+    if (!["SelectJuror", "WithdrawJuror", "Escalate", "Council", "CouncilVote", "ClearConflict", "Upheld", "Overturned"].includes(op)) {
       assert.equal(evidence, undefined);
       continue;
     }
@@ -281,7 +282,7 @@ test("bonded appeals require distinct selection, disclosure and decision evidenc
     }
     if (op !== "Upheld" && op !== "Overturned") continue;
     const original = steps.find(s => s.op === "Sustained")!.actor;
-    assert.equal(actor, steps.find(s => s.op === "ClearConflict")!.actor);
+    assert.ok(steps.some(s => s.op === "ClearConflict" && s.actor === actor));
     for (const party of [original, steps[0].actor, steps.find(s => s.op === "Challenge")!.actor]) {
       assert.notEqual(actor, party);
       reject(i, { wallet: { ...wallet, signer: party } });
@@ -296,23 +297,23 @@ test("bonded appeals require distinct selection, disclosure and decision evidenc
       reject(i, { reputation: earlyAward });
     }
   }
-  assert.equal(seen.size, 17);
+  assert.equal(seen.size, 25);
 });
 
 test("civic ledger uses the latest positions per question and the latest reputation across questions", () => {
   const reviews = civicFixture();
   const { latest, bonds, reputation, totals } = ledger(reviews);
-  assert.equal(reviews.length, 51);
+  assert.equal(reviews.length, 59);
   assert.equal(cases.length, 6);
-  assert.equal(cast.length, 20);
+  assert.equal(cast.length, 21);
   assert.equal(latest.size, cases.length);
   assert.equal(bonds.length, 10);
   assert.deepEqual(totals, { posted: 660, refunded: 455, slashed: 205, reward: 185, treasury: 20, held: 0, net: -20 });
-  assert.deepEqual(reputation, [0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 8, 6, 0, 2, 0, 0, 0, 0, 4, 0]);
-  assert.equal(reviews.filter(e => e.wallet.tx).length, 31);
-  assert.deepEqual(reviews.at(-1)?.wallet.balances, [150, 150, 150, 195, 45, 150, 150, 150, 245, 50, 150, 150, 150, 195, 150, 150, 150, 150, 150, 150]);
+  assert.deepEqual(reputation, [0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 8, 6, 0, 2, 0, 0, 0, 0, 4, 4, 4]);
+  assert.equal(reviews.filter(e => e.wallet.tx).length, 35);
+  assert.deepEqual(reviews.at(-1)?.wallet.balances, [150, 150, 150, 195, 45, 150, 150, 150, 245, 50, 150, 150, 150, 195, 150, 150, 150, 150, 150, 150, 150]);
   for (const { wallet } of reviews) {
-    assert.equal(wallet.balances.reduce((a, b) => a + b, 0) + wallet.held + wallet.treasury, 3000);
+    assert.equal(wallet.balances.reduce((a, b) => a + b, 0) + wallet.held + wallet.treasury, 3150);
   }
   assert.deepEqual(latest.get(2)?.bonds, []); // A moderation appeal has no bond.
   assert.deepEqual(balances(bonds.filter(b => b.caseId === 3)), {
@@ -339,7 +340,8 @@ test("changes compares bonds to the previous step of that case and points to the
     const { op, actor, at } = cases[event.caseId].steps[event.step];
     assert.equal(at, index);
     const points = cast.map(() => 0);
-    if (["Open", "Rejected", "Sustained", "Upheld", "Overturned"].includes(op)) points[actor] = 2;
+    if (["Open", "Rejected", "Sustained"].includes(op)) points[actor] = 2;
+    if (["Upheld", "Overturned"].includes(op)) for (const i of [18, 19, 20]) points[i] = 2;
     if (op === "Settle") {
       if (event.caseId === 4) points[event.bonds[1].account] = 5;
       if (event.caseId === 5) points[event.bonds[2].account] = 2;
@@ -480,7 +482,7 @@ test("outside assignments require a frozen council deadline and distinguish sile
     reject(council - 1, { councilAssignedAt: deadline });
     reject(council, { evidence: undefined });
     const [decision] = at(id === 4 ? "Upheld" : "Overturned");
-    assert.equal(reviews[decision].wallet.signer, 18);
+    assert.equal(reviews[decision].wallet.signer, 20);
     reject(decision, { wallet: { ...reviews[decision].wallet, signer: 16 } });
     for (const i of [council, decision]) assert.equal(balances(reviews[i].bonds).held, 155);
   }
@@ -493,7 +495,11 @@ test("funding snapshots require verified totals, no early collections and no sup
       { committedPc: e.committedPc + 1 }, { collectedPc: e.collectedPc ? 0 : e.committedPc + 1 }]) {
       const { manager, send, signals, read, child } = fixture();
       manager.start(root);
-      for (const topic of [1, 2]) send({ kind: "open", topic });
+      for (const topic of [0, 1, 2]) send({ kind: "open", topic });
+      if (e.resultArtifactHash) {
+        for (let person = 0; person < 300; person++) send({ kind: "vote", person, topic: person % 3 });
+        for (const review of civicFixture()) send({ kind: "civic", ...review });
+      }
       for (const prior of snapshots.slice(0, index)) send({ kind: "funding", ...prior, name: "hidden", secret: "hidden" });
       assert.equal(read().status, "running");
       assert.doesNotMatch(JSON.stringify(read()), /hidden/);
@@ -501,6 +507,30 @@ test("funding snapshots require verified totals, no early collections and no sup
       assert.deepEqual(signals, ["SIGTERM"]);
       child.emit("close", 1);
       assert.equal(read().funding?.length, index);
+    }
+  }
+});
+
+test("only a majority can close each three-seat panel, with one verified ballot per cleared signer", () => {
+  const reviews = civicFixture();
+  const reject = rejectSnapshot(reviews);
+  for (const caseId of [4, 5]) {
+    const seats = reviews.find(e => e.caseId === caseId && e.panelSelections)!;
+    const hashes = seats.panelSelections!;
+    reject(reviews.indexOf(seats), { panelSelections: hashes.slice(0, 2) });
+    reject(reviews.indexOf(seats), { panelSelections: [hashes[0], hashes[1], hashes[1]] });
+    const votes = reviews.filter(e => e.caseId === caseId && e.councilBallot);
+    assert.deepEqual(votes.map(e => e.wallet.signer), [18, 19, 20]);
+    assert.deepEqual(votes.map(e => [e.councilBallot!.upheld, e.councilBallot!.overturned]),
+      caseId === 4 ? [[1,0],[1,1],[2,1]] : [[0,1],[1,1],[1,2]]);
+    for (const v of votes) {
+      const i = reviews.indexOf(v);
+      assert.equal(balances(v.bonds).held, 155);
+      assert.deepEqual(v.wallet.balances, reviews[i-1].wallet.balances);
+      reject(i, { councilBallot: undefined });
+      reject(i, { councilBallot: { ...v.councilBallot, hash: hashes[2] } });
+      reject(i, { councilBallot: { ...v.councilBallot, upheld: v.councilBallot!.upheld + 1 } });
+      reject(i, { councilBallot: { ...v.councilBallot, ruling: v.councilBallot!.ruling === "Upheld" ? "Overturned" : "Upheld" } });
     }
   }
 });

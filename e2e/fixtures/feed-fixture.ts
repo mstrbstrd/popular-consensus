@@ -32,8 +32,8 @@ export function civicFixture(startedAt = 0): CivicEvent[] {
     const bonds = positions[caseId];
     const [proposal, challenge, appeal] = bonds;
     const author = cases[caseId].steps[0].actor;
-    const settles = (op === "Escalate" && !deadlines.has(caseId)) || ["Publish", "Challenge", "Sustained", "Rejected", "Open", "Settle", "BondedAppeal", "WithdrawJuror", "Council", "Upheld", "Overturned"].includes(op);
-    const review = ["SelectJuror", "WithdrawJuror", "Escalate", "Council", "ClearConflict", "Upheld", "Overturned"].includes(op);
+    const settles = (op === "Escalate" && !deadlines.has(caseId)) || ["Publish", "Challenge", "Sustained", "Rejected", "Open", "Settle", "BondedAppeal", "WithdrawJuror", "Council", "CouncilVote", "Upheld", "Overturned"].includes(op);
+    const review = ["SelectJuror", "WithdrawJuror", "Escalate", "Council", "CouncilVote", "ClearConflict", "Upheld", "Overturned"].includes(op);
     switch (op) {
       case "Publish":
         bonds.push(bond("Proposal", author, 100));
@@ -47,9 +47,11 @@ export function civicFixture(startedAt = 0): CivicEvent[] {
         break;
       case "Sustained":
       case "Rejected":
+        reputation[actor] += 2;
+        break;
       case "Upheld":
       case "Overturned":
-        reputation[actor] += 2;
+        for (const member of [18, 19, 20]) reputation[member] += 2;
         break;
       case "BondedAppeal":
         bonds.push(bond("Appeal", actor, 5));
@@ -91,6 +93,9 @@ export function civicFixture(startedAt = 0): CivicEvent[] {
         break;
     }
     const ts = startedAt + at * reviewIntervalMs;
+    const proof = (n: number) => "sha256:" + n.toString(16).padStart(64, "c");
+    const vote = cases[caseId].steps[step].vote;
+    const votes = cases[caseId].steps.slice(0, step + 1).filter(s => s.vote);
     if (settles) block++;
     if (op === "Escalate" && !deadlines.has(caseId)) deadlines.set(caseId, ts + 12_000);
     return {
@@ -99,14 +104,16 @@ export function civicFixture(startedAt = 0): CivicEvent[] {
       ...(op === "Settle" && { settledAt: ts }),
       ...(op === "WithdrawJuror" && (actor === 15 || caseId === 5) && { escalatesAt: ts + 8000 }),
       ...(op === "Escalate" && { escalatedAt: ts, councilAt: deadlines.get(caseId) }),
-      ...(op === "Council" && { councilAssignedAt: ts, ...(caseId === 5 && { timedOutJuror: 16 }) }),
+      ...(op === "Council" && { panelSelections: [proof(at), proof(100 + at), proof(200 + at)], councilAssignedAt: ts, ...(caseId === 5 && { timedOutJuror: 16 }) }),
       bonds: bonds.map(b => ({ ...b })), reputation: [...reputation],
       wallet: {
         balances: [...balances], held, treasury, block,
         ...(settles && { tx: "0x" + block.toString(16).padStart(64, "b"), signer: op === "Publish" ? author : actor })
       },
       ...(at === 0 && { directory: directory() }),
-      ...(review && { evidence: "sha256:" + at.toString(16).padStart(64, "c") })
+      ...(review && { evidence: proof(at) }),
+      ...(vote && { councilBallot: { ruling: vote, hash: proof(op === "CouncilVote" ? at : at + 300),
+        upheld: votes.filter(s => s.vote === "Upheld").length, overturned: votes.filter(s => s.vote === "Overturned").length } })
     };
   });
 }
@@ -114,11 +121,15 @@ export function civicFixture(startedAt = 0): CivicEvent[] {
 export function fundingFixture(startedAt = 0): FundingEvent[] {
   const snapshot = (topic: number, backers: number, committedPc: number, seconds: number,
       status: FundingEvent["status"] = "Open"): FundingEvent => ({
-    topic, backers, committedPc, status, collectedPc: status === "Funded" ? 120 : 0, ts: startedAt + seconds * 1000
+    topic, backers, committedPc, status, collectedPc: status === "Funded" ? committedPc : 0, ts: startedAt + seconds * 1000,
+    ...(topic && ["Funded", "VoteFailed"].includes(status) ? { resultArtifactHash: "sha256:" + String(topic).repeat(64) } : {})
   });
   return [
-    snapshot(1, 0, 0, 0), snapshot(2, 0, 0, 0), snapshot(1, 1, 20, 7), snapshot(2, 1, 15, 9),
-    snapshot(1, 2, 55, 20), snapshot(2, 2, 45, 32), snapshot(1, 3, 95, 35), snapshot(1, 4, 120, 53, "Funded"),
-    snapshot(2, 3, 70, 60), snapshot(2, 3, 70, 110, "Expired")
+    snapshot(0, 0, 0, 0), snapshot(1, 0, 0, 0), snapshot(2, 0, 0, 0),
+    snapshot(1, 1, 20, 7), snapshot(0, 1, 25, 9), snapshot(2, 1, 15, 9),
+    snapshot(1, 2, 55, 20), snapshot(0, 2, 60, 32, "Funded"), snapshot(2, 2, 45, 32),
+    snapshot(1, 3, 95, 35), snapshot(1, 4, 120, 53, "AwaitingVote"),
+    snapshot(2, 3, 70, 60), snapshot(2, 4, 100, 75, "AwaitingVote"),
+    snapshot(1, 4, 120, 131, "Funded"), snapshot(2, 4, 100, 133, "VoteFailed")
   ];
 }

@@ -162,9 +162,10 @@ For bonded appeals, owners can appoint primary and reserve jurors under
 cannot decide the appeal. Without an eligible primary the API declines
 the filing before taking a bond. The last primary withdrawal starts a
 separate wait before the first eligible reserve can hear the case.
-For public groups with an approved partner, a second deadline allows an
-outside appeals council delegate to step in if the reserves withdraw or
-fail to rule. Neither deadline releases funds. The first ruling starts an appeal window
+For public groups with an approved partner and three eligible delegates,
+a second deadline lets an outside appeals council step in if reserves
+withdraw or fail to rule. Two matching votes decide the case. A 1–1
+split waits for the third vote. Neither deadline releases funds. The first ruling starts an appeal window
 of one hour by default. After it closes and every appeal has a decision,
 a curator can settle the final ruling under **Actions**.
 [Try all three roles](http://127.0.0.1:3000/moderation?practice=1) without an
@@ -173,21 +174,26 @@ account, or see [how group review works](docs/question-review.md).
 ### Fund a poll
 
 As the signed-in author of an open public poll, choose **Add a funding goal**
-below the ballot. Backers can authorize and cancel pledges. Their demo PC
-moves to the author as soon as the goal is met, independently of the vote.
-If the poll ends short, every reservation expires without a charge.
+below the ballot. By default pledges transfer as soon as the goal is
+met. On eligible Support / Oppose polls you can instead choose **Require
+a passing vote before collection**. In that case reaching the goal
+reserves each authorized pledge until the result is final. More support
+than opposition collects the funds. A loss or tie releases the pledges.
+A missing final result can leave them reserved. An unmet goal expires
+without a charge.
 See [poll crowdfunding](docs/poll-funding.md) for eligibility and examples.
 
 ### Try hundreds of fictional participants
 
 In [Questions](http://127.0.0.1:3000/feed?live=1), select **Start live feed**
 to watch 300 fictional neighbours vote on three polls and post 54 comments.
-Open **Funding** to compare a pizza oven that hits its goal with a repair
-café that falls short. In **Moderation**, 20 accounts across three groups
+Open **Funding** to see a library collect at its goal and two projects
+wait for a vote. The oven passes and collects 120 PC. The repair café
+loses and releases 100 PC. In **Moderation**, 21 accounts across three groups
 handle six new questions. About a minute in, select **Appeals**. Watch the
 eight-second reserve countdown, then the separate 12-second council clock.
 Both park reserves withdraw and the festival reserve goes silent. Library
-Circle hears both appeals. Inspect locked funds in **Wallets**, compare
+Circle’s three delegates split 1–1 and decide each appeal 2–1. Inspect locked funds in **Wallets**, compare
 totals in **PC ledger** or open **People**. Look for Eli’s reviewer milestone and
 Inez’s appeal win. Each badge explains what happened and which public group
 granted a role. **Save record** downloads local transaction references,

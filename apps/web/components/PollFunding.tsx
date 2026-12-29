@@ -16,7 +16,16 @@ type Campaign = {
   collectedPc: number;
   closesAt: string;
   fundedAt: string | null;
-  status: "Open" | "Cancelled" | "Funded" | "Expired";
+  requirePassingVote: boolean;
+  finalSupport: number | null;
+  finalOppose: number | null;
+  resultArtifactHash: string | null;
+  decidedAt: string | null;
+  status: "Open" | "Cancelled" | "Funded" | "Expired" | "AwaitingVote" | "VoteFailed";
+};
+const statusLabels = {
+  Open: "Taking pledges", Cancelled: "Cancelled", Funded: "Funded", Expired: "Expired",
+  AwaitingVote: "Awaiting final vote", VoteFailed: "Vote did not pass"
 };
 type WalletView = {
   balancePc: number;
@@ -26,7 +35,7 @@ type WalletView = {
   pledgePc: number;
   paidPc: number;
 };
-type Snapshot = { campaign: Campaign | null; wallet: WalletView | null; canStart: boolean };
+type Snapshot = { campaign: Campaign | null; wallet: WalletView | null; canStart: boolean; canRequirePassingVote: boolean };
 type Props = {
   pollId: string;
   actor?: string;
@@ -47,6 +56,7 @@ export function PollFunding({ pollId, closesAt, actor, apiCall }: Props) {
   const [stale, setStale] = useState(false);
   const [amount, setAmount] = useState("");
   const [purpose, setPurpose] = useState("");
+  const [conditional, setConditional] = useState(false);
   const [consent, setConsent] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [notice, setNotice] = useState("");
@@ -55,6 +65,7 @@ export function PollFunding({ pollId, closesAt, actor, apiCall }: Props) {
   const campaign = snapshot?.campaign;
   const wallet = snapshot?.wallet;
   const open = campaign?.status === "Open";
+  const awaiting = campaign?.status === "AwaitingVote";
   const author = campaign?.beneficiaryId === actor;
   const current = campaign?.committedPc ?? 0;
   const remaining = (campaign?.goalPc ?? 0) - current;
@@ -62,7 +73,7 @@ export function PollFunding({ pollId, closesAt, actor, apiCall }: Props) {
   const canPledge = valid(amount, limit);
 
   useEffect(() => {
-    if (pending || (campaign && !open)) return;
+    if (pending || (campaign && !open && !awaiting)) return;
     const token = ++generation.current;
     let timer: number;
     async function refresh() {
@@ -71,7 +82,7 @@ export function PollFunding({ pollId, closesAt, actor, apiCall }: Props) {
         if (generation.current !== token) return;
         setSnapshot(next);
         setStale(false);
-        if (next.campaign && next.campaign.status !== "Open") return;
+        if (next.campaign && !["Open", "AwaitingVote"].includes(next.campaign.status)) return;
       } catch {
         if (generation.current !== token) return;
         setStale(true);
@@ -80,7 +91,7 @@ export function PollFunding({ pollId, closesAt, actor, apiCall }: Props) {
     }
     void refresh();
     return () => { generation.current++; window.clearTimeout(timer); };
-  }, [apiCall, actor, path, pending, campaign?.status, open]);
+  }, [apiCall, actor, path, pending, campaign?.status, open, awaiting]);
 
   useEffect(() => {
     if (panel.current && window.location.hash === "#funding") panel.current.scrollIntoView({ block: "start" });
@@ -117,10 +128,10 @@ export function PollFunding({ pollId, closesAt, actor, apiCall }: Props) {
           <form onSubmit={event => {
             event.preventDefault();
             if (valid(amount, 1_000_000) && purpose.trim().length >= 5)
-              void submit("", { goalPc: Number(amount), purpose: purpose.trim() });
+              void submit("", { goalPc: Number(amount), purpose: purpose.trim(), requirePassingVote: conditional });
           }}>
             <p>Collect demo credits for this project. Pledges transfer to your account only if the full goal is reached
-              {closesAt ? " by " + date(closesAt) : " before voting ends"}. The vote outcome has no effect.</p>
+              {closesAt ? " by " + date(closesAt) : " before voting ends"}.</p>
             <label>What will you fund?
               <textarea placeholder="For example, folding chairs for the community picnic" value={purpose}
                 required maxLength={240} minLength={5} onChange={e => setPurpose(e.target.value)} />
@@ -128,8 +139,17 @@ export function PollFunding({ pollId, closesAt, actor, apiCall }: Props) {
             <label>Funding goal (PC)
               <input required inputMode="numeric" placeholder="100" maxLength={7} value={amount} onChange={e => setAmount(e.target.value)} />
             </label>
-            <small>Choose 1 to 1,000,000 whole PC. The purpose and goal stay fixed once published.
-              You can cancel before collection. Each poll gets one campaign.</small>
+            {snapshot?.canRequirePassingVote && (
+              <label className="fund-consent">
+                <input type="checkbox" checked={conditional} onChange={e => setConditional(e.target.checked)} />
+                <span>Require a passing vote before collection</span>
+              </label>
+            )}
+            <p className="fund-rule">{conditional
+              ? "At the goal, pledges lock until the final result. Support must exceed opposition among individual voters. Abstentions are excluded. A tie or loss releases all pledges."
+              : "Collect automatically when the goal is met, regardless of the vote."}</p>
+            <small>Choose 1 to 1,000,000 whole PC. The purpose, goal and payment rule stay fixed after publication.
+              You can cancel before the goal is met. Each poll gets one campaign.</small>
             <button className="fund-main" disabled={pending || !valid(amount, 1_000_000) || purpose.trim().length < 5}>Publish funding goal</button>
           </form>
         </details>
@@ -137,7 +157,7 @@ export function PollFunding({ pollId, closesAt, actor, apiCall }: Props) {
         <>
           <div className="fund-heading">
             <h2><IconLabel icon={CircleDollarSign}>Crowdfunding</IconLabel></h2>
-            <strong data-status={campaign.status}>{open ? "Taking pledges" : campaign.status}</strong>
+            <strong data-status={campaign.status}>{statusLabels[campaign.status]}</strong>
           </div>
           <p className="fund-purpose">{campaign.purpose}</p>
           <div className="fund-totals">
@@ -149,19 +169,33 @@ export function PollFunding({ pollId, closesAt, actor, apiCall }: Props) {
             <span>Recipient <b>{recipient}</b></span>
             {open && <span><IconLabel icon={Clock3}>Until {date(campaign.closesAt)}</IconLabel></span>}
           </div>
-          {open ? (
+          {(open || awaiting) && campaign.requirePassingVote ? (
+            <div className="fund-rule" role="status">
+              <b>{awaiting ? "Goal met · No payment yet" : "Goal and passing vote required"}</b>
+              <p>Support must exceed opposition in the final individual vote. Abstentions are excluded.
+                A tie or loss releases every pledge.</p>
+              <p>{awaiting ? "Credits stay reserved until a curator finalizes a verified result, including any challenges. There is no automatic release date." :
+                "Demo credits lock at the goal until the result is final. If the goal is missed, everyone keeps their credits."}</p>
+            </div>
+          ) : open ? (
             <p>Only demo PC can be pledged. The full amount transfers automatically when the goal is met,
               regardless of the vote. If time runs out, everyone keeps their credits.</p>
           ) : campaign.status === "Funded" ? (
             <div className="fund-receipt" role="status">
-              <IconLabel icon={CheckCircle2}>Goal met · {pc(campaign.collectedPc)} transferred to {recipient}</IconLabel>
+              <IconLabel icon={CheckCircle2}>{campaign.requirePassingVote ? "Vote passed" : "Goal met"} · {pc(campaign.collectedPc)} transferred to {recipient}</IconLabel>
               {wallet?.paidPc ? <p>Your contribution of {pc(wallet.paidPc)} was collected automatically.</p> : null}
               {campaign.fundedAt && <small>Paid {date(campaign.fundedAt)} · Demo credits</small>}
             </div>
           ) : (
-            <p className="fund-receipt" role="status">{campaign.status === "Cancelled" ? "The author cancelled this goal." : "The goal was not met in time."}
+            <p className="fund-receipt" role="status">{campaign.status === "Cancelled" ? "The author cancelled this goal." :
+              campaign.status === "VoteFailed" ? "Support did not exceed opposition." : "The goal was not met in time."}
               {" "}No credits were withdrawn. All reservations have been released.</p>
           )}
+          {campaign.resultArtifactHash && <details>
+            <summary>Final result · {campaign.finalSupport} support · {campaign.finalOppose} oppose</summary>
+            <small>Individual votes, excluding abstentions. {campaign.decidedAt && "Finalized " + date(campaign.decidedAt) + "."}</small>
+            <p>Result record <code>{campaign.resultArtifactHash}</code></p>
+          </details>}
           {wallet && <div className="fund-wallet">
             <IconLabel icon={Wallet}>Your demo wallet</IconLabel>
             <span>{pc(wallet.availablePc)} available · {pc(wallet.reservedPc)} reserved · {pc(wallet.balancePc)} total</span>
@@ -171,7 +205,7 @@ export function PollFunding({ pollId, closesAt, actor, apiCall }: Props) {
             <form onSubmit={event => {
               event.preventDefault();
               if (consent && canPledge) void submit("/pledge", {
-                amountPc: Number(amount), authorize: true, requestId: crypto.randomUUID()
+                amountPc: Number(amount), authorize: true, requestId: crypto.randomUUID(), requirePassingVote: campaign.requirePassingVote
               });
             }}>
               <label>Pledge amount (PC)
@@ -182,14 +216,16 @@ export function PollFunding({ pollId, closesAt, actor, apiCall }: Props) {
               <label className="fund-consent">
                 <input type="checkbox" required disabled={!canPledge} checked={canPledge && consent} onChange={e => setConsent(e.target.checked)} />
                 <span>I authorize {canPledge ? pc(Number(amount)) : "this amount"} to be withdrawn from my demo wallet
-                  {" "}{canPledge && Number(amount) === remaining ? "immediately. This pledge completes the goal." : "when the goal is met."}</span>
+                  {" "}{campaign.requirePassingVote
+                    ? "only if the goal is met and the final vote passes. My credits lock at the goal until finalization, with no release deadline."
+                    : canPledge && Number(amount) === remaining ? "immediately. This pledge completes the goal." : "when the goal is met."}</span>
               </label>
               <button className="fund-main" disabled={pending || !consent || !canPledge || stale}>
                 {canPledge ? "Pledge " + pc(Number(amount)) : "Pledge"}
               </button>
             </form>
           ) : <p>You have no available demo credits. Check your reservations on other polls.</p>)}
-          {open && !!wallet?.pledgePc && <p role="status" className="fund-receipt">
+          {(open || awaiting) && !!wallet?.pledgePc && <p role="status" className="fund-receipt">
             {pc(wallet.pledgePc)} reserved for this poll. Nothing has been withdrawn yet.
           </p>}
           {open && cancel && (

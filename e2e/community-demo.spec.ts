@@ -159,17 +159,23 @@ test("a timely appeal keeps bonds locked through the reserve and outside council
     return (await response.json()).user.id as string;
   };
   const actor = await addUser("library_owner", "Alma Grant");
-  const delegate = await addUser("library_delegate", "Eli Tran");
+  const delegates = [
+    await addUser("library_delegate_a", "Eli Tran"),
+    await addUser("library_delegate_b", "Bea Ellis"),
+    await addUser("library_delegate_c", "Sol Kim")
+  ];
   const created = await request.post(origin + "/communities", { data: {
     creatorId: actor, slug: "library-circle", name: "Library Circle", description: "Independent public appeals."
   } });
   expect(created.ok()).toBe(true);
   const homeCommunityId = (await created.json()).community.id;
   const library = origin + "/communities/" + homeCommunityId;
-  expect((await request.post(library + "/join", { data: { userId: delegate } })).ok()).toBe(true);
-  expect((await request.post(library + "/appeal-jurors", {
-    data: { actor, userId: delegate, grant: true, role: "Council" }
-  })).ok()).toBe(true);
+  for (const delegate of delegates) {
+    expect((await request.post(library + "/join", { data: { userId: delegate } })).ok()).toBe(true);
+    expect((await request.post(library + "/appeal-jurors", {
+      data: { actor, userId: delegate, grant: true, role: "Council" }
+    })).ok()).toBe(true);
+  }
   expect((await request.post(group + "/appeal-council", {
     data: { actor: "demo-proposer", homeCommunityId, grant: true }
   })).ok()).toBe(true);
@@ -211,14 +217,33 @@ test("a timely appeal keeps bonds locked through the reserve and outside council
   await expect(council.locator("time")).toHaveAttribute("datetime", councilAt);
   await expect(council).toContainText("is at");
   await expect(council).toContainText("Reserve authority has expired");
-  const referral = await nominate(delegate);
+  const referral = await nominate(delegates[0]);
   expect(referral.ok()).toBe(true);
-  expect((await referral.json()).assignment.jurorId).toBe(delegate);
+  const panel: { jurorId: string; id: string }[] = (await referral.json()).assignments;
+  expect(panel.map(seat => seat.jurorId)).toEqual(delegates);
+  for (const { id, jurorId } of panel) {
+    expect((await request.post(origin + "/juror-assignments/" + id + "/conflict-disclosure", { data: {
+      jurorId, hasConflict: false, disclosure: "I have no ties to this case or the parties."
+    } })).ok()).toBe(true);
+  }
+  const vote = async (index: number, ruling: "Upheld" | "Overturned") => {
+    const response = await request.post(appeal + "/ruling", { data: {
+      juror: delegates[index], ruling, resolution: ruling === "Upheld" ? "The wording is clear." : "The start date is missing."
+    } });
+    expect(response.ok()).toBe(true);
+    return (await response.json()).appeal.status;
+  };
+  expect(await vote(0, "Upheld")).toBe("Pending");
+  expect(await vote(1, "Overturned")).toBe("Pending");
   await page.reload();
-  await expect(council).toContainText("outside delegate");
+  await expect(council).toContainText("Two matching votes from three outside delegates");
   await expect(page.getByRole("button", { name: "Settle question bonds" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Open voting" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Flag question" })).toBeDisabled();
+  expect(await vote(2, "Upheld")).toBe("Upheld");
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Settle question bonds" })).toBeEnabled();
+  await expect(council).toHaveCount(0);
 });
 
 test("runs the goose poll flow and handles duplicate voting in the UI", async ({ page, request }) => {

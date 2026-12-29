@@ -633,6 +633,12 @@ model PollFunding {
   beneficiaryId String
   purpose       String
   goalPc        Int
+  requirePassingVote Boolean @default(false)
+  goalReachedAt DateTime?
+  resultArtifactHash String?
+  finalSupport  Int?
+  finalOppose   Int?
+  decidedAt     DateTime?
   closesAt      DateTime
   createdAt     DateTime     @default(now())
   cancelledAt   DateTime?
@@ -649,6 +655,7 @@ model PollPledge {
   pollId        String
   userId        String
   amountPc      Int
+  requirePassingVote Boolean @default(false)
   createdAt     DateTime    @default(now())
   cancelledAt   DateTime?
   funding       PollFunding @relation(fields: [pollId], references: [pollId], onDelete: Cascade)
@@ -1026,6 +1033,11 @@ model JurorAssignment {
   challengeAppealId      String?
   jurorId                String
   councilHomeId          String?
+  // Retain even an invalidated ballot for the audit trail. Only an eligible
+  // member of the active panel can contribute to the majority.
+  councilVote            String?
+  councilVoteHash        String?
+  councilVotedAt         DateTime?
   selectedBy             String
   selectionHash          String
   conflictDisclosureHash String?

@@ -37,11 +37,15 @@ export function Receipt({ event, events }: { event: CivicEvent; events: CivicEve
         {prev.treasury !== wallet.treasury && <p>Treasury · {prev.treasury} → {format(wallet.treasury)}</p>}
       </div>}
     </>}
-    {evidence && <div>Review artifact <code>{evidence}</code></div>}
+    {event.panelSelections?.map((hash, i) => <div key={hash}>
+      {cast[reviewGroups[group].councilJurors[i]].name} · Appointment <code>{hash}</code>
+    </div>)}
+    {event.councilBallot && <div>Ballot · {event.councilBallot.ruling} <code>{event.councilBallot.hash}</code></div>}
+    {evidence && !event.panelSelections && event.councilBallot?.hash !== evidence && <div>Review artifact <code>{evidence}</code></div>}
   </details>;
 }
 
-function saveRecord(events: CivicEvent[], status: string, funding: FundingEvent[]) {
+function saveRecord(events: CivicEvent[], status: string, funding: FundingEvent[], counts?: number[][]) {
   const directory = events[0].directory!;
   const record = {
     scope: "Local simulation on a disposable test chain.",
@@ -52,10 +56,12 @@ function saveRecord(events: CivicEvent[], status: string, funding: FundingEvent[
     appealWindowSeconds, reserveEscalationSeconds, councilEscalationSeconds,
     crowdfunding: {
       scope: "Separate local demo ledger. Public campaign totals only.",
-      goals: campaigns.map(({ topic, goalPc, purpose }) => ({
-        question: topics[topic].title, goalPc, purpose, history: funding.filter(e => e.topic === topic)
+      goals: campaigns.map(({ topic, goalPc, purpose, requirePassingVote }) => ({
+        question: topics[topic].title, goalPc, purpose, requirePassingVote,
+        finalTally: counts?.[topic] && { support: counts[topic][0], oppose: counts[topic][1], abstain: counts[topic][2] },
+        history: funding.filter(e => e.topic === topic)
           .map(e => ({ time: new Date(e.ts).toISOString(), status: e.status, backers: e.backers,
-            committedPc: e.committedPc, collectedPc: e.collectedPc }))
+            committedPc: e.committedPc, collectedPc: e.collectedPc, resultArtifactHash: e.resultArtifactHash }))
       }))
     },
     actors: cast.map((person, i) => ({ name: person.name, role: person.role, address: directory.addresses[i],
@@ -63,7 +69,11 @@ function saveRecord(events: CivicEvent[], status: string, funding: FundingEvent[
     events: events.map(e => ({
       time: new Date(e.ts).toISOString(), group: groupOf(e), question: cases[e.caseId].title,
       appealClosesAt: e.appealClosesAt && new Date(e.appealClosesAt).toISOString(),
-      assignedJuror: step(e).juror,
+      assignedJuror: e.panelSelections ? undefined : step(e).juror,
+      panelAssignments: e.panelSelections?.map((hash, i) => ({
+        delegate: reviewGroups.find(g => g.name === groupOf(e))!.councilJurors[i], selectionHash: hash
+      })),
+      councilBallot: e.councilBallot,
       escalatesAt: e.escalatesAt && new Date(e.escalatesAt).toISOString(),
       escalatedAt: e.escalatedAt && new Date(e.escalatedAt).toISOString(),
       councilAt: e.councilAt && new Date(e.councilAt).toISOString(),
@@ -82,7 +92,7 @@ function saveRecord(events: CivicEvent[], status: string, funding: FundingEvent[
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function Wallets({ events, show, choose, status, funding }: View & { status: string; funding: FundingEvent[] }) {
+export function Wallets({ events, show, choose, status, funding, counts }: View & { status: string; funding: FundingEvent[]; counts?: number[][] }) {
   const directory = events[0]?.directory;
   const wallet = events.at(-1)?.wallet;
   if (!wallet || !directory) return <p>Wallet balances appear after the local funding check.</p>;
@@ -94,7 +104,7 @@ export function Wallets({ events, show, choose, status, funding }: View & { stat
   return <>
     <div className="trial-title">
       <h2>Funded test wallets</h2>
-      <button type="button" onClick={() => saveRecord(events, status, funding)}><Download size={15} /> Save record</button>
+      <button type="button" onClick={() => saveRecord(events, status, funding, counts)}><Download size={15} /> Save record</button>
     </div>
     <div className="trial-funding">
       <b><Wallet size={17} />{format(total)} in wallets</b>
@@ -176,7 +186,7 @@ export function Appeals({ events, show, choose, live, highlight }: View & { live
   const rulings = events.filter(e => e.appealClosesAt).sort((a, b) => rank(a) - rank(b));
   return <>
     <h2>Appeals and escrow</h2>
-    <p className="civic-note">Each first ruling starts a {appealWindowSeconds}-second window in this simulation. Payouts wait for both the deadline and a decision on any appeal. The council can step in {councilEscalationSeconds}s after the first reserve assignment.</p>
+    <p className="civic-note">Appeals open for {appealWindowSeconds}s. If reserves cannot rule within {councilEscalationSeconds}s, three outside delegates take over. Two matching votes decide the appeal. Settlement follows separately.</p>
     {!rulings.length && <div className="trial-recent">
       <b>Waiting for the first registry ruling</b>
       <p>Watch the water station and costume swap appeals about a minute in. One group runs out of reserves. The other gets no reply.</p>
@@ -207,7 +217,8 @@ export function Appeals({ events, show, choose, live, highlight }: View & { live
             <span><ShieldCheck size={16} />{clear ? "No conflict declared" : assigned ? "Disclosure pending" : "Assignment pending"}</span>
           </div>}
           <p><b>{cast[bond.account].name} appealed</b> · {step(filed).detail}</p>
-          {verdict && <p><b>{cast[reviewer].name} {won ? "overturned" : "upheld"}</b> at {clock(verdict.ts)} · {step(verdict).detail}</p>}
+          {verdict?.councilBallot ? <p><b>Majority decision</b> · {won ? "Overturned" : "Upheld"} at {clock(verdict.ts)} · {cast[step(verdict).actor].name} cast the deciding vote.</p> :
+          verdict && <p><b>{cast[reviewer].name} {won ? "overturned" : "upheld"}</b> at {clock(verdict.ts)} · {step(verdict).detail}</p>}
           <p className="trial-result">Appeal bond · {bond.amount} PC {bond.refunded ? "returned to " + cast[bond.account].name :
             bond.slashed ? "sent to treasury" : "held for review"}</p>
         </> : <p>{cast[actor].name} {step(original).action.toLowerCase()}. {step(original).detail}</p>}

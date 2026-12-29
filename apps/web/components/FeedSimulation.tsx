@@ -130,7 +130,7 @@ export function FeedControls({ demo }: { demo: Demo }) {
   const comments = (run?.events.length ?? 0) - votes;
   const status = run?.status === "passed" ? "Counts checked" : stopping ? "Stopping" :
     run?.status === "failed" ? "Run failed" : run?.status === "cancelled" ? "Stopped" :
-    error ? "Reconnecting" : votes === 300 ? "Checking counts" : "Live simulation";
+    error ? "Reconnecting" : votes === 300 ? "Finishing reviews" : "Live simulation";
   return (
     <section className="feed-hero feed-sim-hero">
       <div className="feed-sim-row">
@@ -155,12 +155,12 @@ export function FeedControls({ demo }: { demo: Demo }) {
       {showRun ? <>
         <div className="feed-sim-status">
           <span role="status" className={busy && !error ? "broadcasting" : ""}>{status}</span>
-          <b>{votes} votes</b><b>{comments} comments</b>
+          <b>{votes} {votes === 1 ? "vote" : "votes"}</b><b>{comments} {comments === 1 ? "comment" : "comments"}</b>
           {run.civic && <b>{run.civic.length} review {run.civic.length === 1 ? "action" : "actions"}</b>}
         </div>
-        <p>Watch pledges in Funding and outside rulings in Appeals. All accounts and funds are simulated.</p>
+        <p>Follow three council votes in Appeals and conditional pledges in Funding. All accounts and funds are simulated.</p>
       </> :
-        <p>{enabled ? "Watch 300 neighbours vote, fund a poll and call in an outside council when reserves withdraw or go silent." :
+        <p>{enabled ? "Watch 300 neighbours vote, fund projects and refer two appeals to a three-member council." :
           visible && enabled === false ? "Start the local demo to watch simulated people vote and comment here." :
           "Ask something silly or weigh in on a local issue. Use made-up details in this demo."}</p>}
       {error && <p className="feed-sim-alert" role="alert">Updates interrupted. Reconnecting to the local feed…</p>}
@@ -247,7 +247,7 @@ function PollPost({ run, topic }: { run: FeedRun; topic: number }) {
       </div>
       <h2>{poll.title}</h2>
       <p className="post-summary">{poll.body}</p>
-      <FundingProgress compact topic={topic} funding={run.funding ?? []} stopped={!active(run)} />
+      <FundingProgress compact topic={topic} counts={run.counts} funding={run.funding ?? []} stopped={run.status === "cancelled" || run.status === "failed"} />
       {counts && <div className="feed-sim-counts" aria-label="Checked result">
         {["Support", "Oppose", "Abstain"].map((label, i) =>
           <span key={label}>{label} <b>{counts[i]}</b></span>)}
@@ -283,7 +283,7 @@ function PollPost({ run, topic }: { run: FeedRun; topic: number }) {
 export function FeedPosts({ run, focus }: { run: FeedRun; focus: Demo["review"] }) {
   return (
     <section className="post-list feed-sim-posts" aria-label="Simulated polls">
-      {run.civic && <CivicFeed funding={run.funding} events={run.civic} status={run.status} focus={focus} />}
+      {run.civic && <CivicFeed counts={run.counts} funding={run.funding} events={run.civic} status={run.status} focus={focus} />}
       {!run.opened.length && active(run) && <p role="status">Opening three temporary polls…</p>}
       {run.opened.map(topic => <PollPost key={topic} run={run} topic={topic} />)}
     </section>

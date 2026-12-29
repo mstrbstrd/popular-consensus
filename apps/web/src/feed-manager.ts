@@ -57,7 +57,10 @@ function appendReview(events: CivicEvent[], input: Record<string, unknown>) {
       !matches("Appeal", actor("BondedAppeal"), rules.appealBondPc, settled && has("Overturned"), settled && has("Upheld"), 0)) return false;
   const current = steps[step];
   const expected = events.at(-1)?.reputation.slice() ?? cast.map(() => 0);
-  if (["Open", "Sustained", "Rejected", "Upheld", "Overturned"].includes(current.op)) expected[current.actor] += rules.jurorRewardWeight;
+  if (["Open", "Sustained", "Rejected"].includes(current.op)) expected[current.actor] += rules.jurorRewardWeight;
+  if (current.op === "Upheld" || current.op === "Overturned") {
+    for (const voter of steps.filter(s => !!s.vote || s === current)) expected[voter.actor] += rules.jurorRewardWeight;
+  }
   if (current.op === "Settle") {
     if (has("BondedAppeal") && !has("Upheld") && !has("Overturned")) return false;
     if (sustained) expected[actor("Challenge")!] += rules.successfulChallengeReputation;
@@ -83,7 +86,7 @@ function logFor(run: FeedRun) {
   run.funding = funding;
   const complete = () => {
     if (voters.size !== 300 || authors.size !== 54 || reviews.length !== reviewSteps) return false;
-    if (!campaigns.every(c => funding.some(e => e.topic === c.topic && e.status !== "Open"))) return false;
+    if (!campaigns.every(c => funding.some(e => e.topic === c.topic && ["Funded", "VoteFailed", "Expired"].includes(e.status)))) return false;
     const { totals, reputation } = ledger(reviews);
     return totals.held === 0 && totals.reward > 0 && totals.treasury > 0 && reputation.some(n => n > 0);
   };
@@ -99,10 +102,16 @@ function logFor(run: FeedRun) {
       return true;
     }
     if (!run.opened.includes(topic)) return false;
-    if (kind === "funding") return appendFunding(funding, message as Record<string, unknown>);
+    if (kind === "funding") {
+      const snapshot = message as Record<string, unknown>;
+      if (snapshot.resultArtifactHash !== undefined && (voters.size !== 300 || reviews.length !== reviewSteps)) return false;
+      return appendFunding(funding, snapshot);
+    }
     if (kind === "result") {
       if (!complete() || results[topic] || !Array.isArray(counts) || counts.length !== 3 ||
           !counts.every(n => index(n, 101)) || counts[0] + counts[1] + counts[2] !== 100) return false;
+      const conditional = funding.find(e => e.topic === topic && e.resultArtifactHash);
+      if (conditional && (counts[0] > counts[1]) !== (conditional.status === "Funded")) return false;
       results[topic] = [counts[0], counts[1], counts[2]];
       return true;
     }

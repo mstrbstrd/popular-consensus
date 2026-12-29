@@ -56,8 +56,18 @@
 .jury-council .jury-clock strong { display: flex; align-items: center; gap: 5px; font-size: 13px; }
 .jury-council p { font-size: 12px; margin: 3px 0 7px; }
 .jury-list { align-content: start; }
-@media (min-width: 650px) {
-  .jury-council .jury-list { grid-template-columns: 1fr 1fr; column-gap: 28px; }
-  .jury-council .jury-list strong { grid-column: 1 / -1; }
-  .jury-council .jury-list button + button { border: 0; }
+
+.jury-votes { margin-top: 7px; background: white; border-radius: 10px; padding: 9px 10px; }
+.jury-score { display: flex; align-items: center; justify-content: space-between; gap: 5px; flex-wrap: wrap; font-size: 12px; color: #384e61; }
+.jury-score span { font-weight: 780; font-variant-numeric: tabular-nums; }
+.jury-seats { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 7px; margin-top: 7px; }
+.civic .jury-seats button { border: 1px solid #dce7ee; border-radius: 9px; display: grid; gap: 2px; color: #4b6274; background: #f5f8fc; padding: 7px 9px; font-size: 13px; text-align: left; }
+.jury-seats button b { font-size: 12px; }
+.civic .jury-seats button[data-vote=Upheld] { background: #e4efff; color: #19457e; border-color: #aac9ef; }
+.civic .jury-seats button[data-vote=Overturned] { background: #f5eaff; color: #672887; border-color: #ddc2ed; }
+.civic .jury-seats button:hover span { text-decoration: underline; }
+.jury-votes p { margin: 6px 0 0; }
+@container (max-width: 520px) {
+  .jury-seats { grid-template-columns: 1fr; gap: 4px; }
+  .civic .jury-seats button { display: flex; flex-wrap: wrap; justify-content: space-between; font-size: 12px; padding: 6px; }
 }

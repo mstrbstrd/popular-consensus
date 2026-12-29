@@ -21,6 +21,25 @@ describe.skipIf(process.env.RUN_DB_TESTS !== "true")("public poll funding", () =
   const get = (actor?: string, id = poll) =>
     app.inject({ method: "GET", url: path(id) + (actor ? "?userId=" + actor : ""), headers: actor ? headers.get(actor) : {} });
   const wallet = async (actor: string, id = poll) => (await get(actor, id)).json().wallet;
+  const conditional = (goalPc = 100, id = poll) => post(author, "", { purpose, goalPc, requirePassingVote: true }, id);
+  const reserve = (actor: string, amountPc: number) => post(actor, "/pledge", {
+    amountPc, authorize: true, requirePassingVote: true, requestId: randomUUID()
+  });
+  const coordinate = (op: string, extra: Record<string, unknown> = {}) => app.inject({
+    method: "POST", url: "/polls/" + poll + "/" + op, headers: headers.get(cal), payload: { curator: cal, ...extra }
+  });
+  async function publish(choices: string[]) {
+    for (const [i, choice] of choices.entries()) {
+      const issued = await app.inject({ method: "POST", url: "/credentials/demo-resident", payload: { holderAlias: "pledgervote-" + i } });
+      const { credentialId, secret } = issued.json().credential;
+      const cast = await app.inject({ method: "POST", url: "/polls/" + poll + "/vote", payload: {
+        credentialId, credentialSecret: secret, choice
+      } });
+      expect(cast.statusCode).toBe(200);
+    }
+    expect((await coordinate("close", { simulateDeadline: true })).statusCode).toBe(200);
+    return coordinate("tally");
+  }
   async function open(question = "question-geese-demo") {
     expect((await app.inject({
       method: "POST", url: "/questions/" + question + "/accept", payload: { curator: cal }, headers: headers.get(cal)
@@ -164,5 +183,106 @@ describe.skipIf(process.env.RUN_DB_TESTS !== "true")("public poll funding", () =
     expect(await wallet(amy)).toMatchObject({ balancePc: paid ? 50 : 150, reservedPc: 0 });
     expect(await wallet(bob)).toMatchObject({ balancePc: paid ? 130 : 150, reservedPc: 0 });
     expect((await wallet(author)).balancePc).toBe(paid ? 270 : 150);
+  });
+
+  it("retains full authorizations through publication and pays exactly once on a verified support majority", async () => {
+    await open("question-picnic-demo");
+    expect((await conditional(100, second)).statusCode).toBe(409); // Short text.
+    expect((await goal(100, second)).statusCode).toBe(200);
+    expect((await conditional()).json().campaign.requirePassingVote).toBe(true);
+    expect((await pledge(amy, 100)).statusCode).toBe(409); // Goal-only consent.
+    expect((await reserve(amy, 70)).statusCode).toBe(200);
+    const reached = (await reserve(bob, 30)).json();
+    expect(reached.campaign).toMatchObject({ status: "AwaitingVote", committedPc: 100, collectedPc: 0, fundedAt: null });
+    expect((await post(author, "/cancel", {})).statusCode).toBe(409);
+    expect((await post(bob, "/cancel", { pledgeId: reached.wallet.pledgeId })).statusCode).toBe(409);
+    expect((await reserve(cal, 1)).statusCode).toBe(409);
+    expect((await coordinate("finalize", { passed: true })).statusCode).toBe(404);
+    const publication = await publish(["support", "support", "oppose", "abstain", "abstain"]);
+    expect(publication.statusCode).toBe(200);
+    expect((await get()).json().campaign.status).toBe("AwaitingVote");
+    expect(await wallet(amy)).toMatchObject({ balancePc: 150, reservedPc: 70, availablePc: 80 });
+    expect((await pledge(amy, 81, second)).statusCode).toBe(409);
+    expect((await wallet(author)).balancePc).toBe(150);
+    const unauthenticated = await app.inject({ method: "POST", url: "/polls/" + poll + "/finalize", payload: { curator: cal } });
+    expect(unauthenticated.statusCode).toBe(403);
+    const race = await Promise.all([coordinate("finalize"), coordinate("finalize")]);
+    expect(race.map(r => r.statusCode).sort()).toEqual([200, 409]);
+    expect((await get()).json().campaign).toMatchObject({
+      status: "Funded", collectedPc: 100, finalSupport: 2, finalOppose: 1,
+      resultArtifactHash: publication.json().result.resultArtifactHash
+    });
+    expect(await wallet(amy)).toMatchObject({ balancePc: 80, paidPc: 70, reservedPc: 0 });
+    expect(await wallet(bob)).toMatchObject({ balancePc: 120, paidPc: 30, reservedPc: 0 });
+    expect((await wallet(author)).balancePc).toBe(250);
+  });
+
+  it.each([
+    { outcome: "opposition", choices: ["oppose"] },
+    { outcome: "tie", choices: ["support", "oppose"] },
+    { outcome: "all abstentions", choices: ["abstain", "abstain"] }
+  ])("releases the full reservation for $outcome even when the caller claims a pass", async ({ choices }) => {
+    await conditional();
+    await reserve(amy, 100);
+    expect((await publish(choices)).statusCode).toBe(200);
+    expect((await coordinate("finalize", { passed: true, support: 10000, oppose: 0 })).statusCode).toBe(200);
+    expect((await get()).json().campaign).toMatchObject({ status: "VoteFailed", fundedAt: null, collectedPc: 0 });
+    expect(await wallet(amy)).toMatchObject({ balancePc: 150, availablePc: 150, reservedPc: 0, paidPc: 0 });
+    expect((await wallet(author)).balancePc).toBe(150);
+  });
+
+  it("keeps a conditional goal reserved through a challenged and corrected published result", async () => {
+    await conditional();
+    await reserve(amy, 100);
+    expect((await publish(["support"])).statusCode).toBe(200);
+    const target = "/polls/" + poll + "/results/challenges";
+    const dispute = await app.inject({ method: "POST", url: target, payload: {
+      challenger: bob, reasonCode: "TallyProofFailure", evidence: "Review the announcement."
+    } });
+    expect(dispute.statusCode).toBe(200);
+    const id = dispute.json().resultChallenge.id;
+    expect((await coordinate("finalize")).statusCode).toBe(409);
+    const ruling = await app.inject({ method: "POST", url: target + "/" + id + "/ruling", payload: {
+      juror: cal, ruling: "Sustained", resolution: "Record the correction."
+    } });
+    expect(ruling.statusCode).toBe(200);
+    expect((await coordinate("finalize")).statusCode).toBe(409);
+    expect((await wallet(amy)).reservedPc).toBe(100);
+    await prisma.resultChallenge.update({ where: { id }, data: { appealClosesAt: new Date(Date.now() - 1000) } });
+    expect((await coordinate("results/challenges/" + id + "/settle")).statusCode).toBe(200);
+    expect((await coordinate("finalize")).statusCode).toBe(200);
+    expect((await get()).json().campaign.resultArtifactHash).toBe(ruling.json().correctedArtifact.hash);
+    expect((await wallet(author)).balancePc).toBe(250);
+  });
+
+  it("rolls back result finalization if the persisted count reference differs from the publication", async () => {
+    await conditional();
+    await reserve(amy, 100);
+    const publication = await publish(["support"]);
+    const original = publication.json().result.aggregateCountsHash;
+    await prisma.result.update({ where: { pollId: poll }, data: { aggregateCountsHash: "changed-reference" } });
+    expect((await coordinate("finalize")).statusCode).toBe(409);
+    expect((await prisma.result.findUniqueOrThrow({ where: { pollId: poll } })).finalStatus).toBe("Published");
+    expect((await wallet(amy)).reservedPc).toBe(100);
+    await prisma.result.update({ where: { pollId: poll }, data: { aggregateCountsHash: original } });
+    expect((await coordinate("finalize")).statusCode).toBe(200);
+  });
+
+  it("leaves an unavailable count pending without publishing or collecting", async () => {
+    await conditional();
+    await reserve(amy, 100);
+    expect((await publish([])).statusCode).toBe(409);
+    expect((await get()).json().campaign.status).toBe("AwaitingVote");
+    expect((await wallet(amy)).reservedPc).toBe(100);
+    expect((await wallet(author)).balancePc).toBe(150);
+  });
+
+  it("lets a passing poll expire without charging when the monetary goal was missed", async () => {
+    await conditional();
+    await reserve(amy, 99);
+    expect((await publish(["support"])).statusCode).toBe(200);
+    expect((await coordinate("finalize")).statusCode).toBe(200);
+    expect((await get()).json().campaign.status).toBe("Expired");
+    expect(await wallet(amy)).toMatchObject({ balancePc: 150, availablePc: 150, reservedPc: 0 });
   });
 });

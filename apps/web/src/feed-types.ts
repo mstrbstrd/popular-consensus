@@ -55,6 +55,10 @@ export type CivicEvent = {
   councilAt?: number;
   councilAssignedAt?: number;
   timedOutJuror?: number;
+  /** Three appointment proofs in council seat order. */
+  panelSelections?: string[];
+  /** Independently checked, cumulative, signed votes only. */
+  councilBallot?: { ruling: "Upheld" | "Overturned"; upheld: number; overturned: number; hash: string };
   /** Announced once at the first successful funding check. */
   directory?: WalletDirectory;
   /** Selection, disclosure or ruling artifact for the corresponding appeal step. */

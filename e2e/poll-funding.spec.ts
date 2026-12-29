@@ -77,3 +77,55 @@ test("poll authors set a goal and backers authorize collection, cancellation and
   await page.reload();
   await expect(panel).toContainText("250 PC available · 0 PC reserved · 250 PC total");
 });
+
+for (const choice of ["support", "oppose"]) {
+  test("conditional pledges stay reserved until a finalized " + choice + " vote", async ({ page, request }) => {
+    const poll = api + "/polls/poll-geese-demo";
+    const curator = "demo-curator";
+    expect((await request.post(api + "/dev/reset")).ok()).toBe(true);
+    expect((await request.post(api + "/questions/question-geese-demo/accept", { data: { curator } })).ok()).toBe(true);
+    let user = { id: "demo-proposer", username: "demo_proposer", displayName: "Demo Proposer" };
+    await page.route(api + "/auth/session", route => route.request().method() !== "GET" ? route.continue() : route.fulfill({
+      json: { user },
+      headers: { "Access-Control-Allow-Origin": "http://127.0.0.1:3001", "Access-Control-Allow-Credentials": "true" }
+    }));
+    const panel = page.getByRole("region", { name: "Poll crowdfunding" });
+    await page.goto(question);
+    await panel.getByText("Add a funding goal").click();
+    await panel.getByLabel("What will you fund?").fill("Set up a shaded reading corner.");
+    await panel.getByLabel("Funding goal (PC)").fill("100");
+    const condition = panel.getByRole("checkbox", { name: "Require a passing vote before collection" });
+    await expect(condition).not.toBeChecked();
+    await condition.check();
+    await expect(panel).toContainText("Support must exceed opposition");
+    await panel.getByRole("button", { name: "Publish funding goal" }).click();
+    await expect(panel).toContainText("Goal and passing vote required");
+    user = { id: "demo-resident", username: "demo_resident", displayName: "Demo Resident" };
+    await page.setViewportSize({ width: 360, height: 780 });
+    await page.goto("/feed");
+    await page.getByRole("link", { name: "Pledge with a vote condition · 0 of 100 PC" }).click();
+    await panel.getByLabel("Pledge amount (PC)").fill("100");
+    await panel.getByRole("checkbox", { name: /only if the goal is met and the final vote passes/ }).check();
+    await panel.getByRole("button", { name: "Pledge 100 PC" }).click();
+    await expect(panel).toContainText("Goal met · No payment yet");
+    await expect(panel).toContainText("50 PC available · 100 PC reserved · 150 PC total");
+    await expect(panel.getByRole("button", { name: "Cancel pledge" })).toHaveCount(0);
+
+    const { credential } = await (await request.post(api + "/credentials/demo-resident", { data: { holderAlias: "test-conditional" } })).json();
+    expect((await request.post(poll + "/vote", { data: {
+      credentialId: credential.credentialId, credentialSecret: credential.secret, choice
+    } })).ok()).toBe(true);
+    expect((await request.post(poll + "/close", { data: { curator, simulateDeadline: true } })).ok()).toBe(true);
+    const publication = await request.post(poll + "/tally", { data: { curator } });
+    expect(publication.ok()).toBe(true);
+    await page.reload();
+    await expect(panel).toContainText("50 PC available · 100 PC reserved · 150 PC total");
+    expect((await request.post(poll + "/finalize", { data: { curator } })).ok()).toBe(true);
+    await expect(panel).toContainText(choice === "support" ? "Vote passed · 100 PC transferred" : "No credits were withdrawn.");
+    await expect(panel).toContainText(choice === "support" ? "50 PC available · 0 PC reserved · 50 PC total" :
+      "150 PC available · 0 PC reserved · 150 PC total");
+    await panel.locator("summary").filter({ hasText: "Final result" }).click();
+    await expect(panel.locator("code")).toHaveText((await publication.json()).result.resultArtifactHash);
+    expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  });
+}
