@@ -1,6 +1,7 @@
 "use client";
 
-import { acceptedDemoSubmission, DemoBallot, DemoVoteNotice, resultActionError, resultActionHint, useDemoDeadline, type DemoSubmissionStatus } from "./DemoBallot";
+import { readSubmission, submissionRequest, type DemoSubmissionStatus } from "./demo-submission";
+import { DemoBallot, DemoVoteNotice, resultActionError, resultActionHint, useDemoDeadline } from "./DemoBallot";
 import { HelpRequest } from "./HelpRequest";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import {
@@ -848,21 +849,19 @@ export function CommunityDemo() {
     if (!selected?.poll || !credential) throw new Error("Keep the voting pass for this question available to check or retry.");
     setActionPending(true);
     try {
-      const data = await call(`/polls/${selected.poll.id}/vote`, {
-        method: "POST", body: JSON.stringify({ ...credential, response, representedCommunityId, requestId })
-      });
+      const reply = await call(`/polls/${selected.poll.id}/vote`,
+        submissionRequest({ ...credential, response, representedCommunityId, requestId }));
+      const confirmed = readSubmission(reply, { pollId: selected.poll.id, questionId: selected.id });
       setMessage("Demo vote accepted. The count comes later.");
-      await refreshAll(selectedCommunity?.id, activeUser?.id, selected.id).catch(() => undefined);
-      return data.submission ?? acceptedDemoSubmission;
+      return confirmed;
     } finally { setActionPending(false); }
   }
 
   async function checkSubmission(requestId: string): Promise<DemoSubmissionStatus> {
     if (!selected?.poll || !credential) throw new Error("A current voting pass for this question is needed here.");
-    const data = await call(`/polls/${selected.poll.id}/submission-status`, {
-      method: "POST", body: JSON.stringify({ ...credential, requestId })
-    });
-    return data.submission;
+    const reply = await call(`/polls/${selected.poll.id}/submission-status`,
+      submissionRequest({ ...credential, requestId }));
+    return readSubmission(reply);
   }
 
   async function closeVoting() {

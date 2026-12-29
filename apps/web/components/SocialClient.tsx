@@ -1,6 +1,7 @@
 "use client";
 
-import { acceptedDemoSubmission, DemoBallot, DemoVoteNotice, resultActionError, resultActionHint, useDemoDeadline, type DemoSubmissionStatus } from "./DemoBallot";
+import { readSubmission, submissionRequest, type DemoSubmissionStatus } from "./demo-submission";
+import { DemoBallot, DemoVoteNotice, resultActionError, resultActionHint, useDemoDeadline } from "./DemoBallot";
 import { HelpRequest } from "./HelpRequest";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import {
@@ -1977,21 +1978,19 @@ export function FeedPageClient({ questionId }: { questionId?: string } = {}) {
     if (!selectedQuestion?.poll || !credential) throw new Error("Keep the voting pass for this question available to check or retry.");
     setPending(true);
     try {
-      const payload = await apiCall<{ submission?: DemoSubmissionStatus }>(`/polls/${selectedQuestion.poll.id}/vote`, {
-        method: "POST", body: JSON.stringify({ ...credential, response, representedCommunityId, requestId })
-      });
+      const reply = await apiCall(`/polls/${selectedQuestion.poll.id}/vote`,
+        submissionRequest({ ...credential, response, representedCommunityId, requestId }));
+      const confirmed = readSubmission(reply, { pollId: selectedQuestion.poll.id, questionId: selectedQuestion.id });
       data.setMessage("Demo vote accepted. The count comes later.");
-      await refreshSelectedQuestion().catch(() => undefined);
-      return payload.submission ?? acceptedDemoSubmission;
+      return confirmed;
     } finally { setPending(false); }
   }
 
   async function checkSubmission(requestId: string): Promise<DemoSubmissionStatus> {
     if (!selectedQuestion?.poll || !credential) throw new Error("A current voting pass for this question is needed here.");
-    const payload = await apiCall<{ submission: DemoSubmissionStatus }>(`/polls/${selectedQuestion.poll.id}/submission-status`, {
-      method: "POST", body: JSON.stringify({ ...credential, requestId })
-    });
-    return payload.submission;
+    const reply = await apiCall(`/polls/${selectedQuestion.poll.id}/submission-status`,
+      submissionRequest({ ...credential, requestId }));
+    return readSubmission(reply);
   }
 
   async function closeVoting() {

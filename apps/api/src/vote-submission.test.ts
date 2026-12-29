@@ -1,7 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { createBallotEncryptionContext, createCoordinatorKeypair, encryptBallot } from "@pc/privacy";
 import { getAnswerSchema } from "@pc/shared";
-import { compareDemoVoteRetry, demoVoteRequestIdHash, localDemoSubmissionStatus } from "./vote-submission";
+import { compareDemoVoteRetry, demoVoteRequestIdHash, isVoteOrReceiptConflict, localDemoSubmissionStatus } from "./vote-submission";
+
+it("distinguishes the two anonymous submission constraints from an unavailable transaction", () => {
+  const conflict = (modelName: string, ...target: string[]) => ({ code: "P2002", meta: { modelName, target } });
+  expect(isVoteOrReceiptConflict(conflict("Ballot", "pollId", "nullifier"))).toBe(true);
+  expect(isVoteOrReceiptConflict(conflict("ParticipationReceipt", "receiptHash"))).toBe(true);
+  for (const other of [undefined, new Error("write failed"), { code: "P2002" }, { code: "P1001" },
+    conflict("Ballot", "id"), conflict("AnotherModel", "receiptHash"), conflict("ParticipationReceipt", "redemptionNullifier"),
+    conflict("Ballot", "pollId", "clientRequestIdHash")]) {
+    expect(isVoteOrReceiptConflict(other)).toBe(false);
+  }
+});
 
 describe("local demo submission references", () => {
   it("limits a randomized reference to its poll without storing its raw form", () => {

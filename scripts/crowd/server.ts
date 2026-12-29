@@ -57,7 +57,9 @@ async function start() {
   process.once("SIGTERM", () => { void close(); });
   process.once("SIGINT", () => { void close(); });
   process.once("disconnect", () => { void close(); });
-  await app.listen({ host: "127.0.0.1", port: 0 });
+  const port = Number(process.env.PC_CROWD_API_PORT ?? "0");
+  if (!Number.isSafeInteger(port) || port < 0 || port > 65535) throw new Error("Unavailable sandbox");
+  await app.listen({ host: "127.0.0.1", port });
   const address = app.server.address();
   if (!address || typeof address === "string") throw new Error("Unavailable sandbox");
   process.send({ type: "ready", port: address.port });

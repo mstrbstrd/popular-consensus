@@ -4,6 +4,10 @@ Use the app's HTTP API and a fresh PostgreSQL database to find out what happens
 when people vote, retry a submission or look for help at the same time. No
 running demo, chain or wallet is needed. Use fictional data only.
 
+For continuous new arrivals, dropped connections, browser timings and
+service recovery, see the [resilience checks](resilience.md). The two
+short profiles below remain available.
+
 ## Run it
 
 From the MVP checkout with Node 22, pnpm 10.24 and PostgreSQL 17 tools installed,
@@ -24,7 +28,7 @@ pnpm --silent simulate:crowd --users 500 --profile rush --seed 73 > crowd.json
 
 The terminal shows a summary. Redirect stdout with `pnpm --silent` to save
 aggregate JSON. Progress goes to stderr. The default is 300 users, mixed
-traffic and seed 42. The user count accepts 20–600. The seed is an unsigned
+traffic and seed 42. Mixed and rush accept 20–600 users. The seed is an unsigned
 32-bit integer. Reusing it reproduces choices, arrival times and pauses.
 Each run creates fresh accounts, voting passes and request references. The
 command takes no target URL. It starts an owned PostgreSQL cluster and API

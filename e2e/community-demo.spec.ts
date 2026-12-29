@@ -471,6 +471,44 @@ test("checks and retries the same demo submission after losing its acceptance re
   await expect(page.getByRole("button", { name: "Retry same submission" })).toHaveCount(0);
 });
 
+test("recovers the original vote after a stalled send and an unavailable status check", async ({ page, request }) => {
+  await resetPracticeData(request);
+  expect((await request.post("http://127.0.0.1:4001/questions/question-geese-demo/accept", { data: { curator: "demo-curator" } })).ok()).toBe(true);
+  const poll = "http://127.0.0.1:4001/polls/poll-geese-demo";
+  const attempts: string[] = [];
+  let release!: () => void;
+  const stalled = new Promise<void>(resolve => { release = resolve; });
+  await page.route(poll + "/vote", async route => {
+    attempts.push(route.request().postData() ?? "");
+    if (attempts.length > 1) return route.continue();
+    // Nothing reaches the server until the voter explicitly retries.
+    await stalled;
+    await route.abort().catch(() => {});
+  });
+  await page.route(poll + "/submission-status", route => route.abort("internetdisconnected"), { times: 1 });
+  await page.goto("/testing");
+  await switchAccount(page, "Demo Resident");
+  await page.getByRole("button", { name: "Get voting pass" }).click();
+  await expect(page.getByText("Voting pass issued.")).toBeVisible();
+  const submission = page.getByRole("region", { name: "Your submission" });
+  const check = submission.getByRole("button", { name: "Check my submission" });
+  try {
+    await page.getByRole("button", { name: "Vote support" }).click();
+    await expect(submission).toContainText("We have not confirmed acceptance", { timeout: 15_000 });
+  } finally { release(); }
+  await expect(page.getByRole("button", { name: "Vote oppose" })).toBeDisabled();
+  await check.click();
+  await expect(submission).toContainText("Checking made no changes.");
+  await check.click();
+  await expect(submission).toContainText("This demo server has not confirmed this submission.");
+  expect(attempts.length).toBe(1);
+  await submission.getByRole("button", { name: "Retry same submission" }).click();
+  await expect(submission).toContainText("This demo server accepted this submission.");
+  expect(attempts.length).toBe(2);
+  expect(Boolean(attempts[0]) && attempts[0] === attempts[1]).toBe(true);
+  await expect(submission.getByRole("button", { name: "Retry same submission" })).toHaveCount(0);
+});
+
 async function resetPracticeData(request: APIRequestContext) {
   const reset = await request.post("http://127.0.0.1:4001/dev/reset");
   expect(reset.ok()).toBe(true);

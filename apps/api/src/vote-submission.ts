@@ -2,6 +2,17 @@ import { hashJson } from "@pc/artifacts";
 import { decryptBallot, type BallotEncryptionContext, type EncryptedBallotPayload } from "@pc/privacy";
 import { validateBallotResponse, type AnswerSchema, type BallotResponse, type CredentialMembershipProof } from "@pc/shared";
 
+// Only an actual conflict on one of these two constraints supports the
+// anonymous route's combined duplicate response. Never probe for a voter.
+export function isVoteOrReceiptConflict(error: unknown): boolean {
+  if (!error || typeof error !== "object" || !("code" in error) || error.code !== "P2002" || !("meta" in error)) return false;
+  const meta = error.meta;
+  if (!meta || typeof meta !== "object" || !("modelName" in meta) || !("target" in meta) || !Array.isArray(meta.target)) return false;
+  const fields = meta.target;
+  return (meta.modelName === "Ballot" && fields.length === 2 && fields[0] === "pollId" && fields[1] === "nullifier")
+    || (meta.modelName === "ParticipationReceipt" && fields.length === 1 && fields[0] === "receiptHash");
+}
+
 export function demoVoteRequestIdHash(pollId: string, requestId: string | undefined) {
   return requestId ? hashJson({ protocol: "pc-local-demo-vote-request-v1", pollId, requestId }) : null;
 }

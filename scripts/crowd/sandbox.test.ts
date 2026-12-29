@@ -23,6 +23,13 @@ if (process.argv.includes("--sandbox-abort-fixture")) {
   }).then(() => process.send?.({ type: "unexpected" }), () => process.send?.({ type: "cleaned" }))
     .finally(() => { process.disconnect?.(); });
 } else {
+  test("the optional browser origin must be one exact loopback origin", async () => {
+    for (const frontendOrigin of ["https://example.invalid", "http://127.0.0.1:9000/path", "http://127.0.0.1:0",
+      "http://127.0.0.1:98765", "http://127.0.0.1:8000,http://127.0.0.1:9000"]) {
+      await assert.rejects(withSandbox(async () => undefined, { frontendOrigin }), /disposable crowd sandbox/);
+    }
+  });
+
   test("sandbox refuses a missing configured binary without using a database URL", async () => {
     const previous = process.env.CROWD_PG_BIN;
     process.env.CROWD_PG_BIN = "/dev/null/not-a-postgres-bin";
@@ -53,6 +60,33 @@ if (process.argv.includes("--sandbox-abort-fixture")) {
     let origin = "";
     await assert.rejects(withSandbox(async value => { origin = value; throw new Error("Synthetic callback failure"); }), /Synthetic callback failure/);
     await stopped(origin);
+  });
+
+  test("owned restart controls retain the API address and disposable database state", { skip: !enabled, timeout: 120_000 }, async () => {
+    let retained: Parameters<Parameters<typeof withSandbox>[0]>[2] | undefined;
+    await withSandbox(async (origin, signal, controls) => {
+      retained = controls;
+      await controls.stopApi();
+      await stopped(origin);
+      assert.equal(await controls.startApi(), origin);
+      await controls.stopDatabase();
+      const down = await fetch(`${origin}/__crowd`, { signal });
+      assert.equal(down.status, 503);
+      await controls.startDatabase();
+      let observed = false;
+      for (let index = 0; index < 30; index++) {
+        const up = await fetch(`${origin}/__crowd`, { signal });
+        if (up.ok) {
+          assert.deepEqual((await up.json() as { counts: unknown }).counts, { ballots: 0, ballotAcceptedEvents: 0, participationReceipts: 0 });
+          observed = true;
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      assert.equal(observed, true);
+    });
+    await assert.rejects(retained!.startApi(), /closed/);
+    await assert.rejects(retained!.startDatabase(), /closed/);
   });
 
   test("SIGTERM aborts the callback signal and completes owned teardown", { skip: !enabled, timeout: 120_000 }, async () => {

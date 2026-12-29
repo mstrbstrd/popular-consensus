@@ -132,6 +132,25 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 
 ## Current Focus
 
+### 28 December · Voting through interruptions
+
+Starting from `6594af1`, [five local checks](resilience.md) now cover
+sustained arrivals, a disconnected client, API and database loss, a crowd
+returning after restart, and Chromium on desktop and phone-sized screens.
+
+- Repeat 10,500 visits over five minutes of arrivals. Both runs reconciled 7,875 intended votes against the exact acceptance history and published practice totals. The vote p95 was 130 ms during development and 11 ms without parallel builds. Inspect each 15-second interval separately.
+- Stop a send before delivery, drop a committed reply and hold another until timeout. Keep the answer in the open page for checking or explicit retry. Require positive confirmation before showing acceptance.
+- Restart the API and PostgreSQL separately. Keep storage failures distinct from a duplicate. In a 300-person recovery trial, preserve 60 previous votes, accept 140 new votes on retry before close and refuse all 100 first deliveries after close.
+- Exercise the closing race with a real database transaction. Compare browser journeys with and without eight concurrent feed readers. Loaded confirmation times varied from 145 to 474 ms across two six-visit runs. Preserve the distinction between local acceptance and independently verified counting.
+
+**Still open.** The demo has one receiving service. It cannot accept a
+new vote during complete downtime. Test independent receiving routes,
+continuous coverage through closing, protection for people excluded by an
+outage and time to seek review. Repeat with real sign-in, measured mobile
+networks and physical devices. No new rule grants an extension or makes
+the device clock authoritative. Public or private participation remains
+the intended choice, separate from ballot privacy.
+
 ### 28 December · Concurrent visitors and repeat submissions
 
 The [crowd simulation](crowd-simulation.md) starts from MVP `e8d9634`.
@@ -142,7 +161,7 @@ submissions. The rush profile isolates a simultaneous wave of votes.
 
 - Run 300 and 500 mixed visits, then 500 and 600 simultaneous voters. Compare the original answer totals, returned acceptances, poll history, stored ballot count and saved result. Track active sessions separately from peak API requests.
 - Fix a timing window exposed by rapid retries. Eleven of 240 closely spaced repeats initially received a misleading refusal. After the fix all 240 returned their original acceptance with one ballot per pass. The regression test also checks permission before looking up submission history.
-- Keep browser and mobile performance, sustained traffic, real sign-in, a race with closing, independent service outages and appeal response times open. One host and demo credentials cannot establish production capacity or private participation. The two-right proof experiment below remains separate.
+- The next local checks above extend this baseline. One host and demo credentials cannot establish production capacity or private participation. The two-right proof experiment below remains separate.
 
 ### 28 December · Private-proof relation, backend and artifact pins
 

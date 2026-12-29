@@ -1,0 +1,183 @@
+# What happens if a vote is interrupted?
+
+**Keep the ballot page open and check the original request first.** A lost
+reply can follow a successful write. The check sends the pass and request
+reference without the answer. It never votes. If acceptance remains
+unconfirmed, a person can explicitly retry the original submission. This
+works with the current page state. Reloading or changing devices can lose it.
+
+A stopped coordinator cannot take a new vote. A retry received while the poll
+is open can succeed. After closing, the coordinator can confirm an exact
+earlier acceptance, but cannot turn a first delivery into a timely vote.
+Local acceptance still leaves independent inclusion unconfirmed.
+
+## Reproduce the trials
+
+Follow the [crowd setup](crowd-simulation.md) for Node, pnpm, Prisma and
+PostgreSQL. The browser trial also needs `pnpm exec playwright install chromium`.
+Run each command separately from this checkout. Each creates one fictional
+poll on its own temporary database and loopback API. There is no target URL.
+A failed check exits nonzero. Redirect stdout for aggregate results.
+
+```bash
+pnpm --silent simulate:sustained --seconds 300 --rate 35 --seed 73 > sustained.json
+pnpm --silent simulate:network > network.json
+pnpm --silent simulate:outage > outage.json
+pnpm --silent simulate:recovery > recovery.json
+pnpm --silent simulate:browser > browser.json
+```
+
+For a short trial use `pnpm simulate:sustained --seconds 15 --rate 10` or
+`pnpm simulate:browser --smoke`. The browser smoke trial covers one desktop
+visit. To verify service startup, teardown, interruptions and the recovery
+burst alongside the fast checks, run the following.
+
+```bash
+RUN_CROWD_SANDBOX_TESTS=true RUN_CROWD_NETWORK_TESTS=true RUN_CROWD_RECOVERY_TESTS=true pnpm test:crowd
+```
+
+## Sustained visits
+
+The default schedule spreads 30 new visits per second over 180 seconds.
+Choose 5–40 per second for 15–300 seconds in 15-second steps. Use an
+unsigned 32-bit seed to reproduce the mixed roles, answers and pauses.
+Returning visitors obtain their passes in setup. The generator schedules
+each arrival independently of previous response times. A delay of at least
+one second or 600 unfinished visits causes a skipped arrival and fails the run.
+
+The report divides actual starts into 15-second intervals. Each interval
+must contain at least 95% of its scheduled volume, a first vote and no
+unexpected errors. All planned visits must still finish. Calls starting
+after the schedule ends appear separately under `traffic.drain`. The peak
+session count in each interval is sampled at arrivals. A zero in the last
+drain can coexist with requests finishing there. The trial also needs at
+least two overlapping server requests and a peak of at least five times the
+arrival rate in active visits, capped at 200. Participants can be reading
+or thinking during that time. Verification limits the final return visits
+to groups of 40.
+
+### Local measurements · 28 December 2026
+
+Two runs used the same five-minute schedule on one Apple M2 Mac with
+Node 22.23.4 and PostgreSQL 17.11. Each planned 7,875 voters, 1,575
+discussion readers, 525 help seekers and 525 first submissions after closing.
+Trials include a reading and decision period, so visits finish after the
+five minutes. The p95 column shows the time within which 95% of first
+vote requests completed, including the response body.
+
+| Host activity | Visits | Peak visits | Peak API calls | Vote median | Vote p95 | Vote p99 | Slowest interval p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Development and builds | 10,500 | 335 | 75 | 9 ms | 130 ms | 581 ms | 864 ms |
+| Launcher without parallel builds | 10,500 | 324 | 29 | 8 ms | 11 ms | 19 ms | 12 ms |
+
+Both runs finished all 20 intervals and all 64,519 measured calls without
+an unexpected failure. Of these, 50,380 calls were participant activity.
+The first run preceded the update to storage failure handling. The repeat
+included that change. Neither sustained run deliberately stopped storage.
+
+The expected support, oppose and abstain totals were 4,098, 2,994 and 783.
+Each run requires exactly that distribution, one distinct stored ballot
+and matching acceptance event per voter, and no reward receipts. This mix
+adds 525 quick duplicate sends, 1,050 exact retries while open, 1,050 after
+closing and 525 attempts to change the original choice. The three kinds of
+repeat must preserve the original vote. Changed and late first submissions
+must be refused. The [measurement guide](crowd-simulation.md#how-to-read-the-measurements)
+describes the other metrics. Host work, process scheduling and fixture
+startup vary. These runs cannot isolate causation or establish capacity.
+
+## Interrupted connections
+
+A one-use loopback listener handles one exact prepared submission to its own
+API. It can cut the connection before delivery, cut it after a separate
+status read confirms the commit, or withhold the reply until the client's
+three-second deadline. The normal API client and UI wait up to ten seconds.
+The interrupted traffic is recorded in `cases` separately from the ordinary
+setup and verification calls.
+
+| Interruption | Status before retry | Exact retry |
+| --- | --- | --- |
+| Before delivery | Unconfirmed | Created one ballot |
+| Lost reply after commit | Accepted here | Returned the original |
+| Timeout after commit | Accepted here | Returned the original |
+
+The three choices each appeared once. All three exact repeats after closing
+preserved acceptance. The browser test suite separately stalls a send for the
+full UI timeout, interrupts the first status check, and verifies that only a
+deliberate retry sends the same request again.
+
+## Service loss and return
+
+The lifecycle controls are private to the test process. They signal the
+children created for that run. The API returns on the same address and
+PostgreSQL uses the same temporary data directory. No restart route is
+installed on the application.
+
+- **One service at a time.** An API outage interrupted delivery. With the
+  database down, a new vote and an earlier voter's check both returned
+  503 with caching disabled. After recovery, old receipts matched, the
+  two interrupted votes each entered once on retry, and a new late vote
+  was refused. Four ballots and four acceptance events gave 2, 1 and 1.
+- **A crowd reconnects.** Of 300 pass holders, 60 had voted before the API
+  stopped. The other 240 tried while it was unavailable. All 300 checked
+  after restart. Only the 60 earlier acceptances were present. Releasing
+  200 explicit retries together preserved those 60 and added 140. The last
+  100 first deliveries reached the server after closing and were refused.
+  All 200 accepted votes could still be checked and replayed after closing.
+  The exact totals were 67, 67 and 66. The report separates outstanding
+  client requests from `recoveryPeakVotes` measured inside the API.
+  Both peaks reached 200 in the launcher run. The p95 for these requests
+  was 433 ms, including both original receipts and new acceptances.
+- **Closing during recovery.** A [database test](../apps/api/src/vote-submission.db.test.ts)
+  lets a real close transaction finish after an open-poll read but before
+  the write. The delayed vote gets a conflict and adds no ballot or event.
+
+## Browser measurements
+
+The browser run builds an isolated production copy of the web app and
+opens fresh Chromium contexts at 1440 × 900 and 390 × 844. It measures the
+homepage, the global feed, opening the poll in the testing view, getting a
+pass, voting and checking the submission. A test account and the fixture
+issuer are created through the API. Playwright maps only the temporary
+frontend's API calls to the disposable service. The API allows that one
+frontend origin. There is no production identity flow.
+
+| View and condition | Home | Feed | Ballot page | Pass | Vote reply or warning | Check |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Desktop · baseline | 264 ms | 558 ms | 664 ms | 179 ms | 150 ms | 101 ms |
+| Phone width · baseline | 145 ms | 488 ms | 920 ms | 166 ms | 158 ms | 89 ms |
+| Desktop · readers | 328 ms | 1858 ms | 2131 ms | 216 ms | 345 ms | 364 ms |
+| Phone width · readers | 268 ms | 649 ms | 1173 ms | 224 ms | 186 ms | 290 ms |
+| Desktop · readers · lost reply | 437 ms | 1207 ms | 1466 ms | 237 ms | 439 ms | 137 ms |
+| Phone width · readers · incomplete reply | 203 ms | 772 ms | 1283 ms | 200 ms | 181 ms | 162 ms |
+
+Eight background readers completed 4,316 global feed calls with zero
+unexpected failures across the four loaded visits. A database test suite
+was running on the same host. A separate repeat with no other test suite
+running completed 6,652 feed calls. Individual times varied in both directions.
+
+| Repeat with eight readers | Feed | Ballot page | Vote reply or warning | Check |
+| --- | ---: | ---: | ---: | ---: |
+| Desktop | 199 ms | 504 ms | 145 ms | 71 ms |
+| Phone width | 209 ms | 437 ms | 474 ms | 74 ms |
+| Desktop · lost reply | 277 ms | 508 ms | 147 ms | 74 ms |
+| Phone width · incomplete reply | 193 ms | 451 ms | 149 ms | 83 ms |
+
+The two interrupted visits deliberately lose the reply or return incomplete
+JSON **after** the real API accepts the vote. The vote time in these rows
+ends at the uncertain message. Each check must then recover local acceptance
+without another vote request. Six receipts must match six distinct acceptance
+events and a practice result of 3, 3 and 0. Horizontal overflow, a failed
+background reader or a runtime error fails the run. Measurements include
+browser automation and local routing overhead. Timing values are individual
+observations, with no pass threshold. The phone uses an emulated viewport
+on the same computer.
+
+## Remaining limits
+
+The exercises use demo credentials, readable fictional answers, one host,
+orderly stops and retained storage. Neither power loss during a write nor
+failover to a separately governed operator has been demonstrated. Local
+tally checks cannot prove independent inclusion or private participation.
+An interrupted visitor has no automatic offline queue or extra time.
+Establishing reception across multiple operators requires its own evidence
+through the inclusive cutoff, plus a way to seek review if records are missing.

@@ -158,6 +158,13 @@ visits with reading time, voting, help and retries. Run
 Each run starts a disposable database and API, checks the count and cleans up.
 See the [crowd simulation guide](docs/crowd-simulation.md) for setup and results.
 
+Run `pnpm simulate:sustained` for three minutes of new arrivals. Use
+`pnpm simulate:network` for lost replies, `pnpm simulate:outage` for API
+and database interruptions, and `pnpm simulate:recovery` for a crowd
+reconnecting around closing time. With Playwright Chromium installed,
+`pnpm simulate:browser` measures the voting screens with and without
+background readers. See the [resilience checks](docs/resilience.md).
+
 Helpful docs:
 
 - `docs/community-fork-and-exit.md` explains how a community can leave with its records if the shared system stops serving it.

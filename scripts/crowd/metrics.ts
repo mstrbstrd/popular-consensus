@@ -13,7 +13,8 @@ export function check(value: unknown, name: string): asserts value {
 }
 
 // Aggregate by fixed operation names only. Never interpolate request data, paths or errors into the report.
-export function measure(origin: string, stop?: AbortSignal) {
+type Observe = (label: string, startMs: number, durationMs: number, ok: boolean) => void;
+export function measure(origin: string, stop?: AbortSignal, observe?: Observe) {
   check(/^http:\/\/127\.0\.0\.1:\d+$/.test(origin), "local-origin");
   const started = performance.now();
   let active = 0, peak = 0, attempts = 0, unexpected = 0;
@@ -55,7 +56,9 @@ export function measure(origin: string, stop?: AbortSignal) {
     } finally {
       active--;
       if (!ok) unexpected++;
-      sample.times.push(performance.now() - start);
+      const duration = performance.now() - start;
+      sample.times.push(duration);
+      observe?.(label, start - started, duration, ok);
       sample.statuses[status] = (sample.statuses[status] ?? 0) + 1;
     }
   }
@@ -69,5 +72,5 @@ export function measure(origin: string, stop?: AbortSignal) {
         [name, { attempts: times.length, statuses, ms: latency(times) }]))
     };
   }
-  return { request, report };
+  return { request, report, started };
 }

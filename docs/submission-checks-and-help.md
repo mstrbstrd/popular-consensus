@@ -13,6 +13,22 @@ Pass validity, applicable account permission and current question access are che
 
 The browser prepares a request reference on the first attempt and locks the response controls. An uncertain attempt offers **Check my submission** and **Retry same submission**; retry retains the original answer and subgroup. Confirmed acceptance clears the retained answer. This is temporary page state, not durable request recovery after a reload, device loss or question-version change. Older ballots with no request reference are not retroactively assigned one. Requests without a reference retain the legacy duplicate-vote refusal.
 
+### If the connection stops
+
+Keep the ballot page open. A send or check has a ten-second wait limit.
+If a send times out or its reply is incomplete, first use **Check my
+submission**. The server may already have the vote. If the original
+request is still unconfirmed when the service returns and voting is open,
+**Retry same submission** resends the original details. There is no
+automatic resend. A new request first reaching the server after closing
+cannot be backdated to the attempted send.
+
+The demo returns a limited 503 reply if storage fails and it cannot
+establish the outcome. A write failure alone cannot establish a duplicate.
+The ballot page requires an explicit local confirmation for this question
+and poll. A successful HTTP code alone is insufficient. See the
+[interruption and restart checks](resilience.md).
+
 ## A free local help filing
 
 Preparing a help reference uses browser WebCrypto and sends nothing. The visitor can save it privately before filing. Help fetches omit credentials and referrers; the reference never belongs in a URL. No account, token, fee, private answer or voting pass is required.

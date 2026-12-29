@@ -4,6 +4,7 @@ import { hashSessionToken } from "./auth";
 import { config } from "./config";
 import { buildServer } from "./server";
 import { resetDemoData } from "./seed";
+import { isVoteOrReceiptConflict } from "./vote-submission";
 
 const runDatabaseTests = process.env.RUN_DB_TESTS === "true";
 const firstId = "10000000-0000-4000-8000-000000000001";
@@ -134,6 +135,82 @@ describe.skipIf(!runDatabaseTests)("local demo submission history", () => {
     expect((await check(pass)).statusCode).toBe(403);
     expect((await vote({ ...pass, choice: "support" })).statusCode).toBe(403);
     expect(await effects()).toEqual(before);
+  });
+
+  it("keeps a failed write uncertain instead of reporting a duplicate", async () => {
+    const pass = await prepare();
+    const before = await effects();
+    const write = vi.spyOn(prisma, "$transaction").mockRejectedValueOnce(new Error("internal database detail"));
+    try {
+      const lost = await vote({ ...pass, choice: "support" });
+      expect(lost.statusCode).toBe(503);
+      expect(lost.body).not.toMatch(/already voted|AcceptedHere|internal database detail/);
+      expect(lost.headers["cache-control"]).toContain("no-store");
+    } finally { write.mockRestore(); }
+    expect((await check(pass)).json().submission.status).toBe("Unconfirmed");
+    expect(await effects()).toEqual(before);
+    const retry = await vote({ ...pass, choice: "support" });
+    expect(retry.statusCode).toBe(200);
+    expect(retry.json().replayed).toBe(false);
+  });
+
+  it("keeps storage errors out of vote and status replies without losing an accepted vote", async () => {
+    const pass = await prepare();
+    const accepted = await vote({ ...pass, choice: "support" });
+    expect(accepted.statusCode).toBe(200);
+    const before = await effects();
+    const read = vi.spyOn(prisma.poll, "findUnique").mockRejectedValue(new Error("internal database detail"));
+    try {
+      for (const unavailable of [await check(pass), await vote({ ...pass, choice: "support" })]) {
+        expect(unavailable.statusCode).toBe(503);
+        expect(unavailable.headers["cache-control"]).toContain("no-store");
+        expect(unavailable.body).not.toMatch(/internal database detail|already voted|AcceptedHere|credential|ballotCommitment/);
+      }
+    } finally { read.mockRestore(); }
+    expect((await check(pass)).json().submission.status).toBe("AcceptedHere");
+    expect(await effects()).toEqual(before);
+  });
+
+  it("cannot insert a delayed recovery when closing wins the race for the poll", async () => {
+    const pass = await prepare();
+    const command = { ...pass, choice: "support" };
+    expect((await check(pass)).json().submission.status).toBe("Unconfirmed");
+    // Pause after the API sees an open poll but before its write transaction.
+    // Run both real transactions in a fixed order, independent of CPU speed.
+    let closeStatus = 0;
+    const gate = vi.spyOn(prisma, "$transaction").mockImplementationOnce(async operation => {
+      const close = await app.inject({ method: "POST", url: "/polls/poll-geese-demo/close",
+        payload: { curator: "demo-curator", simulateDeadline: true } });
+      closeStatus = close.statusCode;
+      return prisma.$transaction(operation);
+    });
+    try {
+      const delayed = await vote(command);
+      expect(closeStatus).toBe(200);
+      expect(delayed.statusCode).toBe(409);
+      expect(delayed.json().error).toBe("Voting closed before this ballot could be accepted");
+    } finally { gate.mockRestore(); }
+    expect((await check(pass)).json().submission.status).toBe("Unconfirmed");
+    expect((await vote(command)).statusCode).toBe(409);
+    expect(await prisma.ballot.count({ where: { pollId: "poll-geese-demo" } })).toBe(0);
+    expect(await prisma.registryEvent.count({ where: { subjectId: "question-geese-demo", eventType: "BallotAccepted" } })).toBe(0);
+  });
+
+  it("identifies actual ballot and receipt uniqueness errors from the local database", async () => {
+    const pass = await prepare();
+    expect((await vote({ ...pass, choice: "support" })).statusCode).toBe(200);
+    const pollId = "poll-geese-demo";
+    const ballot = await prisma.ballot.findFirstOrThrow({ where: { pollId } });
+    const repeat = await prisma.ballot.create({
+      data: { ...ballot, id: "another-ballot-id", clientRequestIdHash: null }
+    }).then(() => false, isVoteOrReceiptConflict);
+    expect(repeat).toBe(true);
+    const receipt = { pollId, receiptHash: "synthetic-receipt" };
+    await prisma.participationReceipt.create({ data: { ...receipt, id: "original-receipt" } });
+    const reused = await prisma.participationReceipt.create({
+      data: { ...receipt, id: "another-receipt-id" }
+    }).then(() => false, isVoteOrReceiptConflict);
+    expect(reused).toBe(true);
   });
 
   it("does not update authenticated sessions during a status check", async () => {

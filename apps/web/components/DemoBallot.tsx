@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { submissionHint, type DemoSubmissionStatus } from "./demo-submission";
 import type { AnswerSchema, BallotResponse } from "@pc/shared";
 
 type BallotCommunity = {
@@ -34,18 +35,7 @@ type DemoBallotProps = {
   onCheckSubmission?: (requestId: string) => Promise<DemoSubmissionStatus>;
 };
 
-export type DemoSubmissionStatus = {
-  status: "AcceptedHere" | "Unconfirmed";
-  countInclusion: "Unconfirmed";
-  message: string;
-};
-
 type LocalSubmissionAttempt = { requestId: string; response: BallotResponse | null; representedCommunityId?: string };
-
-export const acceptedDemoSubmission: DemoSubmissionStatus = {
-  status: "AcceptedHere", countInclusion: "Unconfirmed",
-  message: "This demo server accepted this submission. We have not independently confirmed that it counted."
-};
 
 const emptyResponseDraft = {
   choices: [] as string[],
@@ -171,7 +161,7 @@ export function DemoBallot({ question, communities, activeAnswerSchema, disabled
       }
     } catch (error) {
       setSubmission({ status: "Unconfirmed", countInclusion: "Unconfirmed", message: "We have not confirmed acceptance of this request. Checking will not cast another vote." });
-      setSubmissionError(error instanceof Error ? error.message : "The reply was unavailable.");
+      setSubmissionError(submissionHint(error));
     } finally { setSubmissionBusy(false); }
   }
 
@@ -190,7 +180,7 @@ export function DemoBallot({ question, communities, activeAnswerSchema, disabled
       }
     } catch (error) {
       setSubmission({ status: "Unconfirmed", countInclusion: "Unconfirmed", message: "Submission information is unavailable here. Checking made no changes." });
-      setSubmissionError(error instanceof Error ? error.message : "Submission information is unavailable.");
+      setSubmissionError(submissionHint(error, true));
     } finally { setSubmissionBusy(false); }
   }
 

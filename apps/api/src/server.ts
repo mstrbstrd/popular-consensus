@@ -4,7 +4,7 @@ import { registerHelpRequestRoutes } from "./help-requests";
 import { derivedReportDeliveryHold } from "./derived-report-delivery";
 import { assessContributionUse } from "./contribution-use";
 import { createPollRoundSnapshot, readPollRoundSnapshot, type PollRoundSnapshot } from "./poll-round";
-import { compareDemoVoteRetry, demoVoteRequestIdHash, localDemoSubmissionStatus, localDemoVoteAcceptance, normalizedDemoVoteResponse } from "./vote-submission";
+import { compareDemoVoteRetry, demoVoteRequestIdHash, isVoteOrReceiptConflict, localDemoSubmissionStatus, localDemoVoteAcceptance, normalizedDemoVoteResponse } from "./vote-submission";
 import { getAddress, verifyMessage, type Hex } from "viem";
 import {
   buildArtifactManifest,
@@ -3179,7 +3179,26 @@ export function buildServer() {
     return { poll, credential, membershipProof } as const;
   }
 
-  app.post("/polls/:pollId/submission-status", async (request, reply) => {
+  // A failed read or write establishes neither acceptance nor rejection.
+  // Keep database diagnostics out of the reply and preserve the original reference.
+  function submissionUnavailable(reply: FastifyReply) {
+    return reply.code(503).send({
+      error: "Submission information is temporarily unavailable. Keep this page open and check the original request when service returns."
+    });
+  }
+  const submissionRoute = {
+    errorHandler(error: unknown, _request: FastifyRequest, reply: FastifyReply) {
+      const code = error && typeof error === "object" && "statusCode" in error ? error.statusCode : undefined;
+      if (typeof code === "number" && code >= 400 && code < 500) {
+        return reply.code(code).send({ error: "The submission request could not be read." });
+      }
+      if (error instanceof Error && error.name === "ZodError") {
+        return reply.code(400).send({ error: "The submission request could not be read." });
+      }
+      return submissionUnavailable(reply);
+    }
+  };
+  app.post("/polls/:pollId/submission-status", submissionRoute, async (request, reply) => {
     if (!config.demoMode) return reply.code(404).send({ error: "Local demo submission checks are unavailable" });
     const { pollId } = request.params as { pollId: string };
     const input = DemoSubmissionStatusRequestSchema.parse(request.body ?? {});
@@ -3198,7 +3217,7 @@ export function buildServer() {
     return { submission: localDemoSubmissionStatus(Boolean(existing)) };
   });
 
-  app.post("/polls/:pollId/vote", async (request, reply) => {
+  app.post("/polls/:pollId/vote", submissionRoute, async (request, reply) => {
     const receivedAt = Date.now();
     const { pollId } = request.params as { pollId: string };
     const input = VoteRequestSchema.parse(request.body ?? {});
@@ -3335,7 +3354,10 @@ export function buildServer() {
             status: "Issued"
           }
         };
-      } catch {
+      } catch (error) {
+        if (!isVoteOrReceiptConflict(error)) {
+          return reply.code(503).send({ error: "This service could not confirm the outcome of this submission." });
+        }
         return reply.code(409).send({ error: "This vote or reward receipt was already used" });
       }
     }
@@ -3374,18 +3396,22 @@ export function buildServer() {
     // Another delivery may commit after the reference lookup, while we check
     // the voting pass, or while our transaction waits. Reconfirm permission
     // before returning any earlier acceptance. Never repeat the write.
-    async function recheckAfterRace(fallback: string) {
+    async function recheckAfterRace(reason: "closed" | "duplicate" | "write-failed") {
       const current = await authorizeDemoSubmission(request, pollId, demoInput);
       if ("error" in current) return reply.code(403).send({ error: "We cannot show submission information here. Use a current voting pass and permitted account for this question." });
       const concurrent = await previousAttempt(current.membershipProof.nullifier, current.membershipProof);
       if (concurrent) return reply.code(concurrent.statusCode).send(concurrent.body);
-      return reply.code(409).send({ error: fallback });
+      if (reason === "closed") return reply.code(409).send({ error: "Voting closed before this ballot could be accepted" });
+      if (reason === "write-failed" && !(await prisma.ballot.findUnique({
+        where: { pollId_nullifier: { pollId, nullifier: current.membershipProof.nullifier } }, select: { id: true }
+      }))) return submissionUnavailable(reply);
+      return reply.code(409).send({ error: "You have already voted on this question" });
     }
     const previous = await previousAttempt(nullifier, membershipProof);
     if (previous) return reply.code(previous.statusCode).send(previous.body);
     if (!votingOpenAt(poll, receivedAt)) return reply.code(409).send({ error: "Voting is not open" });
     if (await prisma.ballot.findUnique({ where: { pollId_nullifier: { pollId, nullifier } }, select: { id: true } })) {
-      return recheckAfterRace("You have already voted on this question");
+      return recheckAfterRace("duplicate");
     }
     const round = readPollRoundSnapshot(poll);
     if (!round) return reply.code(409).send({ error: "The announced rules for this round could not be verified. Voting is on hold." });
@@ -3454,10 +3480,10 @@ export function buildServer() {
         await recordProtocolCommitments(protocolEvent, tx);
         return accepted;
       });
-      if (!ballot) return recheckAfterRace("Voting closed before this ballot could be accepted");
+      if (!ballot) return recheckAfterRace("closed");
       return localDemoVoteAcceptance(ballot, membershipProof, false);
     } catch {
-      return recheckAfterRace("You have already voted on this question");
+      return recheckAfterRace("write-failed");
     }
   });
 

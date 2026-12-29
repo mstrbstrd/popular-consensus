@@ -6,10 +6,12 @@ import { audit, makePlan, options, plannedCounts, type Config, type Person } fro
 import { checkClosed, enroll, visit } from "./participants.ts";
 import { openPoll, closeAndCount, countsFromResult } from "./poll.ts";
 import { withSandbox } from "./sandbox.ts";
+import { drive, schedule, sustainedOptions, windows, type Sustained } from "./sustained.ts";
 
-const usage = "pnpm simulate:crowd [--users 20..600] [--profile mixed|rush] [--seed 0..4294967295]";
-async function simulate(origin: string, config: Config, signal: AbortSignal) {
-  const people = makePlan(config);
+const usage = "pnpm simulate:crowd [--profile mixed|rush --users 20..600 | --profile sustained --rate 5..40 --seconds 15..300 (steps of 15)] [--seed 0..4294967295]";
+async function simulate(origin: string, config: Config | Sustained, signal: AbortSignal) {
+  const people = config.profile === "sustained" ? schedule(config) : makePlan(config);
+  const timeline = config.profile === "sustained" ? windows(config) : undefined;
   const expected = plannedCounts(people);
   const roles = (role: Person["role"]) => people.filter(p => p.role === role);
   const voters = roles("vote");
@@ -51,13 +53,13 @@ async function simulate(origin: string, config: Config, signal: AbortSignal) {
     await probe("reset", "/__crowd");
     console.error("Starting " + config.users + " " + config.profile + " sessions…");
     phase = "participants";
-    current = measure(origin, signal);
-    const scheduled = performance.now();
-    await Promise.all(people.map(async person => {
-      if (person.arriveMs) await pause(Math.max(0, scheduled + person.arriveMs - performance.now()), undefined, { signal });
+    current = measure(origin, signal, timeline?.observe);
+    const scheduled = current.started;
+    const runOne = async (person: Person) => {
       const start = performance.now();
       lag.push(Math.max(0, start - scheduled - person.arriveMs));
       peakSessions = Math.max(peakSessions, ++active);
+      timeline?.arrive(start - scheduled, active);
       try {
         const receipt = await visit(current.request, poll, person, passes, signal);
         if (receipt) receipts.set(person.id, receipt);
@@ -67,7 +69,16 @@ async function simulate(origin: string, config: Config, signal: AbortSignal) {
         active--;
         durations.push(performance.now() - start);
       }
-    }));
+    };
+    if (timeline) {
+      const skipped = await drive(people, scheduled, signal, runOne);
+      if (skipped) failures.skipped = skipped;
+    } else {
+      await Promise.all(people.map(async person => {
+        if (person.arriveMs) await pause(Math.max(0, scheduled + person.arriveMs - performance.now()), undefined, { signal });
+        await runOne(person);
+      }));
+    }
     phases.participants = current.report();
     const { peakRequests, peakVotes, counts: before } = await probe("peaks", "/__crowd");
     check(Number.isInteger(peakRequests) && Number.isInteger(peakVotes) && peakRequests >= peakVotes && peakVotes > 0, "observation");
@@ -79,7 +90,7 @@ async function simulate(origin: string, config: Config, signal: AbortSignal) {
     phase = "verification";
     current = measure(origin, signal);
     actual = await closeAndCount(current.request, poll);
-    await Promise.all(people.map(async person => {
+    const verifyOne = async (person: Person) => {
       try {
         const pass = passes.get(person.id);
         if (pass && (person.role === "late" || person.action === "retry")) {
@@ -90,7 +101,12 @@ async function simulate(origin: string, config: Config, signal: AbortSignal) {
           check(isDeepStrictEqual(countsFromResult(result, poll), expected), "revisit-totals");
         }
       } catch (e) { fail(e); }
-    }));
+    };
+    // Checking a multi-minute run should not create a new multi-thousand-request burst.
+    const groupSize = timeline ? 40 : people.length;
+    for (let i = 0; i < people.length; i += groupSize) {
+      await Promise.all(people.slice(i, i + groupSize).map(verifyOne));
+    }
     const { events } = await current.request("history", "/questions/" + poll.questionId + "/history");
     const { counts } = await probe("final", "/__crowd");
     const { ballots, ballotAcceptedEvents, participationReceipts } = counts;
@@ -103,7 +119,8 @@ async function simulate(origin: string, config: Config, signal: AbortSignal) {
   } catch (e) { fail(e); }
   phases[phase] ??= current.report();
   const correct = !Object.keys(failures).length && !!checks.allSessions && Object.values(checks).every(Boolean);
-  const minimumOverlap = Math.min(200, Math.ceil(config.users * 2 / 3));
+  const traffic = timeline?.report();
+  const minimumOverlap = Math.min(200, config.profile === "sustained" ? config.rate * 5 : Math.ceil(config.users * 2 / 3));
   const overlapReached = !!server && server.peakRequests > 1 &&
     (config.profile === "rush" ? server.peakVotes : peakSessions) >= minimumOverlap;
   // Diagnostic targets for local runs. Keep latency separate from vote integrity.
@@ -111,7 +128,8 @@ async function simulate(origin: string, config: Config, signal: AbortSignal) {
     ms.p99 > 5000 || ms.p95 > (["feed", "detail", "discussion", "status", "helpStatus"].includes(label) ? 1000 : 2000)
   ).map(([label]) => label);
   return {
-    schema: "pc-local-crowd-v1", passed: correct && overlapReached, correct, config, timeoutMs, intended,
+    schema: "pc-local-crowd-v1", passed: correct && overlapReached && (traffic?.sustained ?? true),
+    correct, config, timeoutMs, intended, traffic,
     minimumOverlap, overlapReached, slow,
     localDemoOnly: true, completed, peakSessions, sessionMs: durations.length ? latency(durations) : null,
     arrivalLagMs: lag.length ? latency(lag) : null, server, stored,
@@ -121,12 +139,14 @@ async function simulate(origin: string, config: Config, signal: AbortSignal) {
 }
 
 async function main() {
-  let config: Config;
-  try { config = options(process.argv.slice(2)); }
+  let config: Config | Sustained;
+  const args = process.argv.slice(2);
+  try { config = args.includes("sustained") ? sustainedOptions(args) : options(args); }
   catch { console.error(usage); process.exitCode = 2; return; }
   const report = await withSandbox((origin, signal) => simulate(origin, config, signal));
   const { server, tally, phases, completed } = report;
   console.error(report.passed ? "Crowd checks passed." : "Crowd checks failed.");
+  if (report.traffic) console.error("Sustained coverage across all 15-second intervals · " + report.traffic.sustained);
   console.error(`${completed}/${config.users} sessions completed. Peak active sessions ${report.peakSessions}.`);
   if (server) console.error(`Peak overlapping API requests ${server.peakRequests}, including a peak of ${server.peakVotes} vote requests.`);
   console.error(`Expected votes [${tally.expected.join(", ")}]. Counted [${tally.actual.join(", ")}].`);

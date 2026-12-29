@@ -14,6 +14,13 @@ const require = createRequire(import.meta.url);
 const repository = fileURLToPath(new URL("../../", import.meta.url));
 const unavailable = () => new Error("The disposable crowd sandbox could not complete startup.");
 
+export type SandboxControls = Readonly<{
+  stopApi(): Promise<void>;
+  startApi(): Promise<string>;
+  stopDatabase(): Promise<void>;
+  startDatabase(): Promise<void>;
+}>;
+
 async function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const socket = net.createServer();
@@ -65,8 +72,17 @@ async function stop(child: ChildProcess | undefined, postgres = false): Promise<
   });
 }
 
-export async function withSandbox<T>(run: (origin: string, signal: AbortSignal) => Promise<T>): Promise<T> {
+export async function withSandbox<T>(
+  run: (origin: string, signal: AbortSignal, controls: SandboxControls) => Promise<T>,
+  { frontendOrigin }: { frontendOrigin?: string } = {}
+): Promise<T> {
   if (typeof run !== "function") throw unavailable();
+  // The browser fixture binds a fresh port. Only allow that exact loopback
+  // origin on this disposable child. This never selects an HTTP destination.
+  if (frontendOrigin !== undefined) {
+    const port = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/.exec(frontendOrigin)?.[1];
+    if (!port || Number(port) > 65535 || new URL(frontendOrigin).origin !== frontendOrigin) throw unavailable();
+  }
   const configuredBin = process.env.CROWD_PG_BIN ?? "/opt/homebrew/opt/postgresql@17/bin";
   if (!isAbsolute(configuredBin)) throw unavailable();
   const pgBin = await realpath(configuredBin).catch(() => { throw unavailable(); });
@@ -80,6 +96,8 @@ export async function withSandbox<T>(run: (origin: string, signal: AbortSignal) 
   const commands = new Set<ChildProcess>();
   let database: ChildProcess | undefined, api: ChildProcess | undefined;
   let cleanup: Promise<void> | undefined;
+  let closing = false;
+  let controlTail: Promise<unknown> = Promise.resolve();
   const interrupt = () => abort.abort();
   const emergency = () => {
     if (running(api)) signalGroup(api, "SIGTERM");
@@ -87,7 +105,12 @@ export async function withSandbox<T>(run: (origin: string, signal: AbortSignal) 
     for (const child of commands) signalGroup(child, "SIGKILL");
   };
   process.once("SIGINT", interrupt); process.once("SIGTERM", interrupt); process.once("exit", emergency);
-  const checkAbort = () => { if (abort.signal.aborted) throw new Error("Crowd sandbox interrupted."); };
+  const checkAbort = () => { if (abort.signal.aborted || closing) throw new Error("Crowd sandbox interrupted or closed."); };
+  const control = <Value>(operation: () => Promise<Value>): Promise<Value> => {
+    const result = controlTail.then(() => { checkAbort(); return operation(); });
+    controlTail = result.then(() => undefined, () => undefined);
+    return result;
+  };
   const env: NodeJS.ProcessEnv = {
     PATH: `${pgBin}:/usr/bin:/bin:/usr/sbin:/sbin`, LANG: "C", LC_ALL: "C", TZ: "UTC", TMPDIR: directory,
     CHECKPOINT_DISABLE: "1", PRISMA_HIDE_UPDATE_MESSAGE: "1", PRISMA_GENERATE_SKIP_AUTOINSTALL: "true"
@@ -112,6 +135,8 @@ export async function withSandbox<T>(run: (origin: string, signal: AbortSignal) 
   });
   const dispose = () => {
     cleanup ??= (async () => {
+      closing = true;
+      await controlTail.catch(() => undefined);
       for (const child of commands) signalGroup(child, "SIGKILL");
       await Promise.all([...commands].map(child => stop(child)));
       await stop(api);
@@ -132,58 +157,81 @@ export async function withSandbox<T>(run: (origin: string, signal: AbortSignal) 
       "listen_addresses = '127.0.0.1'", `port = ${port}`, "unix_socket_directories = ''", "max_connections = 100",
       "shared_buffers = '32MB'", "logging_collector = off", "log_statement = 'none'", "log_min_messages = 'panic'", "log_min_error_statement = 'panic'"
     ].join("\n") + "\n", { mode: 0o600 });
-    checkAbort();
-    database = spawn(join(pgBin, "postgres"), ["-D", data], { cwd: directory, env, stdio: "ignore" });
-    let databaseFailed = false;
-    database.on("error", () => { databaseFailed = true; });
-    const started = Date.now();
     const canonicalData = await realpath(data);
-    for (;;) {
+    const startDatabase = async () => {
       checkAbort();
-      if (databaseFailed || !running(database) || Date.now() - started > 20_000) throw unavailable();
-      const pidFile = await readFile(join(data, "postmaster.pid"), "utf8").catch(() => "");
-      const lines = pidFile.trim().split("\n");
-      if (lines[0] === String(database.pid) && lines[1] === canonicalData && lines[3] === String(port) && lines[7]?.trim() === "ready") break;
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
+      if (running(database)) return;
+      const child = spawn(join(pgBin, "postgres"), ["-D", data], { cwd: directory, env, stdio: "ignore" });
+      database = child;
+      let failed = false;
+      child.on("error", () => { failed = true; });
+      const started = Date.now();
+      for (;;) {
+        checkAbort();
+        if (failed || !running(child) || Date.now() - started > 20_000) throw unavailable();
+        const pidFile = await readFile(join(data, "postmaster.pid"), "utf8").catch(() => "");
+        const lines = pidFile.trim().split("\n");
+        if (lines[0] === String(child.pid) && lines[1] === canonicalData && lines[3] === String(port) && lines[7]?.trim() === "ready") return;
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+    };
+    await startDatabase();
     await command(join(pgBin, "createdb"), ["--host", "127.0.0.1", "--port", String(port), "--username", username, "--no-password", "crowd"], { ...env, PGPASSWORD: password });
     const databaseUrl = `postgresql://${username}:${password}@127.0.0.1:${port}/crowd?schema=public&connection_limit=32&pool_timeout=30`;
     await command(process.execPath, [require.resolve("prisma/build/index.js"), "db", "push", "--skip-generate", "--schema", join(repository, "packages/db/prisma/schema.prisma")], { ...env, DATABASE_URL: databaseUrl });
     await mkdir(artifacts, { mode: 0o700 });
-    checkAbort();
-    api = fork(fileURLToPath(new URL("./server.ts", import.meta.url)), [], {
-      cwd: directory, detached: true, execArgv: ["--import", require.resolve("tsx")], stdio: ["ignore", "ignore", "ignore", "ipc"],
-      env: { ...env, DATABASE_URL: databaseUrl, ARTIFACT_DIR: artifacts, NODE_ENV: "test", PC_DEV_MODE: "true", PC_DEMO_MODE: "true",
-        PC_REQUIRE_AUTH: "false", PC_SECURE_AUTH_COOKIES: "false", PC_LOCAL_DEPLOYMENT_FILE: join(directory, "no-deployment.json"), PC_CROWD_SANDBOX: "true" }
+    let apiPort = 0;
+    const startApi = async () => {
+      checkAbort();
+      if (running(api) && apiPort) return `http://127.0.0.1:${apiPort}`;
+      const child = fork(fileURLToPath(new URL("./server.ts", import.meta.url)), [], {
+        cwd: directory, detached: true, execArgv: ["--import", require.resolve("tsx")], stdio: ["ignore", "ignore", "ignore", "ipc"],
+        env: { ...env, DATABASE_URL: databaseUrl, ARTIFACT_DIR: artifacts, NODE_ENV: "test", PC_DEV_MODE: "true", PC_DEMO_MODE: "true",
+          PC_REQUIRE_AUTH: "false", PC_SECURE_AUTH_COOKIES: "false", PC_LOCAL_DEPLOYMENT_FILE: join(directory, "no-deployment.json"),
+          PC_AUTH_ORIGINS: frontendOrigin ?? "", PC_CROWD_SANDBOX: "true", PC_CROWD_API_PORT: String(apiPort) }
+      });
+      api = child;
+      const origin = await new Promise<string>((resolve, reject) => {
+        let settled = false;
+        const finish = (value?: string) => {
+          if (settled) return;
+          settled = true; clearTimeout(timer); abort.signal.removeEventListener("abort", onAbort);
+          child.removeListener("message", message); child.removeListener("exit", failure);
+          value ? resolve(value) : reject(unavailable());
+        };
+        const failure = () => finish();
+        const onAbort = () => finish();
+        const message = (value: unknown) => {
+          const result = value as { type?: string; port?: number };
+          if (result?.type === "ready" && Number.isSafeInteger(result.port) && result.port! > 0 && result.port! <= 65535 && (!apiPort || result.port === apiPort)) {
+            apiPort = result.port!;
+            finish(`http://127.0.0.1:${result.port}`);
+          } else finish();
+        };
+        const timer = setTimeout(failure, 30_000);
+        child.on("error", failure); child.once("exit", failure); child.once("message", message);
+        abort.signal.addEventListener("abort", onAbort, { once: true });
+        if (abort.signal.aborted) finish();
+      });
+      checkAbort();
+      if (!running(child)) throw unavailable();
+      const health = await fetch(`${origin}/health`, { signal: AbortSignal.any([abort.signal, AbortSignal.timeout(5000)]) });
+      if (!health.ok || (await health.json() as { ok?: boolean }).ok !== true || !running(child)) throw unavailable();
+      return origin;
+    };
+    const origin = await startApi();
+    // No target, URL, port, PID or data path is accepted by these controls.
+    // Both restarts retain only this invocation's owned state and addresses.
+    const controls: SandboxControls = Object.freeze({
+      stopApi: () => control(async () => { await stop(api); api = undefined; }),
+      startApi: () => control(startApi),
+      stopDatabase: () => control(async () => { await stop(database, true); database = undefined; }),
+      startDatabase: () => control(startDatabase)
     });
-    const origin = await new Promise<string>((resolve, reject) => {
-      const child = api!;
-      let settled = false;
-      const finish = (value?: string) => {
-        if (settled) return;
-        settled = true; clearTimeout(timer); abort.signal.removeEventListener("abort", onAbort);
-        child.removeListener("message", message); child.removeListener("exit", failure);
-        value ? resolve(value) : reject(unavailable());
-      };
-      const failure = () => finish();
-      const onAbort = () => finish();
-      const message = (value: unknown) => {
-        const result = value as { type?: string; port?: number };
-        if (result?.type === "ready" && Number.isSafeInteger(result.port) && result.port! > 0 && result.port! <= 65535) finish(`http://127.0.0.1:${result.port}`);
-        else finish();
-      };
-      const timer = setTimeout(failure, 30_000);
-      child.on("error", failure); child.once("exit", failure); child.once("message", message);
-      abort.signal.addEventListener("abort", onAbort, { once: true });
-      if (abort.signal.aborted) finish();
-    });
-    checkAbort();
-    const health = await fetch(`${origin}/health`, { signal: AbortSignal.timeout(5000) });
-    if (!health.ok || (await health.json() as { ok?: boolean }).ok !== true) throw unavailable();
     return await new Promise<T>((resolve, reject) => {
       const onAbort = () => reject(new Error("Crowd sandbox interrupted."));
       abort.signal.addEventListener("abort", onAbort, { once: true });
-      Promise.resolve().then(() => { checkAbort(); return run(origin, abort.signal); }).then(resolve, reject).finally(() => abort.signal.removeEventListener("abort", onAbort));
+      Promise.resolve().then(() => { checkAbort(); return run(origin, abort.signal, controls); }).then(resolve, reject).finally(() => abort.signal.removeEventListener("abort", onAbort));
     });
   } finally {
     try { await dispose(); }
