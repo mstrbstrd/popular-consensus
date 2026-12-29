@@ -150,6 +150,14 @@ The browser suite runs on 3001 and 4001 with its own `pc_e2e` schema. For a loca
 
 See the [devnet runbook](docs/local-appchain-devnet-runbook.md) to start services individually.
 
+### Try hundreds of fictional participants
+
+With local PostgreSQL 17 tools installed, run `pnpm simulate:crowd` for 300
+visits with reading time, voting, help and retries. Run
+`pnpm simulate:crowd --profile rush --users 500` for simultaneous voting.
+Each run starts a disposable database and API, checks the count and cleans up.
+See the [crowd simulation guide](docs/crowd-simulation.md) for setup and results.
+
 Helpful docs:
 
 - `docs/community-fork-and-exit.md` explains how a community can leave with its records if the shared system stops serving it.

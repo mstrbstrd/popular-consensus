@@ -3371,11 +3371,21 @@ export function buildServer() {
       };
       return { statusCode: 200, body: localDemoVoteAcceptance(existing, currentProof, true) };
     }
+    // Another delivery may commit after the reference lookup, while we check
+    // the voting pass, or while our transaction waits. Reconfirm permission
+    // before returning any earlier acceptance. Never repeat the write.
+    async function recheckAfterRace(fallback: string) {
+      const current = await authorizeDemoSubmission(request, pollId, demoInput);
+      if ("error" in current) return reply.code(403).send({ error: "We cannot show submission information here. Use a current voting pass and permitted account for this question." });
+      const concurrent = await previousAttempt(current.membershipProof.nullifier, current.membershipProof);
+      if (concurrent) return reply.code(concurrent.statusCode).send(concurrent.body);
+      return reply.code(409).send({ error: fallback });
+    }
     const previous = await previousAttempt(nullifier, membershipProof);
     if (previous) return reply.code(previous.statusCode).send(previous.body);
     if (!votingOpenAt(poll, receivedAt)) return reply.code(409).send({ error: "Voting is not open" });
     if (await prisma.ballot.findUnique({ where: { pollId_nullifier: { pollId, nullifier } }, select: { id: true } })) {
-      return reply.code(409).send({ error: "You have already voted on this question" });
+      return recheckAfterRace("You have already voted on this question");
     }
     const round = readPollRoundSnapshot(poll);
     if (!round) return reply.code(409).send({ error: "The announced rules for this round could not be verified. Voting is on hold." });
@@ -3444,22 +3454,10 @@ export function buildServer() {
         await recordProtocolCommitments(protocolEvent, tx);
         return accepted;
       });
-      if (!ballot) {
-        const current = await authorizeDemoSubmission(request, pollId, demoInput);
-        if ("error" in current) return reply.code(403).send({ error: "We cannot show submission information here. Use a current voting pass and permitted account for this question." });
-        const concurrent = await previousAttempt(current.membershipProof.nullifier, current.membershipProof);
-        if (concurrent) return reply.code(concurrent.statusCode).send(concurrent.body);
-        return reply.code(409).send({ error: "Voting closed before this ballot could be accepted" });
-      }
+      if (!ballot) return recheckAfterRace("Voting closed before this ballot could be accepted");
       return localDemoVoteAcceptance(ballot, membershipProof, false);
     } catch {
-      // Concurrent identical attempts can meet the unique constraint. Recheck
-      // current permission, then report the first acceptance without any writes.
-      const current = await authorizeDemoSubmission(request, pollId, demoInput);
-      if ("error" in current) return reply.code(403).send({ error: "We cannot show submission information here. Use a current voting pass and permitted account for this question." });
-      const concurrent = await previousAttempt(current.membershipProof.nullifier, current.membershipProof);
-      if (concurrent) return reply.code(concurrent.statusCode).send(concurrent.body);
-      return reply.code(409).send({ error: "You have already voted on this question" });
+      return recheckAfterRace("You have already voted on this question");
     }
   });
 

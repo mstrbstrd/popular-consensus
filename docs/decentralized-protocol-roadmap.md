@@ -132,6 +132,18 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 
 ## Current Focus
 
+### 28 December · Concurrent visitors and repeat submissions
+
+The [crowd simulation](crowd-simulation.md) starts from MVP `e8d9634`.
+A disposable PostgreSQL cluster and local HTTP API let hundreds of fictional
+visitors share a poll without touching saved demo records. The mixed profile
+includes reading time, voting passes, discussion, help, checks and late
+submissions. The rush profile isolates a simultaneous wave of votes.
+
+- Run 300 and 500 mixed visits, then 500 and 600 simultaneous voters. Compare the original answer totals, returned acceptances, poll history, stored ballot count and saved result. Track active sessions separately from peak API requests.
+- Fix a timing window exposed by rapid retries. Eleven of 240 closely spaced repeats initially received a misleading refusal. After the fix all 240 returned their original acceptance with one ballot per pass. The regression test also checks permission before looking up submission history.
+- Keep browser and mobile performance, sustained traffic, real sign-in, a race with closing, independent service outages and appeal response times open. One host and demo credentials cannot establish production capacity or private participation. The two-right proof experiment below remains separate.
+
 ### 28 December · Private-proof relation, backend and artifact pins
 
 The [protocol proof follow-up](https://github.com/mstrbstrd/popular-consensus-protocol/blob/codex/reception-review-rehearsal/conformance/private-proof-results.md)

@@ -76,6 +76,36 @@ describe.skipIf(!runDatabaseTests)("local demo submission history", () => {
     expect(await prisma.participationReceipt.count({ where: { pollId: "poll-geese-demo" } })).toBe(0);
   });
 
+  it("recovers an exact retry when its first request lookup misses an accepted ballot", async () => {
+    const pass = await prepare();
+    const command = { ...pass, choice: "support" };
+    const accepted = await vote(command);
+    expect(accepted.statusCode).toBe(200);
+    const before = await effects();
+    // Reproduce the visibility window without timing: the request-id read
+    // misses, then the nullifier lookup and all rechecks see the real ballot.
+    const history = vi.spyOn(prisma.ballot, "findUnique").mockResolvedValueOnce(null);
+    try {
+      const denied = await vote({ ...command, credentialSecret: "not-the-pass" });
+      expect(denied.statusCode).toBe(403);
+      expect(history).not.toHaveBeenCalled();
+
+      const retried = await vote(command);
+      expect(retried.statusCode).toBe(200);
+      expect(retried.headers["cache-control"]).toContain("no-store");
+      expect(retried.json()).toMatchObject({
+        replayed: true,
+        submission: { status: "AcceptedHere", countInclusion: "Unconfirmed" }
+      });
+      expect(retried.json().ballot).toEqual(accepted.json().ballot);
+      expect(history.mock.calls[0]?.[0].where).toHaveProperty("pollId_clientRequestIdHash");
+      expect(history.mock.calls.some(([args]) => Boolean(args.where.pollId_nullifier))).toBe(true);
+    } finally { history.mockRestore(); }
+    expect(await effects()).toEqual(before);
+    expect(await prisma.ballot.count({ where: { pollId: "poll-geese-demo" } })).toBe(1);
+    expect(await prisma.registryEvent.count({ where: { subjectId: "question-geese-demo", eventType: "BallotAccepted" } })).toBe(1);
+  });
+
   it("checks current pass validity before querying history, using the same neutral denial", async () => {
     const pass = await prepare();
     expect((await vote({ ...pass, choice: "support" })).statusCode).toBe(200);
