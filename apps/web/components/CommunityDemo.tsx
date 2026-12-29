@@ -62,6 +62,7 @@ type Community = {
   questionCount: number;
   isMember: boolean;
   activeUserRole?: "Owner" | "Moderator" | "Member" | null;
+  reviewPolicy?: { enabled: boolean; rule: string } | null;
 };
 
 type DiscoveryCommunity = {
@@ -769,6 +770,10 @@ export function CommunityDemo() {
       })
     });
     setDraft(emptyQuestion);
+    if (data.submission) {
+      setMessage("Sent for review. The question stays out of the feed until a moderator publishes it.");
+      return;
+    }
     setSelectedId(data.question.id);
     setMessage(`Question asked and sent for review. Demo stake: ${data.stakedPc} PC.`);
     await refreshAll(selectedCommunity.id, activeUser.id, data.question.id);
@@ -1246,6 +1251,9 @@ export function CommunityDemo() {
               </div>
               <span className="badge-soft">{publicAuthorityLabel(selectedCommunity?.defaultAuthorityLevel ?? "Advisory")}</span>
             </div>
+            {selectedCommunity?.reviewPolicy?.enabled && (
+              <div className="review-rule"><b>Moderators review new questions</b><p>{selectedCommunity.reviewPolicy.rule}</p></div>
+            )}
             <label className="field-label">
               Who can see it?
               <select
@@ -1295,7 +1303,7 @@ export function CommunityDemo() {
               required
             />
             <button type="submit" disabled={!canProposeQuestion || actionPending} title={proposeDisabledReason || undefined}>
-              <IconLabel icon={Send}>{selectedCommunity ? "Ask question" : "Choose a community to ask"}</IconLabel>
+              <IconLabel icon={Send}>{!selectedCommunity ? "Choose a community to ask" : selectedCommunity.reviewPolicy?.enabled ? "Send for review" : "Ask question"}</IconLabel>
             </button>
             {!canProposeQuestion ? <small className="form-hint">{proposeDisabledReason}</small> : null}
           </form>

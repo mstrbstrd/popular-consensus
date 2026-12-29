@@ -150,6 +150,14 @@ The browser suite runs on 3001 and 4001 with its own `pc_e2e` schema. For a loca
 
 See the [devnet runbook](docs/local-appchain-devnet-runbook.md) to start services individually.
 
+### Moderate new questions
+
+Open [Question review](http://127.0.0.1:3000/moderation) from Questions.
+Group owners can set a rule and appoint reviewers. Moderators can publish,
+decline with feedback or suggest a better group for the author to consider.
+[Try all three roles](http://127.0.0.1:3000/moderation?practice=1) without an
+account, or see [how group review works](docs/question-review.md).
+
 ### Try hundreds of fictional participants
 
 In [Questions](http://127.0.0.1:3000/feed?live=1), select **Start live feed**

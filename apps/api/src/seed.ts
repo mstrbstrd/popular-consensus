@@ -808,6 +808,9 @@ export async function resetDemoData() {
   await prisma.communityChildProposalVote.deleteMany();
   await prisma.communityChildProposal.deleteMany();
   await prisma.communityMembershipSource.deleteMany();
+  await prisma.questionSubmission.deleteMany();
+  await prisma.questionModerator.deleteMany();
+  await prisma.questionReviewPolicy.deleteMany();
   await prisma.communityMember.deleteMany();
   await prisma.communityRegistryPolicy.deleteMany();
   await prisma.communityFork.deleteMany();

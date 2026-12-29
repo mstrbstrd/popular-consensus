@@ -1,6 +1,7 @@
 import cors from "@fastify/cors";
 import { pathToFileURL } from "node:url";
 import { registerHelpRequestRoutes } from "./help-requests";
+import { registerQuestionReview, withReviewErrors, type Publication } from "./question-review";
 import { derivedReportDeliveryHold } from "./derived-report-delivery";
 import { assessContributionUse } from "./contribution-use";
 import { createPollRoundSnapshot, readPollRoundSnapshot, type PollRoundSnapshot } from "./poll-round";
@@ -1331,6 +1332,7 @@ export function buildServer() {
         include: {
           memberships: true,
           membershipSources: directSourceSelection,
+          reviewPolicy: { select: { enabled: true, rule: true } },
           _count: { select: { questions: { where: { AND: [readableQuestionWhere(userId), { status: { not: "Superseded" } }] } } } }
         }
       }),
@@ -2035,14 +2037,25 @@ export function buildServer() {
     return { question: enrichQuestion(question) };
   });
 
-  app.post("/questions", async (request, reply) => {
+  const reviews = registerQuestionReview(app, {
+    actor: reviewActor, direct: directMemberWhere, source: directSourceSelection.where, publish: createQuestion
+  });
+
+  app.post("/questions", (request, reply) => withReviewErrors(reply, async () => {
     const input = CreateQuestionRequestSchema.parse(request.body ?? {});
     if (!(await requireAuthenticatedActor(request, reply, input.proposer))) return;
+    return createQuestion(input, reply, undefined, request);
+  }));
+
+  async function createQuestion(
+    input: ReturnType<typeof CreateQuestionRequestSchema.parse>, reply: FastifyReply,
+    publication?: Publication, request?: FastifyRequest
+  ) {
     const proposer = await prisma.userAccount.findUnique({ where: { id: input.proposer } });
     if (!proposer) return reply.code(404).send({ error: "Proposer account not found" });
     const community = await prisma.community.findUnique({
       where: { id: input.communityId },
-      include: { memberships: { where: directMemberWhere(input.proposer) } }
+      include: { memberships: { where: directMemberWhere(input.proposer) }, reviewPolicy: true }
     });
     if (!community) return reply.code(404).send({ error: "Community not found" });
     const answerSchema = safeAnswerSchema(input.answerSchemaId);
@@ -2060,6 +2073,11 @@ export function buildServer() {
       return reply.code(403).send({ error: "Join this community before asking members-only questions" });
     }
     if (!(await ensureCommunityProtocolWritable(community.id, reply))) return;
+    if (community.reviewPolicy?.enabled && !publication) {
+      if (!request || !await reviewActor(request, reply, input.proposer)) return;
+      const submission = await reviews.enqueue({ ...input, audience });
+      return reply.code(202).send({ submission });
+    }
     const bodyArtifact = await artifactStore.write(
       withArtifactSchema("question-body", { title: input.title, body: input.body, answerSchemaId: answerSchema.answerSchemaId, audience, resultMode })
     );
@@ -2096,6 +2114,7 @@ export function buildServer() {
     });
 
     const question = await prisma.$transaction(async (tx) => {
+      await reviews.claim(tx, input, questionId, publication);
       await storeArtifact(bodyArtifact, "question-body", tx);
       await storeArtifact(sponsorArtifact, "sponsor-disclosure", tx);
       const protocolEvents = [
@@ -2161,8 +2180,9 @@ export function buildServer() {
       for (const protocolEvent of protocolEvents) await recordProtocolCommitments(protocolEvent, tx);
       return created;
     });
+    if (publication) return { status: "Published", questionId };
     return { question: enrichQuestion(question), bodyArtifact, sponsorArtifact, proposalBondId, stakedPc: String(governance.proposalBondPc) };
-  });
+  }
 
   app.post("/questions/:questionId/challenges", async (request, reply) => {
     const { questionId } = request.params as { questionId: string };
@@ -12291,6 +12311,23 @@ function sameUserOperation(left: SerializedUserOperation, right: SerializedUserO
     left.gasFees.toLowerCase() === right.gasFees.toLowerCase() &&
     left.paymasterAndData.toLowerCase() === right.paymasterAndData.toLowerCase()
   );
+}
+
+async function reviewActor(request: FastifyRequest, reply: FastifyReply, actorId?: string) {
+  const session = await readAuthSession(request);
+  if (session) {
+    if (actorId === undefined || session.userId === actorId) return session.userId;
+    reply.code(403).send({ error: "This review belongs to another account." });
+    return null;
+  }
+  // Preserve local role rehearsal for fictional accounts without sign-in
+  // credentials. A registered account always needs its own live session.
+  if (config.devMode && config.demoMode && !config.requireAuth && !readBearerToken(request) &&
+      typeof actorId === "string" && actorId && await prisma.userAccount.findFirst({
+        where: { id: actorId, authControllers: { none: {} } }, select: { id: true }
+      })) return actorId;
+  reply.code(401).send({ error: "Sign in to review questions." });
+  return null;
 }
 
 async function requireAuthenticatedActor(request: FastifyRequest, reply: FastifyReply, actorId: string) {

@@ -1,0 +1,111 @@
+import { expect, test, type Page } from "@playwright/test";
+import type { ReviewBoard, Submission } from "../apps/web/src/moderation-types";
+
+const ducks = "Should the ducks get their own library cards?";
+const question = (page: Page) => page.getByRole("article", { name: ducks });
+const role = (page: Page, name: "Author" | "Moderator" | "Owner") => page.getByLabel("Practice role").selectOption(name);
+
+test("a suggestion needs the author and a second group's approval before publication", async ({ page }) => {
+  const requests: string[] = [];
+  page.on("request", req => {
+    if (/\/(auth\/session|question-reviews|question-moderators|question-review)(\/|$)/.test(new URL(req.url()).pathname)) {
+      requests.push(req.method());
+    }
+  });
+  await page.goto("/moderation?practice=1");
+  const draft = question(page);
+  await draft.getByRole("button", { name: "Suggest another group" }).click();
+  await expect(draft.getByLabel("Reason")).toHaveValue("OffTopic");
+  await expect(draft.getByLabel("Destination group").locator("option[value=library]")).toHaveCount(0);
+  await draft.getByLabel("Destination group").selectOption("picnic");
+  await draft.getByLabel("Message to the author").fill("Try the Picnic Club for playful questions.");
+  await draft.getByRole("button", { name: "Send suggestion" }).click();
+  const picnic = page.getByRole("button", { name: /Picnic Club/ });
+  await picnic.click();
+  await expect(draft).toHaveCount(0);
+  await role(page, "Author");
+  await expect(draft.getByText(/Try the Picnic Club/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Publish to feed" })).toHaveCount(0);
+  await draft.getByRole("button", { name: "Send for review" }).click();
+  await role(page, "Moderator");
+  await picnic.click();
+  await expect(draft.getByText("In review")).toBeVisible();
+  await draft.getByRole("button", { name: "Publish to feed" }).click();
+  await expect(draft.getByText(/Posted in the Picnic Club practice feed/)).toBeVisible();
+  expect(requests).toEqual([]);
+});
+
+test("phone review needs a reason and the author can read it after a reload", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/moderation?practice=1");
+  const draft = question(page);
+  await draft.getByRole("button", { name: "Decline" }).click();
+  await expect(draft.getByLabel("Reason")).toHaveValue("Unserious");
+  const decline = draft.getByRole("button", { name: "Decline question" });
+  await draft.getByLabel("Message to the author").fill("Hi");
+  await expect(decline).toBeDisabled();
+  await draft.getByLabel("Message to the author").fill("Please ask about library services.");
+  await decline.click();
+  await expect(page.getByRole("status")).toContainText("Declined");
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Library Friends" })).toBeVisible();
+  await role(page, "Author");
+  await expect(page.getByText(/^Decisions \(/)).toBeVisible();
+  await expect(draft.getByText("Please ask about library services.")).toBeVisible();
+  await expect(draft.getByText("Unserious")).toBeVisible();
+  await page.getByRole("button", { name: "Reset" }).click();
+  await expect(draft.getByRole("button", { name: "Decline" })).toBeVisible();
+});
+
+test("owners can set a rule and manage question moderators in one group", async ({ page }) => {
+  await page.goto("/moderation?practice=1");
+  await expect(question(page)).toBeVisible();
+  await expect(page.getByText("Group settings", { exact: true })).toHaveCount(0);
+  await role(page, "Owner");
+  const settings = page.getByText("Group settings", { exact: true });
+  await settings.click();
+  await page.getByLabel("Public group rule").fill("");
+  await expect(page.getByRole("button", { name: "Save settings" })).toBeDisabled();
+  await page.getByLabel("Public group rule").fill("Questions about books and reading.");
+  await page.getByRole("button", { name: "Save settings" }).click();
+  await expect(page.getByText("Questions about books and reading.", { exact: true }).first()).toBeVisible();
+  await settings.click();
+  await page.getByRole("button", { name: "Appoint Alex Vega" }).click();
+  await expect(page.getByRole("button", { name: "Remove Alex Vega" })).toBeVisible();
+  await page.getByRole("button", { name: "Remove Jo Linden" }).click();
+  await role(page, "Moderator");
+  await expect(page.getByRole("button", { name: /Library Friends/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Picnic Club/ })).toBeVisible();
+  await expect(question(page)).toHaveCount(0);
+});
+
+test("a live reviewer never decides their own case and logout removes all queue content", async ({ page, baseURL }) => {
+  const draft: Submission = {
+    id: "draft", communityId: "club", communityName: "Reading Club", title: "A question for the club",
+    body: "Only visible during review", audience: "Members", status: "Pending", mine: true, canRedirect: false,
+    rule: "Books", createdAt: new Date().toISOString(), reason: null, code: null, destinationId: null,
+    destinationName: null, questionId: null
+  };
+  const board: ReviewBoard = {
+    groups: [{ id: "club", name: "Reading Club", role: "Moderator", rule: "Books", enabled: true, members: [] }],
+    submissions: [draft, { ...draft, id: "other", title: "A second question", mine: false }], destinations: []
+  };
+  const headers = {
+    "access-control-allow-origin": new URL(baseURL!).origin,
+    "access-control-allow-credentials": "true",
+    "access-control-allow-headers": "content-type"
+  };
+  await page.route("**/auth/session", route => route.fulfill({ headers, json: { user: { id: "reviewer" } } }));
+  await page.route("**/question-reviews?*", route => route.fulfill({ headers, json: board }));
+  await page.goto("/moderation?group=club");
+  await expect(page.getByText("A second question")).toBeVisible();
+  await expect(page.getByText(draft.title)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Suggest another group" })).toHaveCount(0);
+  await page.getByRole("button", { name: "My questions" }).click();
+  await expect(page.getByText(draft.title)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Publish to feed" })).toHaveCount(0);
+  expect(await page.evaluate(() => JSON.stringify(sessionStorage))).not.toContain(draft.body);
+  await page.evaluate(() => window.dispatchEvent(new Event("pc-auth-changed")));
+  await expect(page.getByText(draft.title)).toHaveCount(0);
+  await expect(page.getByText("See your questions and groups")).toBeVisible();
+});

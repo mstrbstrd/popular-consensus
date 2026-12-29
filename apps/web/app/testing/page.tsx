@@ -1,4 +1,4 @@
-import { ArrowRight, CirclePlay } from "lucide-react";
+import { ArrowRight, CirclePlay, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import { AppFrame } from "../../components/AppFrame";
 import { CommunityDemo } from "../../components/CommunityDemo";
@@ -9,7 +9,9 @@ export default function TestingPage() {
     <AppFrame active="testing">
       <div className="testing-page">
         <div className="testing-simulations">
-          <span>What happens when hundreds vote at once?</span>
+          <Link href="/moderation?practice=1">
+            <IconLabel icon={ShieldCheck}>Try moderating questions</IconLabel>
+          </Link>
           <Link href="/simulations">
             <IconLabel icon={CirclePlay}>Watch simulations</IconLabel>
             <ArrowRight className="ui-icon" aria-hidden="true" />

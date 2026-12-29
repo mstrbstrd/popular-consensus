@@ -1,0 +1,407 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useRef, useState } from "react";
+import { ArrowRight, Check, CircleCheck, CornerUpRight, FlaskConical, Inbox, RefreshCw,
+  RotateCcw, ScrollText, Settings2, ShieldCheck, X } from "lucide-react";
+import type { ReviewBoard, ReviewGroup, Submission } from "../../src/moderation-types";
+
+type Role = ReviewGroup["role"] | "Author";
+type Change =
+  | { action: "Publish" | "Redirect" | "Withdraw" }
+  | { action: "Decline" | "Suggest"; reason: string; code: NonNullable<Submission["code"]>; destinationId?: string }
+  | { enabled: boolean; rule: string }
+  | { userId: string; grant: boolean };
+type Write = (id: string, change: Change) => Promise<void>;
+
+const storageKey = "pc.question-review.practice.1";
+const api = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:4000";
+const labels = { Unserious: "Unserious", OffTopic: "Off topic", Other: "Other group rule" };
+const statuses = {
+  Pending: "In review", Declined: "Declined", Published: "Published", Suggested: "Group suggested",
+  Redirected: "Sent for review", Withdrawn: "Withdrawn"
+};
+
+function practiceBoard(): ReviewBoard {
+  const groups: ReviewGroup[] = [
+    ["library", "Library Friends", "Ask about library hours, services or spaces. Send playful polls to the Picnic Club."],
+    ["picnic", "Picnic Club", "Playful questions are welcome here. Keep them friendly and suitable for all ages."],
+    ["makers", "Makers Club", "Ask about workshops, repairs or tools that members can share."]
+  ].map(([id, name, rule]) => ({
+    id, name, rule, role: "Moderator", enabled: true,
+    members: [
+      { id: "guide", displayName: "Jo Linden", moderator: true },
+      { id: "member", displayName: "Alex Vega", moderator: false }
+    ]
+  }));
+  const submissions: Submission[] = [
+    ["library", "Should the ducks get their own library cards?", "We could start a summer reading challenge for everyone at the pond."],
+    ["library", "Should we keep the study room open until 9 pm?", "A six-week trial could give evening students more time to study."],
+    ["makers", "Could we host a monthly repair café?", "Volunteer mentors could help neighbours mend clothes and fix small items."]
+  ].map(([communityId, title, body], i) => {
+    const group = groups.find(g => g.id === communityId)!;
+    return {
+      id: "draft-" + i, communityId, communityName: group.name, title, body, audience: "Public", rule: group.rule,
+      mine: false, canRedirect: true, status: "Pending", createdAt: new Date().toISOString(), reason: null,
+      code: null, destinationId: null, destinationName: null, questionId: null
+    };
+  });
+  return { groups, submissions, destinations: groups.map(({ id, name }) => ({ id, name })) };
+}
+
+// Only these fictional submissions are ever written to browser storage.
+function rehearse(board: ReviewBoard, id: string, change: Change) {
+  const next = structuredClone(board);
+  if ("action" in change) {
+    const draft = next.submissions.find(s => s.id === id)!;
+    switch (change.action) {
+      case "Publish": draft.status = "Published"; break;
+      case "Withdraw": draft.status = "Withdrawn"; break;
+      case "Decline":
+      case "Suggest": {
+        const target = next.destinations.find(d => d.id === change.destinationId);
+        draft.status = target ? "Suggested" : "Declined";
+        draft.code = change.code;
+        draft.reason = change.reason;
+        draft.destinationId = target?.id ?? null;
+        draft.destinationName = target?.name ?? null;
+        break;
+      }
+      case "Redirect": {
+        const group = next.groups.find(g => g.id === draft.destinationId)!;
+        draft.status = "Redirected";
+        next.submissions.unshift({
+          ...draft, id: "draft-" + next.submissions.length, communityId: group.id, communityName: group.name,
+          rule: group.rule, status: "Pending", createdAt: new Date().toISOString(), reason: null, code: null,
+          destinationId: null, destinationName: null
+        });
+      }
+    }
+  } else {
+    const group = next.groups.find(g => g.id === id)!;
+    if ("enabled" in change) Object.assign(group, change);
+    else group.members.find(m => m.id === change.userId)!.moderator = change.grant;
+  }
+  return next;
+}
+
+async function request<T>(path: string, payload?: object): Promise<T> {
+  const token = localStorage.getItem("pc.authToken");
+  const response = await fetch(api + path, {
+    credentials: "include", cache: "no-store",
+    headers: { "Content-Type": "application/json", ...(token && { Authorization: "Bearer " + token }) },
+    ...(payload && { method: "POST", body: JSON.stringify(payload) })
+  });
+  if (response.status === 401) throw new Error("SignIn");
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error ?? "Unable to load question review.");
+  return body;
+}
+
+function path(id: string, change: Change) {
+  if ("action" in change) {
+    const response = change.action === "Redirect" || change.action === "Withdraw";
+    return "/question-reviews/" + encodeURIComponent(id) + (response ? "/response" : "/decision");
+  }
+  return "/communities/" + encodeURIComponent(id) + ("enabled" in change ? "/question-review" : "/question-moderators");
+}
+
+function Settings({ group, write }: { group: ReviewGroup; write: Write }) {
+  const [enabled, setEnabled] = useState(group.enabled);
+  const [rule, setRule] = useState(group.rule);
+  return (
+    <details className="qr-settings">
+      <summary><Settings2 size={17} /> Group settings</summary>
+      <form onSubmit={e => { e.preventDefault(); void write(group.id, { enabled, rule: rule.trim() }); }}>
+        <label className="qr-check"><input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)} />
+          Review new questions before posting
+        </label>
+        <label>Public group rule
+          <textarea maxLength={280} required={enabled} value={rule} onChange={e => setRule(e.target.value)}
+            placeholder="Explain which questions belong here." />
+        </label>
+        <button className="qr-primary" disabled={enabled && !rule.trim()}>Save settings</button>
+      </form>
+      <h3>Question moderators</h3>
+      <p>Appoint a direct member to review this group’s questions. You’ll need another moderator to review your own.</p>
+      {!group.members.length && <p>There are no eligible members yet.</p>}
+      {group.members.map(member => (
+        <div key={member.id} className="qr-member">
+          <b>{member.displayName}</b>
+          <button type="button" aria-label={(member.moderator ? "Remove " : "Appoint ") + member.displayName}
+            onClick={() => void write(group.id, { userId: member.id, grant: !member.moderator })}>
+            {member.moderator ? "Remove" : "Appoint"}
+          </button>
+        </div>
+      ))}
+    </details>
+  );
+}
+
+function Decision({ draft, destinations, write }: {
+  draft: Submission; destinations: ReviewBoard["destinations"]; write: Write;
+}) {
+  const [form, setForm] = useState<"Suggest" | "Decline" | null>(null);
+  const [code, setCode] = useState<NonNullable<Submission["code"]>>("Unserious");
+  const [reason, setReason] = useState("");
+  const [target, setTarget] = useState("");
+  const options = destinations.filter(d => d.id !== draft.communityId);
+  if (!form) return (
+    <div className="qr-actions">
+      <button type="button" className="qr-primary" onClick={() => void write(draft.id, { action: "Publish" })}>
+        <Check size={16} /> Publish to feed
+      </button>
+      {draft.canRedirect && options.length > 0 &&
+        <button type="button" onClick={() => { setCode("OffTopic"); setForm("Suggest"); }}>
+          <CornerUpRight size={16} /> Suggest another group
+        </button>}
+      <button type="button" className="qr-negative" onClick={() => { setCode("Unserious"); setForm("Decline"); }}>
+        <X size={16} /> Decline
+      </button>
+    </div>
+  );
+
+  const suggest = form === "Suggest";
+  return (
+    <form className="qr-decision" onSubmit={e => {
+      e.preventDefault();
+      void write(draft.id, { action: form, code, reason: reason.trim(), ...(suggest && { destinationId: target }) });
+    }}>
+      <div className="qr-selects">
+        {suggest && <label>Destination group
+          <select required value={target} onChange={e => setTarget(e.target.value)}>
+            <option value="">Choose a public group</option>
+            {options.map(d => <option value={d.id} key={d.id}>{d.name}</option>)}
+          </select>
+        </label>}
+        <label>Reason
+          <select value={code} onChange={e => setCode(e.target.value as typeof code)}>
+            {Object.entries(labels).map(([key, text]) => <option key={key} value={key}>{text}</option>)}
+          </select>
+        </label>
+      </div>
+      <label>Message to the author
+        <textarea required minLength={5} maxLength={400} value={reason} onChange={e => setReason(e.target.value)}
+          placeholder="Explain how the group rule applies. Use 5–400 characters." />
+      </label>
+      {suggest && <p>The author decides whether to send it. A moderator in the new group reviews it next.</p>}
+      <div className="qr-actions">
+        <button className={suggest ? "qr-primary" : "qr-negative"} disabled={reason.trim().length < 5 || (suggest && !target)}>
+          {suggest ? "Send suggestion" : "Decline question"}
+        </button>
+        <button type="button" onClick={() => setForm(null)}>Cancel</button>
+      </div>
+    </form>
+  );
+}
+
+function Question({ draft, mine, board, write }: {
+  draft: Submission; mine: boolean; board: ReviewBoard; write: Write;
+}) {
+  const pending = draft.status === "Pending";
+  const suggested = draft.status === "Suggested";
+  const current = board.groups.find(g => g.id === draft.communityId);
+  return (
+    <article aria-label={draft.title} className="qr-card">
+      <div className="qr-meta">
+        <span>{mine ? draft.communityName : draft.audience === "Public" ? "Public question" : draft.audience + " only"}</span>
+        <span>{statuses[draft.status]}</span>
+      </div>
+      <h3>{draft.title}</h3>
+      <p className="qr-copy">{draft.body}</p>
+      {draft.rule && (mine || draft.rule !== current?.rule) && <p>Rule at submission · {draft.rule}</p>}
+      {draft.reason && <div className="qr-note">
+        <b>{draft.code && labels[draft.code]}{draft.destinationName && " · " + draft.destinationName}</b>
+        <p>{draft.reason}</p>
+      </div>}
+      {pending && !mine && !draft.canRedirect && <p>Restricted questions must stay in their original group.</p>}
+      {pending && !mine && <Decision draft={draft} destinations={board.destinations} write={write} />}
+      {mine && (pending || suggested) && <>
+        {suggested && <p>{draft.destinationName
+          ? "Sending this question to " + draft.destinationName + " lets its moderators review it for their public feed."
+          : "That group is no longer available."}</p>}
+        <div className="qr-actions">
+          {suggested && draft.destinationName && <button type="button" className="qr-primary" onClick={() => void write(draft.id, { action: "Redirect" })}>
+            Send for review <ArrowRight size={16} />
+          </button>}
+          <button type="button" onClick={() => void write(draft.id, { action: "Withdraw" })}>Withdraw</button>
+        </div>
+      </>}
+      {draft.status === "Published" && (draft.questionId ?
+        <Link href={"/q/" + encodeURIComponent(draft.questionId)}>View question <ArrowRight size={16} /></Link> :
+        <p><CircleCheck size={15} /> Posted in the {draft.communityName} practice feed.</p>)}
+    </article>
+  );
+}
+
+const feedback = {
+  Publish: "Published to the group feed. Opening a vote is a separate step.",
+  Suggest: "Suggestion sent. The author decides whether to send it for review.",
+  Decline: "Declined. The author can read your explanation.",
+  Redirect: "Sent to the new group for review.",
+  Withdraw: "Question withdrawn."
+};
+
+export function Moderation({ practice, initialSection }: { practice: boolean; initialSection: string }) {
+  const [role, setRole] = useState<Role>("Moderator");
+  const [board, setBoard] = useState<ReviewBoard | null>(null);
+  const [actor, setActor] = useState("");
+  const [section, setSection] = useState(initialSection);
+  const [signedOut, setSignedOut] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [reload, setReload] = useState(0);
+  const revision = useRef(0);
+
+  useEffect(() => {
+    if (practice) {
+      try {
+        const saved = JSON.parse(sessionStorage.getItem(storageKey) ?? "null") as ReviewBoard | null;
+        setBoard(saved ?? practiceBoard());
+      } catch { setBoard(practiceBoard()); }
+      return;
+    }
+    async function load() {
+      const token = ++revision.current;
+      setBoard(null); setActor(""); setSignedOut(false); setNotice(""); setError(""); setBusy(false);
+      try {
+        const { user } = await request<{ user: { id: string } }>("/auth/session");
+        const data = await request<ReviewBoard>("/question-reviews?userId=" + encodeURIComponent(user.id));
+        if (token === revision.current) { setActor(user.id); setBoard(data); }
+      } catch (e) {
+        if (token !== revision.current) return;
+        if (e instanceof Error && e.message === "SignIn") setSignedOut(true);
+        else setError("Could not load your reviews. Try refreshing.");
+      }
+    }
+    const authChanged = () => {
+      if (localStorage.getItem("pc.activeUserId")) return void load();
+      // Log out immediately. An outstanding request may still carry an old cookie.
+      revision.current++;
+      setBoard(null); setActor(""); setSignedOut(true); setBusy(false); setError(""); setNotice("");
+    };
+    const sync = (e: StorageEvent) => {
+      if (!e.key || e.key === "pc.authToken" || e.key === "pc.activeUserId") authChanged();
+    };
+    void load();
+    window.addEventListener("pc-auth-changed", authChanged);
+    window.addEventListener("storage", sync);
+    return () => {
+      revision.current++;
+      window.removeEventListener("pc-auth-changed", authChanged);
+      window.removeEventListener("storage", sync);
+    };
+  }, [practice, reload]);
+
+  function setPractice(data: ReviewBoard) {
+    setBoard(data);
+    try { sessionStorage.setItem(storageKey, JSON.stringify(data)); }
+    catch { setError("Session storage is unavailable. Practice changes will only last on this page."); }
+  }
+
+  const write: Write = async (id, change) => {
+    if (!board || busy) return;
+    const token = revision.current;
+    setBusy(true); setNotice(""); setError("");
+    try {
+      if (practice) setPractice(rehearse(board, id, change));
+      else {
+        await request(path(id, change), { actor, ...change });
+        if (token !== revision.current) return;
+        const updated = await request<ReviewBoard>("/question-reviews?userId=" + encodeURIComponent(actor));
+        if (token !== revision.current) return;
+        setBoard(updated);
+      }
+      setNotice("action" in change ? feedback[change.action] :
+        "enabled" in change ? "Group settings saved." : "Question moderators updated.");
+    } catch (e) {
+      if (token !== revision.current) return;
+      if (e instanceof Error && e.message === "SignIn") { setSignedOut(true); setBoard(null); }
+      else setError(e instanceof Error ? e.message + " Refresh before retrying." : "Refresh before retrying.");
+    } finally {
+      if (token === revision.current) setBusy(false);
+    }
+  };
+
+  const groups = (board?.groups ?? []).filter(g => !practice ||
+    (role === "Moderator" ? g.members.some(m => m.id === "guide" && m.moderator) : role === "Owner"));
+  const mine = practice ? role === "Author" : section === "mine" || !groups.length;
+  const group = mine ? undefined : groups.find(g => g.id === section) ?? groups[0];
+  const owns = practice ? role === "Owner" : group?.role === "Owner";
+  const all = board?.submissions ?? [];
+  const rows = all.filter(s => mine ? practice || s.mine : !s.mine && s.communityId === group?.id);
+  const open = rows.filter(s => s.status === "Pending" || (mine && s.status === "Suggested"));
+  const history = rows.filter(s => !open.includes(s));
+  const count = (id: string) => all.filter(s => s.communityId === id && !s.mine && s.status === "Pending").length;
+  const choose = (id: string) => { setSection(id); setError(""); setNotice(""); };
+  const card = (draft: Submission) =>
+    <Question key={draft.id} draft={draft} board={board!} write={write} mine={mine} />;
+
+  return (
+    <div className="qr">
+      <header className="qr-header">
+        <div><h1>Question review</h1><p>Each group decides which questions belong in its feed.</p></div>
+        {practice ? <Link href="/moderation">Leave practice <ArrowRight size={16} /></Link> :
+          <Link href="/moderation?practice=1"><FlaskConical size={17} /> Try a practice review</Link>}
+      </header>
+      {practice && <div className="qr-practice">
+        <div><b><FlaskConical size={16} /> Practice only</b> <span>Fictional questions stay in this tab.</span></div>
+        <label>Practice role
+          <select value={role} onChange={e => { setRole(e.target.value as Role); choose(section); }}>
+            <option value="Moderator">Moderator</option><option value="Author">Author</option><option value="Owner">Owner</option>
+          </select>
+        </label>
+        <button type="button" onClick={() => {
+          choose(""); setRole("Moderator"); setPractice(practiceBoard()); setReload(n => n + 1);
+        }}><RotateCcw size={15} /> Reset</button>
+      </div>}
+      {signedOut ? <div className="qr-empty">
+        <ShieldCheck size={26} /><h2>See your questions and groups</h2>
+        <p>Log in to review submissions or follow a question you sent.</p>
+        <Link href="/login">Log in <ArrowRight size={16} /></Link>
+      </div> : !board && !error && <p role="status">Loading reviews…</p>}
+      {!board && error && <div className="qr-empty"><p role="alert">{error}</p>
+        <button type="button" onClick={() => setReload(n => n + 1)}>Refresh</button></div>}
+      {board && <fieldset className="qr-layout" disabled={busy} aria-busy={busy}>
+        <aside aria-label="Review groups">
+          {groups.length > 0 && <>
+            <h2>Group queues</h2>
+            {groups.map(g => (
+              <button type="button" key={g.id} aria-pressed={g.id === group?.id} onClick={() => choose(g.id)}>
+                {g.name} <span>{count(g.id)}</span>
+              </button>
+            ))}
+          </>}
+          {!practice && <button type="button" aria-pressed={mine} onClick={() => choose("mine")}>
+            My questions <Inbox size={17} />
+          </button>}
+          {practice && <p>{mine ? "Respond here. Switch to Moderator to check the destination queue." :
+            owns ? "Use group settings to appoint moderators and set the rule for each group." :
+            "Switch to Author to answer a suggestion or Owner to change group settings."}</p>}
+        </aside>
+        <section className="qr-list" key={role + section + reload}>
+          <div className="qr-line">
+            <h2>{mine ? "My questions" : group?.name ?? "Review queue"}</h2>
+            {!practice && <button type="button" onClick={() => setReload(n => n + 1)}><RefreshCw size={15} /> Refresh</button>}
+          </div>
+          {group && <div className="qr-rule">
+            <b><ScrollText size={16} /> {group.enabled ? "Group rule" : "New questions skip review"}</b>
+            {group.rule && <p>{group.rule}</p>}
+            {owns && <Settings key={group.id + group.rule + group.enabled} group={group} write={write} />}
+          </div>}
+          {error && <p className="qr-error" role="alert">{error}</p>}
+          {notice && <p className="qr-success" role="status">{notice}</p>}
+          {open.length ? open.map(card) : <div className="qr-empty">
+            <CircleCheck size={23} /><b>{mine ? "No questions waiting for review" : "No questions waiting here"}</b>
+            {!practice && mine && <Link href="/feed">Go to Questions <ArrowRight size={16} /></Link>}
+          </div>}
+          {history.length > 0 && <details className="qr-history" open={mine || !open.length}>
+            <summary>{mine ? "Decisions" : "Review history"} ({history.length})</summary>
+            {history.map(card)}
+          </details>}
+        </section>
+      </fieldset>}
+    </div>
+  );
+}

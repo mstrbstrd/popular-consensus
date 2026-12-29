@@ -86,6 +86,7 @@ type Community = {
   questionCount: number;
   isMember: boolean;
   activeUserRole?: "Owner" | "Moderator" | "Member" | null;
+  reviewPolicy?: { enabled: boolean; rule: string } | null;
 };
 
 type DiscoveryCommunity = {
@@ -1875,13 +1876,17 @@ export function FeedPageClient({ questionId, liveFeed = false }: { questionId?: 
             : `Answered by ${composeCommunity.name} members who chose to take part`,
         credentialSchemaId: composeCommunity.credentialSchemaId
       };
-      const created = await apiCall<{ question: Question; stakedPc: number }>("/questions", {
+      const created = await apiCall<{ question: Question } | { submission: { id: string } }>("/questions", {
         method: "POST",
         body: JSON.stringify(payload)
       });
       setQuestionDraft(emptyQuestion);
-      setSelectedQuestionId(created.question.id);
       setComposeOpen(false);
+      if ("submission" in created) {
+        router.push("/moderation?mine=1");
+        return;
+      }
+      setSelectedQuestionId(created.question.id);
       data.setMessage("Question asked and sent for review.");
       await data.refresh(data.activeUser.id, composeCommunity.id);
       setFeedScope(composeCommunity.kind === "Profile" ? "profile" : "community");
@@ -2301,6 +2306,13 @@ export function FeedPageClient({ questionId, liveFeed = false }: { questionId?: 
                   ))}
                 </select>
               </label>
+              {composeCommunity?.reviewPolicy?.enabled && (
+                <div className="review-rule">
+                  <b>Moderators review questions before posting</b>
+                  <p>{composeCommunity.reviewPolicy.rule}</p>
+                  <small>Check My questions for feedback. Voting stays closed until a separate review.</small>
+                </div>
+              )}
               <label className="field-label">
                 Who can see it?
                 <select
@@ -2367,7 +2379,7 @@ export function FeedPageClient({ questionId, liveFeed = false }: { questionId?: 
                 />
               </details>
               <button className="wide-action" disabled={!canPost || pending} title={canPost ? undefined : "Check your membership, destination and audience before asking."}>
-                <IconLabel icon={Send}>Ask question</IconLabel>
+                <IconLabel icon={Send}>{composeCommunity?.reviewPolicy?.enabled ? "Send for review" : "Ask question"}</IconLabel>
               </button>
             </form>
           )}
@@ -3267,6 +3279,7 @@ export function AccountPageClient() {
           <p className="eyebrow">Popular Consensus</p>
           <h1>{siteCopy.nav.account}</h1>
           <p className="muted">Update your profile, communities, and questions.</p>
+          <Link className="review-entry" href="/moderation"><ShieldCheck size={17}/> Question review</Link>
         </div>
       </section>
       <div className="account-hero">
@@ -3434,6 +3447,11 @@ export function AccountPageClient() {
                 <small>
                   {communityPathLabel(community)} · {community.memberCount} members · {community.questionCount} questions · {community.visibility}
                 </small>
+                {community.activeUserRole && ["Owner", "Moderator"].includes(community.activeUserRole) && (
+                  <Link className="review-entry" href={"/moderation?group=" + encodeURIComponent(community.id)}>
+                    <ShieldCheck size={16}/> {community.activeUserRole === "Owner" ? "Review settings and queue" : "Review questions"}
+                  </Link>
+                )}
               </article>
             ))}
             {!joinedCommunities.length ? (

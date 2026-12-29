@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { BookOpen, Check, ChevronDown, ChevronUp, MessageCircle, Pizza, Radio, Square, Vote, Wrench } from "lucide-react";
+import Link from "next/link";
+import { BookOpen, Check, ChevronDown, ChevronUp, MessageCircle, Pizza, Radio, ShieldCheck, Square, Vote, Wrench } from "lucide-react";
 import { memberName, topics } from "../src/fictional-feed";
 import type { FeedEvent, FeedRun, FeedState } from "../src/feed-types";
 import "./feed-simulation.css";
@@ -118,6 +119,7 @@ export function FeedControls({ demo }: { demo: Demo }) {
       <div className="feed-sim-row">
         <h1>Questions</h1>
         <div className="feed-sim-actions">
+          <Link className="review-entry" href="/moderation"><ShieldCheck size={16} /> Question review</Link>
           {enabled && (!visible && busy ?
             <button type="button" onClick={demo.show}><Radio size={16} /> Show live feed</button> :
             <>

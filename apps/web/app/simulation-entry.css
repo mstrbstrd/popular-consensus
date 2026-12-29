@@ -1,3 +1,24 @@
+.review-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  margin-right: 6px;
+  color: var(--cyan-ink);
+  font-size: 14px;
+  font-weight: 750;
+  text-decoration: none;
+}
+.review-entry:hover { text-decoration: underline; }
+.review-rule {
+  background: #eef8fd;
+  border-radius: 12px;
+  padding: 10px 14px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.review-rule p { margin-bottom: 0; }
+
 .home-entry-actions,
 .testing-simulations {
   display: flex;

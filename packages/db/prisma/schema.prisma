@@ -183,6 +183,9 @@ model Community {
   forks                 CommunityFork[]
   follows               CommunityFollow[]
   registryPolicy        CommunityRegistryPolicy?
+  reviewPolicy          QuestionReviewPolicy?
+  questionModerators    QuestionModerator[]
+  submissions           QuestionSubmission[]
   childProposals        CommunityChildProposal[] @relation("CommunityChildProposalParent")
   frontendConfig        CommunityFrontendConfig?
   governanceParameterSets GovernanceParameterSet[]
@@ -288,6 +291,49 @@ model CommunityChildProposalVote {
 
   @@unique([proposalId, voterId])
   @@index([proposalId, vote])
+}
+
+// Editorial review takes place before a protocol question, poll or bond exists.
+model QuestionReviewPolicy {
+  communityId String    @id
+  enabled     Boolean
+  rule        String
+  updatedBy   String
+  updatedAt   DateTime  @updatedAt
+  community   Community @relation(fields: [communityId], references: [id])
+}
+
+// This assignment never changes CommunityMember.role or gives poll powers.
+model QuestionModerator {
+  communityId String
+  userId      String
+  assignedBy  String
+  assignedAt  DateTime  @default(now())
+  community   Community @relation(fields: [communityId], references: [id])
+
+  @@id([communityId, userId])
+}
+
+model QuestionSubmission {
+  id             String   @id
+  communityId    String
+  authorId       String
+  draft          Json
+  rule           String
+  status         String   @default("Pending")
+  createdAt      DateTime @default(now())
+  decidedAt      DateTime?
+  decidedBy      String?
+  reason         String?
+  code           String?
+  destinationId  String?
+  respondedAt    DateTime?
+  sourceId       String?  @unique
+  questionId     String?  @unique
+  community      Community @relation(fields: [communityId], references: [id])
+
+  @@index([authorId, createdAt])
+  @@index([communityId, status, createdAt])
 }
 
 model Question {

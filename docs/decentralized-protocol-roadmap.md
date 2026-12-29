@@ -132,6 +132,17 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 
 ## Current Focus
 
+### 29 December · Group moderation before posting
+
+- [x] Let owners opt in to [question review](question-review.md), set a public rule and appoint direct members without granting wider poll powers.
+- [x] Keep unpublished drafts out of the feed. Require feedback on declines and suggestions. Exclude authors from decisions on their own questions.
+- [x] Move a public draft only with author consent and a fresh destination review. Keep restricted submissions in their group and existing polls unchanged.
+- [x] Provide a practice queue for all three roles, plus database and browser checks for consent, group boundaries and duplicate decisions.
+
+**Before a pilot** agree on how authors can appeal a decline, how long to keep
+private drafts and feedback, and when later edits need a new review. The
+current queue covers initial publication. Voting and tally review are separate.
+
 ### 29 December · Live participation in Questions
 
 - [x] Show simulated polls alongside saved questions in the [live feed](resilience.md#live-votes-and-comments). Display named votes and comments only after successful API actions in a disposable local database.

@@ -1,0 +1,55 @@
+# Question review
+
+A group can ask a person to review new questions before they appear in its
+feed. Groups start with this setting off. A library might limit posts to
+decisions about its services, while a picnic club welcomes playful polls.
+
+## Try it locally
+
+Open [the practice queue](http://127.0.0.1:3000/moderation?practice=1).
+Choose **Suggest another group** for the ducks' library cards, select
+**Picnic Club** and explain why it fits. Switch **Practice role** to
+**Author**, then choose **Send for review**. Switch back to **Moderator**
+and open **Picnic Club** to publish or decline. Choose **Owner** to change
+the rule and manage reviewers. Reset restores the examples. Practice uses
+this tab's session storage and sends no decisions to the server.
+
+## Use it in your group
+
+1. Sign in and choose **Question review** from [Questions](http://127.0.0.1:3000/feed).
+   Owners can also open this from their account's communities.
+2. Under **Group settings**, enable review and write a public rule. Authors
+   see the rule when composing. Each queued draft retains the rule it was
+   submitted under. Disabling review changes future submissions only.
+3. Appoint or remove an active direct member as a question moderator. The
+   appointment applies only in this group. It grants no power to open a poll,
+   change governance or manage other moderators. Existing group owners and
+   moderators can review, too. An author always needs another reviewer.
+4. To decline or suggest a different group, select a reason and give the
+   author a specific explanation. They can follow up in **My questions**.
+   Authors can withdraw pending questions or decline a move by withdrawing.
+   A withdrawal removes the draft from reviewers' lists.
+5. Only public submissions in public groups can move. The author decides
+   whether to send the draft to another active public group. The destination
+   must have a reviewer other than that author. It receives a new submission
+   under its own rule, even if its usual screening is off. Feedback from the
+   first group stays behind. The new group must approve before posting.
+
+## What changes when a moderator publishes
+
+A pending submission is separate from questions, polls, comments, votes,
+protocol events and bonds. An approval creates the ordinary submitted
+question in the author's name with the destination's applicable settings.
+The same transaction records the decision, preventing duplicate publication.
+The normal challenge, amendment and poll-opening rules still apply. A
+moderator cannot use this queue to move an open poll or change a result.
+
+The local database stores draft text, reviewer, timestamps, reasons and
+handoff references. The author can see their submissions. Current reviewers
+see pending work in their group and their own prior decisions. There is no
+independent appeal service for these editorial decisions yet. Discuss
+retention, appeals and review of later edits before a real pilot.
+
+The launcher uses a development API that supports fictional accounts without
+credentials. Use fictional data. Registered accounts need a valid session
+for review. The separate practice role selector does not grant account access.
