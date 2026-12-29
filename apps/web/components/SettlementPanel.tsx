@@ -11,6 +11,7 @@ export type ReviewChallenge = {
   appealClosesAt?: string | null;
   appealPending?: boolean;
   escalationAt?: string | null;
+  councilAt?: string | null;
   settledAt?: string | null;
   finalRuling?: string | null;
 };
@@ -28,6 +29,7 @@ export function SettlementPanel({ challenge, result, canSettle, pending, onSettl
 }) {
   const closed = useDemoDeadline(challenge?.appealClosesAt ?? undefined);
   const escalated = useDemoDeadline(challenge?.escalationAt ?? undefined);
+  const councilDue = useDemoDeadline(challenge?.councilAt ?? undefined);
   if (!challenge?.appealClosesAt || challenge.settledAt) return null;
   const label = result ? "result" : "question";
   const ready = closed && !challenge.appealPending;
@@ -40,7 +42,14 @@ export function SettlementPanel({ challenge, result, canSettle, pending, onSettl
     {challenge.appealPending && challenge.escalationAt && <p>
       No eligible primary jurors remain. The reserve escalation deadline {escalated ? "passed" : "is"} at{" "}
       <time dateTime={challenge.escalationAt}>{new Date(challenge.escalationAt).toLocaleString()}</time>.
-      {" "}Only reserves appointed before the challenge can serve. If none qualify, funds stay locked.
+      {!challenge.councilAt && " Only reserves appointed before the challenge can serve. If none qualify, funds stay locked."}
+    </p>}
+    {challenge.appealPending && challenge.councilAt && <p>
+      The cross-community council deadline {councilDue ? "passed" : "is"} at{" "}
+      <time dateTime={challenge.councilAt}>{new Date(challenge.councilAt).toLocaleString()}</time>.
+      {councilDue
+        ? " Reserve authority has expired. An eligible outside delegate must decide this appeal before settlement."
+        : " If the reserves withdraw or miss this deadline, a curator can then refer the appeal to an outside delegate."}
     </p>}
     {canSettle && <button type="button" onClick={onSettle} disabled={!ready || pending}>
       Settle {label} bonds

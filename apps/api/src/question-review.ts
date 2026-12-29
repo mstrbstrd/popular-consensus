@@ -18,6 +18,7 @@ const actorId = z.string().min(1);
 const setting = z.object({ actor: actorId, enabled: z.boolean(), rule: z.string().trim().max(280) })
   .strict().refine(s => !s.enabled || s.rule.length > 0);
 const assignment = z.object({ actor: actorId, userId: actorId, grant: z.boolean() }).strict();
+const councilAgreement = z.object({ actor: actorId, homeCommunityId: actorId, grant: z.boolean() }).strict();
 const feedback = {
   actor: actorId, reason: z.string().trim().min(5).max(400), code: z.enum(["Unserious", "OffTopic", "Other"])
 };
@@ -84,6 +85,47 @@ function publicSubmission(row: QuestionSubmission, name: string, visibility: str
 }
 
 export function registerQuestionReview(app: FastifyInstance, hooks: Hooks) {
+  // Only public, independently owned groups can supply an outside council.
+  // Check each person again when referring a specific appeal.
+  function councilOptions(communityId: string, owner: string): Prisma.CommunityWhereInput {
+    return {
+      ...publicGroup, id: { not: communityId }, createdBy: { not: owner },
+      emergencySuspensions: { none: { status: "Active" } },
+      memberships: {
+        none: { role: "Owner", status: "Active", userId: owner },
+        some: { status: "Active", appealJuror: { is: { role: "Council" } } }
+      }
+    };
+  }
+
+  app.post("/communities/:id/appeal-council", (request, reply) => withReviewErrors(reply, async () => {
+    const parsed = councilAgreement.safeParse(request.body);
+    requireState(parsed.success, 400, "Give a group owner, a council's home group and a grant or revocation.");
+    const { actor, homeCommunityId, grant } = parsed.data;
+    if (!await hooks.actor(request, reply, actor)) return;
+    const { id: communityId } = request.params as { id: string };
+    await prisma.$transaction(async tx => {
+      const target = await lockGroup(tx, communityId);
+      await authorize(tx, communityId, actor, true);
+      const key = { communityId, homeCommunityId };
+      if (grant) {
+        requireState(target.visibility === "Public" && await tx.community.findFirst({
+          where: { AND: [councilOptions(communityId, actor), { id: homeCommunityId }] }
+        }), 409, "Choose a separate public group with a different owner and standing council members.");
+        await tx.appealCouncilPartner.upsert({
+          where: { communityId_homeCommunityId: key }, create: { ...key, approvedBy: actor, approvedAt: new Date() }, update: {}
+        });
+      } else {
+        await tx.appealCouncilPartner.deleteMany({ where: key });
+        await tx.jurorAssignment.updateMany({
+          where: { councilHomeId: homeCommunityId, status: "Selected", question: { communityId }, challengeAppeal: { status: "Pending" } },
+          data: { status: "Withdrawn" }
+        });
+      }
+    });
+    return { homeCommunityId, grant };
+  }));
+
   // A directory listing alone does not mean anyone can handle a handoff.
   // An inherited membership does not supply a local reviewer either.
   async function destinationsFor(tx: Tx, id?: string, authorId?: string) {
@@ -125,7 +167,7 @@ export function registerQuestionReview(app: FastifyInstance, hooks: Hooks) {
         ...group, OR: [{ questionModerators: { some: { userId: viewer } } },
           { memberships: { some: { userId: viewer, role: { in: ["Moderator", "Owner"] } } } }]
       } } }] },
-      select: { role: true, community: { select: { id: true, name: true, reviewPolicy: policy } } }
+      select: { role: true, community: { select: { id: true, name: true, visibility: true, reviewPolicy: policy } } }
     });
     const groups = await Promise.all(assignments.map(async ({ role, community }) => {
       const { id, name, reviewPolicy } = community;
@@ -145,7 +187,14 @@ export function registerQuestionReview(app: FastifyInstance, hooks: Hooks) {
         .map(({ user, appealJuror }) => ({
           ...user, moderator: assigned.has(user.id), appealJuror: !!appealJuror, appealJurorRole: appealJuror?.role ?? null
         }));
-      return { id, name, role: owner ? "Owner" : "Moderator", members,
+      const councilPartners = owner && community.visibility === "Public" ? (await prisma.community.findMany({
+        where: { ...publicGroup, OR: [
+          councilOptions(id, viewer), { councilReferrals: { some: { communityId: id } } }
+        ] },
+        select: { id: true, name: true, councilReferrals: { where: { communityId: id }, select: { communityId: true } } },
+        orderBy: [{ name: "asc" }, { id: "asc" }]
+      })).map(({ id, name, councilReferrals }) => ({ id, name, enabled: councilReferrals.length > 0 })) : undefined;
+      return { id, name, role: owner ? "Owner" : "Moderator", members, councilPartners,
         enabled: reviewPolicy?.enabled ?? false, rule: reviewPolicy?.rule ?? "" };
     }));
     const destinations = (await destinationsFor(prisma)).map(({ id, name }) => ({ id, name }));

@@ -60,7 +60,9 @@ export async function publicProfileBadges(
     const group = { id: community.id, name: community.name };
     if (role === "Owner") evidence.push({ kind: "Admin", group });
     else if (role === "Moderator" || community.questionModerators.length) evidence.push({ kind: "Moderator", group });
-    if (appealJuror) evidence.push({ kind: appealJuror.role === "Reserve" ? "ReserveJuror" : "AppealJuror", group });
+    if (appealJuror) evidence.push({
+      kind: appealJuror.role === "Council" ? "CouncilJuror" : appealJuror.role === "Reserve" ? "ReserveJuror" : "AppealJuror", group
+    });
   }
   for (const poll of polls) evidence.push({ kind: "PollAuthor", at: poll.opensAt.getTime() });
   // A flaw in a tally is never attributed to the person who asked the question.

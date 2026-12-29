@@ -3,6 +3,7 @@
 import { readSubmission, submissionRequest, type DemoSubmissionStatus } from "./demo-submission";
 import { DemoBallot, DemoVoteNotice, resultActionError, resultActionHint, useDemoDeadline } from "./DemoBallot";
 import { HelpRequest } from "./HelpRequest";
+import { PollFunding } from "./PollFunding";
 import { SettlementPanel, type ReviewChallenge, awaitingSettlement } from "./SettlementPanel";
 import { FeedActivity, FeedControls, FeedPosts, useFeedSimulation } from "./FeedSimulation";
 import "./profile-reputation.css";
@@ -157,6 +158,7 @@ type ChildProposal = {
 
 type Question = {
   id: string;
+  funding?: { goalPc: number; committedPc: number; status: "Open" | "Funded" | "Expired" };
   title: string;
   status: string;
   version: number;
@@ -835,10 +837,20 @@ function PostCard({
   );
 
   if (href) {
-    return (
+    const post = (
       <Link className={`post feed-post${active ? " active" : ""}`} href={href} title={`Community: ${communityPathLabel(question.community)}`}>
         {content}
       </Link>
+    );
+    const goal = question.funding;
+    if (!goal || goal.status === "Expired") return post;
+    return (
+      <div className="fund-post">
+        {post}
+        <Link className="fund-link" href={href + "#funding"}>
+          <IconLabel icon={CircleDollarSign}>{goal.status === "Funded" ? "Funded" : "Pledge"} · {goal.committedPc} of {goal.goalPc} PC</IconLabel>
+        </Link>
+      </div>
     );
   }
 
@@ -2413,6 +2425,9 @@ export function FeedPageClient({ questionId, liveFeed = false }: { questionId?: 
               />
               <details className="compose-advanced">
                 <summary>More options</summary>
+                {!membersOnly && questionDraft.audience === "Public" && (
+                  <small>Want to crowdfund? Once voting opens, choose <b>Add a funding goal</b> below the ballot. Pledges use demo credits.</small>
+                )}
                 <label className="field-label">
                   How should results count?
                   <select
@@ -2543,6 +2558,11 @@ export function FeedPageClient({ questionId, liveFeed = false }: { questionId?: 
             />
           )}
         </section>
+
+        {selectedQuestion.poll && selectedQuestion.poll.status !== "Configured" && selectedQuestion.audience === "Public" && (
+          <PollFunding key={`${selectedQuestion.poll.id}:${selectedQuestion.poll.status}:${data.activeUser?.id}`}
+            actor={data.activeUser?.id} pollId={selectedQuestion.poll.id} closesAt={selectedQuestion.closesAt} apiCall={apiCall} />
+        )}
 
         <section className="panel thread-panel">
           <div className="rail-heading">

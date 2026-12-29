@@ -122,6 +122,9 @@
 .qr-roster { margin: 12px 0 6px; }
 .qr-jurors .qr-member { padding: 12px 0; margin-top: 8px; border-top: 1px solid #d4e3ec; }
 .qr-jurors .qr-member b { flex-wrap: wrap; }
+.qr-appointments { min-width: 0; }
+.qr-settings .qr-partner { grid-template-columns: minmax(0,1fr) auto; align-items: end; }
+.qr-partner select { width: 100%; }
 .qr-jurors .qr-member span, .qr-roster span {
   padding: 4px 9px;
   background: #e6f7fe;
@@ -157,4 +160,5 @@
   .qr-actions { gap: 9px; }
   .qr-actions button { font-size: 13px; padding-inline: 11px; }
   .qr-appointments button { font-size: 13px; padding-inline: 10px; }
+  .qr-settings .qr-partner { grid-template-columns: minmax(0,1fr); }
 }

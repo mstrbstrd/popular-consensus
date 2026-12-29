@@ -1,8 +1,10 @@
 import { JuryTimeline, useSecondsLeft } from "./JuryTimeline";
 import { ArrowRight, ArrowUpRight, CheckCircle2, Download, LockKeyhole, ShieldCheck, Wallet } from "lucide-react";
-import { appealWindowSeconds, cases, cast, openingPc, reserveEscalationSeconds, reviewGroups, type CaseStep } from "../src/feed-cast";
+import { appealWindowSeconds, cases, cast, councilEscalationSeconds, openingPc, reserveEscalationSeconds, reviewGroups, type CaseStep } from "../src/feed-cast";
 import { balances } from "../src/civic-feed";
 import { liveProfileBadges } from "../src/live-profile-badges";
+import { campaigns, type FundingEvent } from "../src/feed-funding";
+import { topics } from "../src/fictional-feed";
 import type { CivicEvent } from "../src/feed-types";
 import "./feed-settlement.css";
 
@@ -39,15 +41,23 @@ export function Receipt({ event, events }: { event: CivicEvent; events: CivicEve
   </details>;
 }
 
-function saveRecord(events: CivicEvent[], status: string) {
+function saveRecord(events: CivicEvent[], status: string, funding: FundingEvent[]) {
   const directory = events[0].directory!;
   const record = {
     scope: "Local simulation on a disposable test chain.",
     status, unit: "PC", initialPerPerson: openingPc, chainId: directory.chainId, token: directory.tokenAddress,
     treasury: directory.treasuryAddress,
     escrows: reviewGroups.map((g, i) => ({ name: g.name, address: directory.escrowAddresses[i],
-      primaryJurors: g.primaryJurors, reserveJurors: g.reserveJurors })),
-    appealWindowSeconds, reserveEscalationSeconds,
+      primaryJurors: g.primaryJurors, reserveJurors: g.reserveJurors, councilHome: g.councilHome, councilJurors: g.councilJurors })),
+    appealWindowSeconds, reserveEscalationSeconds, councilEscalationSeconds,
+    crowdfunding: {
+      scope: "Separate local demo ledger. Public campaign totals only.",
+      goals: campaigns.map(({ topic, goalPc, purpose }) => ({
+        question: topics[topic].title, goalPc, purpose, history: funding.filter(e => e.topic === topic)
+          .map(e => ({ time: new Date(e.ts).toISOString(), status: e.status, backers: e.backers,
+            committedPc: e.committedPc, collectedPc: e.collectedPc }))
+      }))
+    },
     actors: cast.map((person, i) => ({ name: person.name, role: person.role, address: directory.addresses[i],
       badges: liveProfileBadges(events, i) })),
     events: events.map(e => ({
@@ -56,6 +66,9 @@ function saveRecord(events: CivicEvent[], status: string) {
       assignedJuror: step(e).juror,
       escalatesAt: e.escalatesAt && new Date(e.escalatesAt).toISOString(),
       escalatedAt: e.escalatedAt && new Date(e.escalatedAt).toISOString(),
+      councilAt: e.councilAt && new Date(e.councilAt).toISOString(),
+      councilAssignedAt: e.councilAssignedAt && new Date(e.councilAssignedAt).toISOString(),
+      timedOutJuror: e.timedOutJuror,
       settledAt: e.settledAt && new Date(e.settledAt).toISOString(),
       actor: cast[step(e).actor].name, action: step(e).op, details: step(e).detail,
       artifact: e.evidence, ...e.wallet, reputation: e.reputation, questionBonds: e.bonds
@@ -69,7 +82,7 @@ function saveRecord(events: CivicEvent[], status: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function Wallets({ events, show, choose, status }: View & { status: string }) {
+export function Wallets({ events, show, choose, status, funding }: View & { status: string; funding: FundingEvent[] }) {
   const directory = events[0]?.directory;
   const wallet = events.at(-1)?.wallet;
   if (!wallet || !directory) return <p>Wallet balances appear after the local funding check.</p>;
@@ -81,7 +94,7 @@ export function Wallets({ events, show, choose, status }: View & { status: strin
   return <>
     <div className="trial-title">
       <h2>Funded test wallets</h2>
-      <button type="button" onClick={() => saveRecord(events, status)}><Download size={15} /> Save record</button>
+      <button type="button" onClick={() => saveRecord(events, status, funding)}><Download size={15} /> Save record</button>
     </div>
     <div className="trial-funding">
       <b><Wallet size={17} />{format(total)} in wallets</b>
@@ -158,14 +171,15 @@ export function EscrowStatus({ events, caseId, live }: { events: CivicEvent[]; c
   </div>;
 }
 
-export function Appeals({ events, show, choose, live }: View & { live: boolean }) {
-  const rulings = events.filter(e => e.appealClosesAt);
+export function Appeals({ events, show, choose, live, highlight }: View & { live: boolean; highlight?: number }) {
+  const rank = (e: CivicEvent) => e.caseId === highlight ? 0 : events.some(x => x.caseId === e.caseId && step(x).op === "BondedAppeal") ? 1 : 2;
+  const rulings = events.filter(e => e.appealClosesAt).sort((a, b) => rank(a) - rank(b));
   return <>
     <h2>Appeals and escrow</h2>
-    <p className="civic-note">Each first ruling starts a {appealWindowSeconds}-second window in this simulation. Payouts wait for both the deadline and a decision on any appeal. Only the final outcome pays.</p>
+    <p className="civic-note">Each first ruling starts a {appealWindowSeconds}-second window in this simulation. Payouts wait for both the deadline and a decision on any appeal. The council can step in {councilEscalationSeconds}s after the first reserve assignment.</p>
     {!rulings.length && <div className="trial-recent">
       <b>Waiting for the first registry ruling</b>
-      <p>Watch the water station appeal about a minute into this run. The Park Council has two primary jurors and two reserves.</p>
+      <p>Watch the water station and costume swap appeals about a minute in. One group runs out of reserves. The other gets no reply.</p>
     </div>}
     {rulings.map(original => {
       const { caseId } = original;

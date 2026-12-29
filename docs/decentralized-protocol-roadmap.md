@@ -132,16 +132,24 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 
 ## Current Focus
 
+### 29 December · Cross-community appeals council and poll crowdfunding
+
+- [x] Allow public groups with different owners to agree on outside review. The partner nominates delegates and the referring group accepts that partner before a challenge. A delegate must be independent of the referring group and the dispute. Verify eligibility again before ruling.
+- [x] Start a separate council deadline at the first reserve assignment. If no local reserves qualify, measure the delay from reserve eligibility. Keep the same deadline through further withdrawals. Distinguish signed withdrawals, lost eligibility and silence in the evidence. Keep deposits locked until settlement.
+- [x] Show [both council referrals](resilience.md#live-votes-and-comments) alongside voting. The park reserves withdraw. The festival reserve times out. Library Circle’s first eligible delegate clears conflicts in each case, upholds one ruling and overturns the other. The two case histories, clocks, receipts and public badges survive a page reload.
+- [x] Let a signed-in author add [one optional goal](poll-funding.md) to an open public poll. Reserve each authorized pledge against the backer’s available demo balance. Collect once for the author when the goal is reached. Release reservations on cancellation or an unmet deadline. Keep the vote independent.
+- [x] Check and show a 120 PC funded oven and a repair café that closes at 70 of 100 PC. Include aggregate funding history in the saved trial record. Keep these demo balances separate from the test chain for moderation bonds.
+
 ### 29 December · Reserve jury after the last withdrawal
 
 - [x] Let a group owner appoint primary and reserve jurors before a challenge. Separate the roles in group settings, public profiles and exported review records. Require a qualified primary before charging a bond.
 - [x] Start one persistent escalation deadline when the last eligible primary steps aside. After the deadline, require the earliest eligible reserve to clear conflicts before deciding. Keep the same appeal, evidence and deposits.
-- [x] Rehearse [two jurors withdrawing](resilience.md#live-votes-and-comments) with signed actions and a live countdown. Verify the 155 PC hold through the handoff and verdict. The reserve who stays on standby receives no service points.
+- [x] Rehearse [two jurors withdrawing](resilience.md#live-votes-and-comments) with signed actions and a live countdown. Verify the 155 PC hold through the handoff and verdict. A reserve who never rules receives no service points.
 
 ### 29 December · Escrow through appeal and community badges
 
 - [x] Hold disputed bonds and outcome rewards through the appeal window and every timely appeal. Record the terms at the first ruling and settle the final outcome once. Apply the rule to the API’s question and result challenges and to the live simulation’s funded question escrows.
-- [x] Show [three settlement paths](resilience.md#live-votes-and-comments) beside live voting. The quiet hour goes unappealed. The water station waits for a late verdict. The costume swap wins an early reversal and waits for the deadline. Include deadlines, settlement times, receipts and earned badges in the run record.
+- [x] Show [three settlement paths](resilience.md#live-votes-and-comments) beside live voting. The quiet hour goes unappealed. The water station waits for a late verdict. The original costume swap trial demonstrated an early reversal. The council trial now exercises a later reversal after a silent reserve. Include deadlines, settlement times, receipts and earned badges in the run record.
 - [x] Show public group roles and [evidence for badges](question-review.md#community-badges) on profiles. Record achievements as cases settle, expire group conduct findings after 90 days and exclude private participation, unresolved claims and reversed findings.
 - [x] Let a curator request settlement in the app. Block early opening or finalization. Keep already paid legacy challenges closed and preserve the original terms for new rulings.
 
@@ -160,7 +168,8 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 
 **Next decisions for a pilot**
 
-- [ ] Define a remedy if the preappointed reserve jury also runs out or the curator is offline. Funds remain locked while a case is unresolved. Decide what to do if a selected juror stops responding without formally withdrawing.
+- [ ] Decide whether pilot groups require a multi-member council vote. The current council hears each case through one eligible outside delegate. Define recovery if a primary goes silent, the council cannot act or the curator is offline. Escrow remains locked without a decision.
+- [ ] Before using anything of monetary value, agree on funding recipients, dispute and refund rules, custody, and whether any campaigns should require a passing vote in addition to reaching the goal. The local trial only transfers demo credits.
 - [ ] Review badge thresholds, correction requests and conduct expiry with pilot groups. Evaluate whether two completed appeals are enough evidence for the reviewer milestone.
 - [ ] Establish separately controlled jurors and custody. Define a fallback for a missing editorial reviewer and earlier appeals without a roster.
 - [ ] Validate other governance settings and design recovery from partial API and chain failures. Funded transfers currently run only on the disposable simulation chain. A mismatch stops the trial and discards its state.

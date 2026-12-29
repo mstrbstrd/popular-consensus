@@ -139,7 +139,7 @@ test("a cleared question flag holds voting until a guide settles after the appea
   await expect(page.getByText("Question checked. Voting is open.")).toBeVisible();
 });
 
-test("a timely appeal holds the question bonds even after the window closes", async ({ page, request }) => {
+test("a timely appeal keeps bonds locked through the reserve and outside council deadlines", async ({ page, request }) => {
   await resetPracticeData(request);
   const origin = "http://127.0.0.1:4001";
   const group = origin + "/communities/community-vancouver";
@@ -152,6 +152,26 @@ test("a timely appeal holds the question bonds even after the window closes", as
   expect((await request.post(group + "/join", { data: { userId } })).ok()).toBe(true);
   expect((await request.post(group + "/appeal-jurors", {
     data: { actor: "demo-proposer", userId, grant: true, role: "Reserve" }
+  })).ok()).toBe(true);
+  const addUser = async (username: string, displayName: string) => {
+    const response = await request.post(origin + "/users", { data: { username, displayName } });
+    expect(response.ok()).toBe(true);
+    return (await response.json()).user.id as string;
+  };
+  const actor = await addUser("library_owner", "Alma Grant");
+  const delegate = await addUser("library_delegate", "Eli Tran");
+  const created = await request.post(origin + "/communities", { data: {
+    creatorId: actor, slug: "library-circle", name: "Library Circle", description: "Independent public appeals."
+  } });
+  expect(created.ok()).toBe(true);
+  const homeCommunityId = (await created.json()).community.id;
+  const library = origin + "/communities/" + homeCommunityId;
+  expect((await request.post(library + "/join", { data: { userId: delegate } })).ok()).toBe(true);
+  expect((await request.post(library + "/appeal-jurors", {
+    data: { actor, userId: delegate, grant: true, role: "Council" }
+  })).ok()).toBe(true);
+  expect((await request.post(group + "/appeal-council", {
+    data: { actor: "demo-proposer", homeCommunityId, grant: true }
   })).ok()).toBe(true);
   const base = origin + "/questions/question-geese-demo/challenges";
   const posted = await request.post(base, { data: { challenger: "demo-challenger" } });
@@ -182,7 +202,20 @@ test("a timely appeal holds the question bonds even after the window closes", as
   await switchAccount(page, "Demo Curator");
   await expect(page.getByText(/Appeals closed at/)).toBeVisible();
   await expect(page.getByText(/The reserve escalation deadline passed at/)).toBeVisible();
-  expect((await nominate(userId)).ok()).toBe(true);
+  const firstReserve = await nominate(userId);
+  expect(firstReserve.ok()).toBe(true);
+  const { councilAt } = await firstReserve.json();
+  expect(Date.parse(councilAt)).toBeGreaterThan(Date.now());
+  await page.reload();
+  const council = page.getByText(/The cross-community council deadline/);
+  await expect(council.locator("time")).toHaveAttribute("datetime", councilAt);
+  await expect(council).toContainText("is at");
+  await expect(council).toContainText("Reserve authority has expired");
+  const referral = await nominate(delegate);
+  expect(referral.ok()).toBe(true);
+  expect((await referral.json()).assignment.jurorId).toBe(delegate);
+  await page.reload();
+  await expect(council).toContainText("outside delegate");
   await expect(page.getByRole("button", { name: "Settle question bonds" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Open voting" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Flag question" })).toBeDisabled();

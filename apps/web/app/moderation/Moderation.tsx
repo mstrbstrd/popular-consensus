@@ -12,7 +12,8 @@ type Change =
   | { action: "Appeal" | "Uphold" | "Reopen"; reason: string }
   | { action: "Decline" | "Suggest"; reason: string; code: NonNullable<Submission["code"]>; destinationId?: string }
   | { enabled: boolean; rule: string }
-  | { userId: string; grant: boolean; position: "moderator" | "appealJuror" | "reserveJuror" };
+  | { homeCommunityId: string; grant: boolean }
+  | { userId: string; grant: boolean; position: "moderator" | "appealJuror" | "reserveJuror" | "councilJuror" };
 type Write = (id: string, change: Change) => Promise<void>;
 
 const storageKey = "pc.question-review.practice.1";
@@ -99,7 +100,7 @@ function rehearse(board: ReviewBoard, id: string, change: Change, role: Role) {
   } else {
     const group = next.groups.find(g => g.id === id)!;
     if ("enabled" in change) Object.assign(group, change);
-    else if (change.position === "moderator") group.members.find(m => m.id === change.userId)!.moderator = change.grant;
+    else if ("userId" in change && change.position === "moderator") group.members.find(m => m.id === change.userId)!.moderator = change.grant;
   }
   return next;
 }
@@ -126,45 +127,87 @@ function path(id: string, change: Change) {
   }
   const group = "/communities/" + encodeURIComponent(id);
   if ("enabled" in change) return group + "/question-review";
+  if ("homeCommunityId" in change) return group + "/appeal-council";
   return group + (change.position === "moderator" ? "/question-moderators" : "/appeal-jurors");
 }
 
 function AppealRoster({ group, write }: { group: ReviewGroup; write: Write }) {
   const candidates = group.members.filter(member => typeof member.appealJuror === "boolean");
   if (!candidates.length && group.members.length) return null;
-  const primary = candidates.filter(m => m.appealJuror && m.appealJurorRole !== "Reserve").length;
+  const primary = candidates.filter(m => m.appealJuror && (m.appealJurorRole ?? "Primary") === "Primary").length;
   const reserves = candidates.filter(m => m.appealJurorRole === "Reserve").length;
+  const delegates = candidates.filter(m => m.appealJurorRole === "Council").length;
   return <section className="qr-jurors" aria-label="Standing appeal jurors">
     <h3>Standing appeal jurors</h3>
-    <p>Appoint primary and reserve jurors before a challenge starts. The earliest eligible appointee on the primary roster hears the appeal. The parties and the first reviewer cannot decide it.</p>
-    <p>If all eligible primary jurors withdraw, the reserve jury can take over after the escalation deadline. Each juror must confirm they have no conflict. Funds stay in escrow until the appeal is decided and the filing window closes.</p>
+    <p>Appoint jurors before a challenge starts. The earliest eligible appointee hears the appeal and must confirm they have no conflict.</p>
+    <p>If all primary jurors withdraw, a reserve can take over after the escalation deadline.</p>
+    {group.councilPartners && <p>Nominate a delegate to hear appeals in other public groups. Delegates cannot hear this group’s appeals.</p>}
     {!candidates.length ? <p>Invite a direct member to make an appointment.</p> : <>
       <div className="qr-roster">
         <span>{primary} primary</span>
         <span>{reserves} reserve</span>
+        {group.councilPartners && <span>{delegates} {delegates === 1 ? "delegate" : "delegates"}</span>}
       </div>
       <p>Each member can hold one jury role per group. Removing a juror ends their pending assignments.</p>
       {candidates.map(member => {
-        const reserve = member.appealJurorRole === "Reserve";
-        const change = (position: "appealJuror" | "reserveJuror") =>
+        const appointed = member.appealJurorRole ?? "Primary";
+        const position = appointed === "Council" ? "councilJuror" : appointed === "Reserve" ? "reserveJuror" : "appealJuror";
+        const remove = "Remove " + (appointed === "Council" ? "delegate" : appointed.toLowerCase());
+        const change = (position: "appealJuror" | "reserveJuror" | "councilJuror") =>
           void write(group.id, { userId: member.id, grant: !member.appealJuror, position });
         return <div key={member.id} className="qr-member">
-          <b>{member.displayName}{member.appealJuror && <span>{reserve ? "Reserve" : "Primary"}</span>}</b>
+          <b>{member.displayName}{member.appealJuror && <span>{appointed === "Council" ? "Council delegate" : appointed}</span>}</b>
           <div className="qr-appointments">
             {member.appealJuror ? <button type="button"
-              aria-label={(reserve ? "Remove reserve " : "Remove primary ") + member.displayName}
-              onClick={() => change(reserve ? "reserveJuror" : "appealJuror")}>
-              {reserve ? "Remove reserve" : "Remove primary"}
+              aria-label={remove + " " + member.displayName}
+              onClick={() => change(position)}>
+              {remove}
             </button> : <>
               <button type="button" aria-label={"Appoint primary " + member.displayName}
                 onClick={() => change("appealJuror")}>Appoint primary</button>
               {member.appealJurorRole === null && <button type="button" aria-label={"Appoint reserve " + member.displayName}
                 onClick={() => change("reserveJuror")}>Appoint reserve</button>}
+              {group.councilPartners && member.appealJurorRole === null &&
+                <button type="button" aria-label={"Nominate delegate " + member.displayName}
+                  onClick={() => change("councilJuror")}>Nominate delegate</button>}
             </>}
           </div>
         </div>;
       })}
     </>}
+  </section>;
+}
+
+function CouncilPartners({ group, write }: { group: ReviewGroup; write: Write }) {
+  const [selected, select] = useState("");
+  if (!group.councilPartners) return null;
+  const active = group.councilPartners.filter(p => p.enabled);
+  const options = group.councilPartners.filter(p => !p.enabled);
+  const choice = options.find(p => p.id === selected);
+  return <section className="qr-jurors" aria-label="Cross-community appeals council">
+    <h3>Cross-community appeals council</h3>
+    <p>Choose a partner before a challenge. If reserves withdraw or miss the council deadline, a curator can refer a public appeal to an outside delegate.</p>
+    <p>The partner must have a different owner. Its delegate cannot belong to this group. Payouts wait for a decision and the end of the filing window.</p>
+    {active.map(partner => <div key={partner.id} className="qr-member">
+      <b>{partner.name}<span>Partner</span></b>
+      <button type="button" aria-label={"Remove partner " + partner.name}
+        onClick={() => void write(group.id, { homeCommunityId: partner.id, grant: false })}>Remove partner</button>
+    </div>)}
+    {active.length > 0 && <p>Removing a partner ends its pending assignments.</p>}
+    {options.length > 0 ? <form className="qr-partner" onSubmit={event => {
+      event.preventDefault();
+      if (!choice) return;
+      void write(group.id, { homeCommunityId: choice.id, grant: true });
+      select("");
+    }}>
+      <label>Outside group
+        <select value={choice?.id ?? ""} onChange={e => select(e.target.value)}>
+          <option value="">Choose a partner</option>
+          {options.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </select>
+      </label>
+      <button className="qr-primary" disabled={!choice}>Add partner</button>
+    </form> : !active.length && <p>No partners available yet. Another public group must nominate a delegate first.</p>}
   </section>;
 }
 
@@ -197,6 +240,7 @@ function Settings({ group, write, practice }: { group: ReviewGroup; write: Write
         </div>
       ))}
       {!practice && <AppealRoster group={group} write={write} />}
+      {!practice && <CouncilPartners group={group} write={write} />}
     </details>
   );
 }
@@ -426,7 +470,8 @@ export function Moderation({ practice, initialSection }: { practice: boolean; in
       if (practice) setPractice(rehearse(board, id, change, role));
       else {
         const payload = "userId" in change ? { actor, userId: change.userId, grant: change.grant,
-          ...(change.position === "reserveJuror" && { role: "Reserve" }) } :
+          ...(change.position === "reserveJuror" && { role: "Reserve" }),
+          ...(change.position === "councilJuror" && { role: "Council" }) } :
           "action" in change && change.action === "Appeal" ? { actor, reason: change.reason } : { actor, ...change };
         await request(path(id, change), payload);
         if (token !== revision.current) return;
@@ -435,7 +480,10 @@ export function Moderation({ practice, initialSection }: { practice: boolean; in
         setBoard(updated);
       }
       setNotice("action" in change ? feedback[change.action] :
-        "enabled" in change ? "Group settings saved." : change.position === "moderator" ? "Question moderators updated." :
+        "enabled" in change ? "Group settings saved." :
+        "homeCommunityId" in change ? (change.grant ? "Council partner added for future challenges." : "Council partner removed.") :
+        change.position === "moderator" ? "Question moderators updated." :
+        change.position === "councilJuror" ? (change.grant ? "Council delegate nominated for other groups." : "Council delegate removed.") :
         change.position === "reserveJuror" ? (change.grant ? "Reserve juror appointed for future challenges." : "Reserve juror removed.") :
         change.grant ? "Appeal juror appointed for future challenges." : "Appeal juror removed.");
     } catch (e) {

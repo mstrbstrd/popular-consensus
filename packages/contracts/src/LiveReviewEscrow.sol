@@ -28,12 +28,19 @@ contract LiveReviewEscrow {
         bool sustained;
     }
 
-    // Each appeal advances through the preappointed rosters independently.
-    // Both rosters are fixed before any question can be submitted.
+    enum Tier {
+        Primary,
+        Reserve,
+        Council
+    }
+
+    // Each appeal advances independently through three preappointed rosters.
+    // The worker verifies outside community appointments through the API.
     struct Hearing {
         uint256 index;
         uint64 escalationAt;
-        bool escalated;
+        uint64 councilAt;
+        Tier tier;
     }
 
     uint256 public constant PROPOSAL = 100 ether;
@@ -42,12 +49,14 @@ contract LiveReviewEscrow {
     uint256 public constant FEE = 5 ether;
     uint256 public constant APPEAL_WINDOW = 15 seconds;
     uint256 public constant RESERVE_DELAY = 8 seconds;
+    uint256 public constant COUNCIL_DELAY = 12 seconds;
 
     PCToken public immutable token;
     address public immutable treasury;
     address public immutable curator;
     address[] public primaryJurors;
     address[] public reserveJurors;
+    address[] public councilJurors;
     mapping(address => bool) private onRoster;
     mapping(bytes32 => Question) public questions;
     mapping(bytes32 => Hearing) public hearings;
@@ -56,13 +65,16 @@ contract LiveReviewEscrow {
     event StageChanged(bytes32 indexed question, address indexed actor, Stage stage, uint256 held);
     event JurorWithdrew(bytes32 indexed question, address indexed juror, uint64 escalationAt);
     event ReserveAssigned(bytes32 indexed question, address indexed juror);
+    event CouncilScheduled(bytes32 indexed question, uint64 councilAt);
+    event CouncilAssigned(bytes32 indexed question, address indexed juror, address expiredReserve);
 
     constructor(
         PCToken token_,
         address treasury_,
         address curator_,
         address[] memory primaries,
-        address[] memory reserves
+        address[] memory reserves,
+        address[] memory council
     ) {
         require(address(token_).code.length > 0 && token_.decimals() == 18, "Review: token");
         require(treasury_ != address(0) && curator_ != address(0) && primaries.length > 0, "Review: role");
@@ -72,6 +84,7 @@ contract LiveReviewEscrow {
         curator = curator_;
         _appoint(primaryJurors, primaries);
         _appoint(reserveJurors, reserves);
+        _appoint(councilJurors, council);
     }
 
     function _appoint(address[] storage roster, address[] memory members) private {
@@ -87,18 +100,28 @@ contract LiveReviewEscrow {
     function assignedJuror(bytes32 question) public view returns (address) {
         if (questions[question].stage != Stage.Appealed) return address(0);
         Hearing storage h = hearings[question];
-        address[] storage roster = h.escalated ? reserveJurors : primaryJurors;
+        if (h.tier != Tier.Council && h.councilAt != 0 && block.timestamp >= h.councilAt) return address(0);
+        address[] storage roster =
+            h.tier == Tier.Primary ? primaryJurors : (h.tier == Tier.Reserve ? reserveJurors : councilJurors);
         return h.index < roster.length ? roster[h.index] : address(0);
     }
 
-    /// A juror can recuse only themself from their current case. The delay
-    /// starts once, when the last primary withdraws. No funds move.
+    function _scheduleCouncil(bytes32 question, uint256 startsAt) private {
+        if (councilJurors.length == 0) return;
+        uint64 councilAt = uint64(startsAt + COUNCIL_DELAY);
+        hearings[question].councilAt = councilAt;
+        emit CouncilScheduled(question, councilAt);
+    }
+
+    /// Recusals advance the current roster without moving funds or
+    /// resetting either clock. A missing reserve roster skips assignment.
     function withdrawJuror(bytes32 question) external {
         require(msg.sender == assignedJuror(question), "Review: appeal juror");
         Hearing storage h = hearings[question];
         ++h.index;
-        if (!h.escalated && h.index == primaryJurors.length) {
+        if (h.tier == Tier.Primary && h.index == primaryJurors.length) {
             h.escalationAt = uint64(block.timestamp + RESERVE_DELAY);
+            if (reserveJurors.length == 0) _scheduleCouncil(question, h.escalationAt);
         }
         emit JurorWithdrew(question, msg.sender, h.escalationAt);
         emit StageChanged(question, msg.sender, Stage.Appealed, held);
@@ -110,11 +133,27 @@ contract LiveReviewEscrow {
         require(msg.sender == curator, "Review: curator");
         require(questions[question].stage == Stage.Appealed, "Review: stage");
         Hearing storage h = hearings[question];
-        require(!h.escalated && h.index == primaryJurors.length && reserveJurors.length > 0, "Review: roster");
+        require(h.tier == Tier.Primary && h.index == primaryJurors.length && reserveJurors.length > 0, "Review: roster");
         require(block.timestamp >= h.escalationAt, "Review: wait");
-        h.escalated = true;
+        h.tier = Tier.Reserve;
         h.index = 0;
+        _scheduleCouncil(question, block.timestamp);
         emit ReserveAssigned(question, reserveJurors[0]);
+        emit StageChanged(question, msg.sender, Stage.Appealed, held);
+    }
+
+    /// The same deadline covers all reserve withdrawals and nonresponse.
+    /// Record a lapsed reserve separately from a signed withdrawal.
+    function conveneCouncil(bytes32 question) external {
+        require(msg.sender == curator, "Review: curator");
+        require(questions[question].stage == Stage.Appealed, "Review: stage");
+        Hearing storage h = hearings[question];
+        require(h.tier != Tier.Council && h.councilAt != 0, "Review: roster");
+        require(block.timestamp >= h.councilAt, "Review: wait");
+        address expiredReserve = h.index < reserveJurors.length ? reserveJurors[h.index] : address(0);
+        h.tier = Tier.Council;
+        h.index = 0;
+        emit CouncilAssigned(question, councilJurors[0], expiredReserve);
         emit StageChanged(question, msg.sender, Stage.Appealed, held);
     }
 

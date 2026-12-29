@@ -1,3 +1,4 @@
+import type { FundingEvent } from "../../apps/web/src/feed-funding.ts";
 import { cases, cast, reviewIntervalMs } from "../../apps/web/src/feed-cast.ts";
 import type { CivicBond, CivicEvent, WalletDirectory } from "../../apps/web/src/feed-types.ts";
 
@@ -10,7 +11,7 @@ function directory(): WalletDirectory {
   return {
     chainId: 17000000,
     addresses: cast.map((_, i) => address(i + 1)),
-    escrowAddresses: [address(101), address(102)],
+    escrowAddresses: [address(101), address(102), address(105)],
     treasuryAddress: address(103), tokenAddress: address(104)
   };
 }
@@ -25,13 +26,14 @@ export function civicFixture(startedAt = 0): CivicEvent[] {
   const positions = cases.map((): CivicBond[] => []);
   const reputation = cast.map(() => 0);
   const balances = cast.map(() => 150);
+  const deadlines = new Map<number, number>();
   let held = 0, treasury = 0, block = 32;
   return schedule.map(({ caseId, step, at, actor, op }) => {
     const bonds = positions[caseId];
     const [proposal, challenge, appeal] = bonds;
     const author = cases[caseId].steps[0].actor;
-    const settles = ["Publish", "Challenge", "Sustained", "Rejected", "Open", "Settle", "BondedAppeal", "WithdrawJuror", "Escalate", "Upheld", "Overturned"].includes(op);
-    const review = ["SelectJuror", "WithdrawJuror", "Escalate", "ClearConflict", "Upheld", "Overturned"].includes(op);
+    const settles = (op === "Escalate" && !deadlines.has(caseId)) || ["Publish", "Challenge", "Sustained", "Rejected", "Open", "Settle", "BondedAppeal", "WithdrawJuror", "Council", "Upheld", "Overturned"].includes(op);
+    const review = ["SelectJuror", "WithdrawJuror", "Escalate", "Council", "ClearConflict", "Upheld", "Overturned"].includes(op);
     switch (op) {
       case "Publish":
         bonds.push(bond("Proposal", author, 100));
@@ -90,12 +92,14 @@ export function civicFixture(startedAt = 0): CivicEvent[] {
     }
     const ts = startedAt + at * reviewIntervalMs;
     if (settles) block++;
+    if (op === "Escalate" && !deadlines.has(caseId)) deadlines.set(caseId, ts + 12_000);
     return {
       caseId, step, ts,
       ...((op === "Sustained" || op === "Rejected") && { appealClosesAt: ts + 15000 }),
       ...(op === "Settle" && { settledAt: ts }),
-      ...(op === "WithdrawJuror" && actor === 15 && { escalatesAt: ts + 8000 }),
-      ...(op === "Escalate" && { escalatedAt: ts }),
+      ...(op === "WithdrawJuror" && (actor === 15 || caseId === 5) && { escalatesAt: ts + 8000 }),
+      ...(op === "Escalate" && { escalatedAt: ts, councilAt: deadlines.get(caseId) }),
+      ...(op === "Council" && { councilAssignedAt: ts, ...(caseId === 5 && { timedOutJuror: 16 }) }),
       bonds: bonds.map(b => ({ ...b })), reputation: [...reputation],
       wallet: {
         balances: [...balances], held, treasury, block,
@@ -105,4 +109,16 @@ export function civicFixture(startedAt = 0): CivicEvent[] {
       ...(review && { evidence: "sha256:" + at.toString(16).padStart(64, "c") })
     };
   });
+}
+
+export function fundingFixture(startedAt = 0): FundingEvent[] {
+  const snapshot = (topic: number, backers: number, committedPc: number, seconds: number,
+      status: FundingEvent["status"] = "Open"): FundingEvent => ({
+    topic, backers, committedPc, status, collectedPc: status === "Funded" ? 120 : 0, ts: startedAt + seconds * 1000
+  });
+  return [
+    snapshot(1, 0, 0, 0), snapshot(2, 0, 0, 0), snapshot(1, 1, 20, 7), snapshot(2, 1, 15, 9),
+    snapshot(1, 2, 55, 20), snapshot(2, 2, 45, 32), snapshot(1, 3, 95, 35), snapshot(1, 4, 120, 53, "Funded"),
+    snapshot(2, 3, 70, 60), snapshot(2, 3, 70, 110, "Expired")
+  ];
 }

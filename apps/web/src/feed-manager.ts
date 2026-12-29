@@ -4,6 +4,7 @@ import { localRunnerResponse } from "./simulation-manager";
 import type { CivicBond, CivicEvent, FeedRun } from "./feed-types";
 import { cast, cases, reviewTerms as rules, type CaseStep } from "./feed-cast";
 import { balances, ledger, reviewSteps } from "./civic-feed";
+import { appendFunding, campaigns, type FundingEvent } from "./feed-funding";
 import { checkedSettlement } from "./feed-wallet-validation";
 
 function launch(root: string) {
@@ -78,8 +79,11 @@ function logFor(run: FeedRun) {
   const results: number[][] = [];
   const reviews: CivicEvent[] = [];
   run.civic = reviews;
+  const funding: FundingEvent[] = [];
+  run.funding = funding;
   const complete = () => {
     if (voters.size !== 300 || authors.size !== 54 || reviews.length !== reviewSteps) return false;
+    if (!campaigns.every(c => funding.some(e => e.topic === c.topic && e.status !== "Open"))) return false;
     const { totals, reputation } = ledger(reviews);
     return totals.held === 0 && totals.reward > 0 && totals.treasury > 0 && reputation.some(n => n > 0);
   };
@@ -95,6 +99,7 @@ function logFor(run: FeedRun) {
       return true;
     }
     if (!run.opened.includes(topic)) return false;
+    if (kind === "funding") return appendFunding(funding, message as Record<string, unknown>);
     if (kind === "result") {
       if (!complete() || results[topic] || !Array.isArray(counts) || counts.length !== 3 ||
           !counts.every(n => index(n, 101)) || counts[0] + counts[1] + counts[2] !== 100) return false;

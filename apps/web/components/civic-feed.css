@@ -134,3 +134,18 @@
   .civic-metrics dt { font-size: 10px; }
   .civic-metrics dd small { font-size: 9px; }
 }
+
+.civic { container-type: inline-size; }
+.civic-tabs { flex-wrap: wrap; }
+@container (max-width: 715px) {
+  .civic-tabs > span { display: none; }
+  .civic-tabs { justify-content: space-between; gap: 0; }
+  .civic-tabs button { padding-inline: 5px; }
+}
+@container (max-width: 575px) {
+  .civic-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 4px 4px 0; }
+  .civic-tabs button { justify-content: center; gap: 4px; font-size: 13px; padding: 7px 2px; }
+}
+@container (max-width: 350px) {
+  .civic-tabs svg { display: none; }
+}

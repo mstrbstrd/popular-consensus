@@ -5,7 +5,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { balances, changes, ledger, reviewSteps } from "../../apps/web/src/civic-feed.ts";
 import { cases, cast } from "../../apps/web/src/feed-cast.ts";
 import { FeedManager, feedResponse } from "../../apps/web/src/feed-manager.ts";
-import { civicFixture } from "../../e2e/fixtures/feed-fixture.ts";
+import { civicFixture, fundingFixture } from "../../e2e/fixtures/feed-fixture.ts";
 
 const host = "127.0.0.1:3000";
 const headers = { host, origin: "http://" + host, "content-type": "application/json", "x-pc-simulation": "1" };
@@ -26,6 +26,7 @@ function fixture(timeout?: number) {
   const send = (input: unknown) => child.emit("message", input);
   const fill = (reviews = civicFixture()) => {
     for (let topic = 0; topic < 3; topic++) send({ kind: "open", topic });
+    for (const event of fundingFixture()) send({ kind: "funding", ...event });
     let review = 0;
     for (let person = 0; person < 300; person++) {
       if (review < reviews.length && person === Math.floor(300 * review / reviews.length)) {
@@ -268,7 +269,7 @@ test("bonded appeals require distinct selection, disclosure and decision evidenc
   for (const [i, { caseId, step, evidence, wallet, reputation }] of reviews.entries()) {
     const { steps } = cases[caseId];
     const { op, actor } = steps[step];
-    if (!["SelectJuror", "WithdrawJuror", "Escalate", "ClearConflict", "Upheld", "Overturned"].includes(op)) {
+    if (!["SelectJuror", "WithdrawJuror", "Escalate", "Council", "ClearConflict", "Upheld", "Overturned"].includes(op)) {
       assert.equal(evidence, undefined);
       continue;
     }
@@ -295,23 +296,23 @@ test("bonded appeals require distinct selection, disclosure and decision evidenc
       reject(i, { reputation: earlyAward });
     }
   }
-  assert.equal(seen.size, 10);
+  assert.equal(seen.size, 17);
 });
 
 test("civic ledger uses the latest positions per question and the latest reputation across questions", () => {
   const reviews = civicFixture();
   const { latest, bonds, reputation, totals } = ledger(reviews);
-  assert.equal(reviews.length, 44);
+  assert.equal(reviews.length, 51);
   assert.equal(cases.length, 6);
-  assert.equal(cast.length, 17);
+  assert.equal(cast.length, 20);
   assert.equal(latest.size, cases.length);
   assert.equal(bonds.length, 10);
   assert.deepEqual(totals, { posted: 660, refunded: 455, slashed: 205, reward: 185, treasury: 20, held: 0, net: -20 });
-  assert.deepEqual(reputation, [0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 8, 6, 4, 2, 0, 0, 0]);
-  assert.equal(reviews.filter(e => e.wallet.tx).length, 25);
-  assert.deepEqual(reviews.at(-1)?.wallet.balances, [150, 150, 150, 195, 45, 150, 150, 150, 245, 50, 150, 150, 150, 195, 150, 150, 150]);
+  assert.deepEqual(reputation, [0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 8, 6, 0, 2, 0, 0, 0, 0, 4, 0]);
+  assert.equal(reviews.filter(e => e.wallet.tx).length, 31);
+  assert.deepEqual(reviews.at(-1)?.wallet.balances, [150, 150, 150, 195, 45, 150, 150, 150, 245, 50, 150, 150, 150, 195, 150, 150, 150, 150, 150, 150]);
   for (const { wallet } of reviews) {
-    assert.equal(wallet.balances.reduce((a, b) => a + b, 0) + wallet.held + wallet.treasury, 2550);
+    assert.equal(wallet.balances.reduce((a, b) => a + b, 0) + wallet.held + wallet.treasury, 3000);
   }
   assert.deepEqual(latest.get(2)?.bonds, []); // A moderation appeal has no bond.
   assert.deepEqual(balances(bonds.filter(b => b.caseId === 3)), {
@@ -419,7 +420,7 @@ test("payouts require a deadline and an explicit settlement after the window and
     assert.equal(first.appealClosesAt, deadline);
     assert.ok(settled.settledAt! >= deadline);
     if (id === 4) assert.ok(verdict!.ts > deadline);
-    if (id === 5) assert.ok(verdict!.ts < deadline);
+    if (id === 5) assert.ok(verdict!.ts > deadline);
     for (const e of history.filter(e => e.ts >= first.ts && e.ts < settled.ts)) {
       assert.ok(e.bonds.every(b => b.refunded + b.reward + b.slashed + b.treasury === 0));
       assert.equal(e.reputation[e.bonds[1].account], 0);
@@ -452,10 +453,54 @@ test("both primary jurors must withdraw before reserve selection, without advanc
     const { wallet, bonds } = reviews[i];
     assert.deepEqual(wallet.balances, reviews[i - 1].wallet.balances);
     assert.equal(balances(bonds).held, 155);
-    assert.equal(wallet.treasury, 0);
+    assert.equal(wallet.treasury, reviews[i - 1].wallet.treasury);
     reject(i, { evidence: undefined });
     reject(i, { wallet: { ...wallet, signer: 16 } });
   }
   const [verdict] = indexes("Upheld");
   for (const signer of [14, 15, 16]) reject(verdict, { wallet: { ...reviews[verdict].wallet, signer } });
+});
+
+test("outside assignments require a frozen council deadline and distinguish silence from withdrawal", () => {
+  const reviews = civicFixture();
+  const reject = rejectSnapshot(reviews);
+  for (const id of [4, 5]) {
+    const at = (op: string) => reviews.flatMap((e, i) => e.caseId === id && cases[id].steps[e.step].op === op ? [i] : []);
+    const reserves = at("Escalate"), [council] = at("Council");
+    const deadline = reviews[reserves[0]].ts + 12000;
+    for (const i of reserves) {
+      assert.equal(reviews[i].councilAt, deadline);
+      for (const councilAt of [undefined, 0, null, deadline + 1, deadline - 1]) reject(i, { councilAt });
+    }
+    for (const councilAssignedAt of [undefined, 0, deadline - 1, Date.now() + 60_000]) reject(council, { councilAssignedAt });
+    assert.ok(reviews[council].councilAssignedAt! >= deadline);
+    assert.equal(reviews[council].timedOutJuror, id === 4 ? undefined : 16);
+    reject(council, { timedOutJuror: id === 4 ? 16 : undefined });
+    reject(council, { timedOutJuror: 12 });
+    reject(council - 1, { councilAssignedAt: deadline });
+    reject(council, { evidence: undefined });
+    const [decision] = at(id === 4 ? "Upheld" : "Overturned");
+    assert.equal(reviews[decision].wallet.signer, 18);
+    reject(decision, { wallet: { ...reviews[decision].wallet, signer: 16 } });
+    for (const i of [council, decision]) assert.equal(balances(reviews[i].bonds).held, 155);
+  }
+});
+
+test("funding snapshots require verified totals, no early collections and no supporter data", () => {
+  const snapshots = fundingFixture();
+  for (const [index, e] of snapshots.entries()) {
+    for (const invalid of [{ backers: e.backers + 1 }, { status: e.status === "Open" ? "Funded" : "Open" },
+      { committedPc: e.committedPc + 1 }, { collectedPc: e.collectedPc ? 0 : e.committedPc + 1 }]) {
+      const { manager, send, signals, read, child } = fixture();
+      manager.start(root);
+      for (const topic of [1, 2]) send({ kind: "open", topic });
+      for (const prior of snapshots.slice(0, index)) send({ kind: "funding", ...prior, name: "hidden", secret: "hidden" });
+      assert.equal(read().status, "running");
+      assert.doesNotMatch(JSON.stringify(read()), /hidden/);
+      send({ kind: "funding", ...e, ...invalid });
+      assert.deepEqual(signals, ["SIGTERM"]);
+      child.emit("close", 1);
+      assert.equal(read().funding?.length, index);
+    }
+  }
 });

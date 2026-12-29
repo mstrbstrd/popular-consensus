@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ArrowLeft, ArrowUpRight, Coins, History, Radio, Scale, ShieldCheck, UsersRound, Wallet } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Coins, History, PiggyBank, Radio, Scale, ShieldCheck, UsersRound, Wallet } from "lucide-react";
 import { cases, cast, reviewGroups, reviewTerms as terms } from "../src/feed-cast";
 import { balances, changes, ledger, previousBonds, reviewSteps } from "../src/civic-feed";
 import type { CivicEvent, FeedRun } from "../src/feed-types";
@@ -9,6 +9,8 @@ import "./civic-feed.css";
 import { BadgePreview, ProfileBadges } from "./ProfileBadges";
 import { liveProfileBadges } from "../src/live-profile-badges";
 import { Appeals, EscrowStatus, Receipt, Wallets } from "./FeedSettlement";
+import type { FundingEvent } from "../src/feed-funding";
+import { FeedFunding } from "./FeedFunding";
 import { JuryTimeline } from "./JuryTimeline";
 
 type Book = ReturnType<typeof ledger>;
@@ -73,7 +75,7 @@ function Action({ event, events, show }: { event: CivicEvent; events: CivicEvent
 
 function Reviews({ events, book, selected, choose, show, live, appeals }: {
   events: CivicEvent[]; book: Book; selected: number | null;
-  choose: (id: number | null) => void; show: Select; live: boolean; appeals: () => void;
+  choose: (id: number | null) => void; show: Select; live: boolean; appeals: (id?: number) => void;
 }) {
   const current = selected === null ? events.at(-1) : book.latest.get(selected);
   if (!current) return <p>{live ? "Funding local test wallets and appointing appeal jurors…" : "No review actions recorded."}</p>;
@@ -81,10 +83,10 @@ function Reviews({ events, book, selected, choose, show, live, appeals }: {
   const group = step.group ?? item.group;
   const history = events.filter(e => e.caseId === current.caseId && e !== current).reverse();
   const fixed = selected !== null;
-  const recusal = events.find(e => cases[e.caseId].steps[e.step].op === "WithdrawJuror" &&
-    (!fixed || e.caseId === selected));
+  const recused = [...new Set(events.filter(e => cases[e.caseId].steps[e.step].op === "WithdrawJuror" &&
+    (!fixed || e.caseId === selected)).map(e => e.caseId))];
   return <>
-    {recusal && <JuryTimeline events={events} caseId={recusal.caseId} live={live} show={show} openAppeal={appeals} />}
+    {recused.map(id => <JuryTimeline key={id} events={events} caseId={id} live={live} show={show} openAppeal={() => appeals(id)} />)}
     <div className="civic-picker">
       <select aria-label="Follow a question" value={selected ?? ""} onChange={e => choose(e.target.value === "" ? null : Number(e.target.value))}>
         <option value="">{live ? "Follow live reviews" : "Latest review"}</option>
@@ -102,7 +104,7 @@ function Reviews({ events, book, selected, choose, show, live, appeals }: {
       <Action key={step.at} event={current} events={events} show={show} />
     </div>
     <EscrowStatus events={events} caseId={current.caseId} live={live} />
-    {!recusal && events.some(e => e.appealClosesAt) && <button type="button" className="civic-track" onClick={appeals}>
+    {!recused.length && events.some(e => e.appealClosesAt) && <button type="button" className="civic-track" onClick={() => appeals()}>
       <Scale size={15} /> Compare appeal windows and payouts
     </button>}
     {!fixed ? <button type="button" className="civic-track" onClick={() => choose(current.caseId)}>
@@ -189,11 +191,12 @@ function People({ book, events, account, show, choose }: {
   </div>;
 }
 
-const views = [["Moderation", ShieldCheck], ["Appeals", Scale], ["Wallets", Wallet], ["PC ledger", Coins], ["People", UsersRound]] as const;
+const views = [["Moderation", ShieldCheck], ["Appeals", Scale], ["Funding", PiggyBank], ["Wallets", Wallet], ["PC ledger", Coins], ["People", UsersRound]] as const;
 
-export function CivicFeed({ events, status, focus }: {
-  events: CivicEvent[]; status: FeedRun["status"]; focus: { caseId: number } | null;
+export function CivicFeed({ events, status, focus, funding = [] }: {
+  events: CivicEvent[]; funding?: FundingEvent[]; status: FeedRun["status"]; focus: { caseId: number } | null;
 }) {
+  const [highlight, setHighlight] = useState<number>();
   const [tab, setTab] = useState<typeof views[number][0]>("Moderation");
   const [selected, setSelected] = useState<number | null>(null);
   const [account, setAccount] = useState<number | null>(null);
@@ -219,21 +222,22 @@ export function CivicFeed({ events, status, focus }: {
     <div className="civic-tabs">
       {views.map(([label, Icon]) =>
         <button key={label} type="button" aria-pressed={tab === label}
-          onClick={() => { setTab(label); setAccount(null); }}>
+          onClick={() => { setTab(label); setAccount(null); setHighlight(undefined); }}>
           <Icon size={17} aria-hidden />{label}
         </button>)}
       <span>{events.length} / {reviewSteps} actions</span>
     </div>
-    <dl className="civic-metrics" aria-label="Local PC totals">
+    {tab !== "Funding" && <dl className="civic-metrics" aria-label="Local PC totals">
       {[["Held", totals.held], ["Refunded", totals.refunded], ["Slashed", totals.slashed],
         ["Rewards", totals.reward], ["Treasury", totals.treasury]].map(([title, value]) =>
         <div key={title}><dt>{title}</dt><dd>{value} <small>PC</small></dd></div>)}
-    </dl>
+    </dl>}
     <div className="civic-content">
       {tab === "Moderation" && <Reviews {...{ events, book, selected, choose, show, live }}
-        appeals={() => { setTab("Appeals"); reveal(); }} />}
-      {tab === "Appeals" && <Appeals {...{ events, show, choose, live }} />}
-      {tab === "Wallets" && <Wallets {...{ events, show, choose, status }} />}
+        appeals={id => { setHighlight(id); setTab("Appeals"); reveal(); }} />}
+      {tab === "Appeals" && <Appeals {...{ events, show, choose, live, highlight }} />}
+      {tab === "Funding" && <FeedFunding funding={funding} stopped={!live} />}
+      {tab === "Wallets" && <Wallets {...{ events, show, choose, status, funding }} />}
       {tab === "PC ledger" && <Registry {...{ book, show, choose }} />}
       {tab === "People" && <People {...{ book, events, account, show, choose }} />}
     </div>

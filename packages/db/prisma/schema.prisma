@@ -89,6 +89,8 @@ model UserAccount {
   topicFollows     TopicFollow[]
   authControllers AuthController[]
   authSessions    AuthSession[]
+  fundingCampaigns PollFunding[]
+  pollPledges      PollPledge[]
 
   @@index([profileHash])
   @@index([profileCommunityId])
@@ -178,6 +180,8 @@ model Community {
   parent                Community?        @relation("CommunityTree", fields: [parentId], references: [id])
   children              Community[]       @relation("CommunityTree")
   memberships           CommunityMember[]
+  councilPartners       AppealCouncilPartner[] @relation("AppealCouncilTarget")
+  councilReferrals      AppealCouncilPartner[] @relation("AppealCouncilHome")
   membershipSources     CommunityMembershipSource[]
   questions             Question[]
   forks                 CommunityFork[]
@@ -234,6 +238,20 @@ model AppealJuror {
 
   @@id([communityId, userId])
   @@index([communityId, appointedAt])
+}
+
+// The receiving group opts into a different public group's council.
+// Both this approval and the individual nominations must predate the dispute.
+model AppealCouncilPartner {
+  communityId     String
+  homeCommunityId String
+  approvedBy      String
+  approvedAt      DateTime
+  community       Community @relation("AppealCouncilTarget", fields: [communityId], references: [id], onDelete: Cascade)
+  homeCommunity   Community @relation("AppealCouncilHome", fields: [homeCommunityId], references: [id], onDelete: Cascade)
+
+  @@id([communityId, homeCommunityId])
+  @@index([homeCommunityId])
 }
 
 model CommunityMembershipSource {
@@ -605,6 +623,39 @@ model Poll {
   decryptionShares      TallyDecryptionShare[]
   result                Result?
   resultChallenges      ResultChallenge[]
+  funding               PollFunding?
+}
+
+// One immutable goal and beneficiary per public poll. A single fundedAt
+// commits every uncancelled pledge in this campaign, debit and credit alike.
+model PollFunding {
+  pollId        String       @id
+  beneficiaryId String
+  purpose       String
+  goalPc        Int
+  closesAt      DateTime
+  createdAt     DateTime     @default(now())
+  cancelledAt   DateTime?
+  fundedAt      DateTime?
+  poll          Poll         @relation(fields: [pollId], references: [id], onDelete: Cascade)
+  beneficiary   UserAccount  @relation(fields: [beneficiaryId], references: [id])
+  pledges       PollPledge[]
+
+  @@index([beneficiaryId, fundedAt])
+}
+
+model PollPledge {
+  id            String      @id @default(cuid())
+  pollId        String
+  userId        String
+  amountPc      Int
+  createdAt     DateTime    @default(now())
+  cancelledAt   DateTime?
+  funding       PollFunding @relation(fields: [pollId], references: [pollId], onDelete: Cascade)
+  user          UserAccount @relation(fields: [userId], references: [id])
+
+  @@index([pollId, cancelledAt])
+  @@index([userId, cancelledAt])
 }
 
 model TallyDecryptionShare {
@@ -946,6 +997,8 @@ model ChallengeAppeal {
   appealHash        String
   // Set once, on the withdrawal of the last eligible primary.
   escalationAt      DateTime?
+  // One shared deadline for all reserves, when the group prearranged outside review.
+  councilAt         DateTime?
   status            String           @default("Pending")
   resolutionHash    String?
   resolvedBy        String?
@@ -972,6 +1025,7 @@ model JurorAssignment {
   resultChallengeId      String?
   challengeAppealId      String?
   jurorId                String
+  councilHomeId          String?
   selectedBy             String
   selectionHash          String
   conflictDisclosureHash String?

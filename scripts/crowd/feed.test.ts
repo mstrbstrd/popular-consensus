@@ -8,6 +8,8 @@ import { checkedSettlement } from "../../apps/web/src/feed-wallet-validation.ts"
 import type { CivicEvent } from "../../apps/web/src/feed-types.ts";
 import { measure } from "./metrics.ts";
 import { openPoll } from "./poll.ts";
+import { openFunding, type FundingNotice } from "./feed-funding.ts";
+import { fundingFixture } from "../../e2e/fixtures/feed-fixture.ts";
 import { withSandbox } from "./sandbox.ts";
 import { checkDiscussion, visitors } from "./feed.ts";
 
@@ -46,12 +48,13 @@ test("the cast is distinct from voters and each moderation step has a qualified 
   assert.equal(new Set([...people, ...cast.map(p => p.name)]).size, 300 + cast.length);
   const participants = new Set(schedule.map(s => s.event.actor));
   for (const group of reviewGroups) {
-    const roster = [...group.primaryJurors, ...group.reserveJurors];
+    const roster = [...group.primaryJurors, ...group.reserveJurors, ...group.councilJurors];
+    participants.add(group.owner);
     assert.equal(new Set(roster).size, roster.length);
     for (const account of roster) participants.add(account);
   }
   assert.equal(participants.size, cast.length);
-  assert.equal(schedule.length, 44);
+  assert.equal(schedule.length, 51);
   const next = cases.map(() => 0);
   for (const [index, { caseId, step, event }] of schedule.entries()) {
     assert.equal(event.at, index);
@@ -67,13 +70,17 @@ test("the cast is distinct from voters and each moderation step has a qualified 
         assert.notEqual(event.actor, spec.steps.find(s => s.op === "Decline")?.actor);
       }
     }
-    if (["Sustained", "Rejected", "Open", "Settle", "SelectJuror", "Escalate"].includes(event.op)) assert.equal(event.actor, group.owner);
+    if (["Sustained", "Rejected", "Open", "Settle", "SelectJuror", "Escalate", "Council"].includes(event.op)) assert.equal(event.actor, group.owner);
     const previous = spec.steps.slice(0, step);
     const withdrawals = previous.filter(s => s.op === "WithdrawJuror").map(s => s.actor);
     if (event.op === "SelectJuror") assert.equal(event.juror, group.primaryJurors[withdrawals.length]);
     if (event.op === "Escalate") {
-      assert.deepEqual(withdrawals, group.primaryJurors);
-      assert.equal(event.juror, group.reserveJurors[0]);
+      assert.deepEqual(withdrawals, [...group.primaryJurors, ...group.reserveJurors].slice(0, withdrawals.length));
+      assert.equal(event.juror, group.reserveJurors[withdrawals.length - group.primaryJurors.length]);
+    }
+    if (event.op === "Council") {
+      assert.notEqual(group.councilHome, group.name);
+      assert.equal(event.juror, group.councilJurors[0]);
     }
     if (["WithdrawJuror", "ClearConflict", "Upheld", "Overturned"].includes(event.op)) {
       assert.equal(event.actor, previous.reverse().find(s => s.juror !== undefined)?.juror);
@@ -150,16 +157,39 @@ test("all notices agree with the disposable API, original transfer receipts and 
       assert.deepEqual({ ...event, wallet: { ...event.wallet, block: 0, tx: !!event.wallet.tx },
         directory: !!event.directory, evidence: !!event.evidence, ts: 0,
         escalatesAt: !!event.escalatesAt, escalatedAt: !!event.escalatedAt,
+        councilAt: !!event.councilAt, councilAssignedAt: !!event.councilAssignedAt,
         appealClosesAt: !!event.appealClosesAt, settledAt: !!event.settledAt },
       { ...wanted, wallet: { ...wanted.wallet, block: 0, tx: !!wanted.wallet.tx },
         directory: !!wanted.directory, evidence: !!wanted.evidence, ts: 0,
         escalatesAt: !!wanted.escalatesAt, escalatedAt: !!wanted.escalatedAt,
+        councilAt: !!wanted.councilAt, councilAssignedAt: !!wanted.councilAssignedAt,
         appealClosesAt: !!wanted.appealClosesAt, settledAt: !!wanted.settledAt });
       sent.push({ ...event, ts: Date.now() });
     });
     assert.equal(sent.length, expected.length);
-    assert.equal(sent.filter(e => e.wallet.tx).length, 25);
-    assert.equal(sent.filter(e => e.evidence).length, 10);
+    assert.equal(sent.filter(e => e.wallet.tx).length, 31);
+    assert.equal(sent.filter(e => e.evidence).length, 17);
     assert.equal(report().unexpected, 0);
+  });
+});
+
+test("the two simulated goals settle once or release every pledge on poll close", {
+  skip: process.env.RUN_CROWD_SANDBOX_TESTS !== "true", timeout: 60_000
+}, async () => {
+  await withSandbox(async (origin, signal) => {
+    const { request } = measure(origin, signal);
+    for (const topic of [1, 2]) {
+      const poll = await openPoll(request);
+      const messages: FundingNotice[] = [];
+      const campaign = await openFunding(request, poll, topic, async event => { messages.push(event); });
+      assert.ok(campaign);
+      for (const i of [6, 8, 18, 29, 32, 48, 55]) {
+        const { user } = await request("backer", "/users", { username: "supporter_" + topic + "_" + i, displayName: "Test supporter" });
+        await campaign.visit(i, user.id);
+      }
+      await request("close", "/polls/" + poll.pollId + "/close", { curator: poll.curatorId, simulateDeadline: true });
+      await campaign.close();
+      assert.deepEqual(messages, fundingFixture().filter(e => e.topic === topic).map(({ ts, ...e }) => ({ ...e, kind: "funding" })));
+    }
   });
 });

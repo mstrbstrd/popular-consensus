@@ -4,6 +4,7 @@ import { randomInt, randomUUID } from "node:crypto";
 import { setTimeout as pause } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { memberName, topics } from "../../apps/web/src/fictional-feed.ts";
+import { openFunding, type FundingNotice } from "./feed-funding.ts";
 import { runCases, type CivicNotice } from "./feed-cases.ts";
 import { check, CheckFailed, measure } from "./metrics.ts";
 import { visit } from "./participants.ts";
@@ -14,6 +15,7 @@ import { withSandbox } from "./sandbox.ts";
 
 type Notice =
   | CivicNotice
+  | FundingNotice
   | { kind: "open"; topic: number }
   | { kind: "vote"; topic: number; person: number }
   | { kind: "comment"; topic: number; person: number; line: number }
@@ -53,6 +55,7 @@ export function checkDiscussion(questionId: string, expected: Comment[], thread:
 
 async function runThread(call: Request, poll: Poll, topic: number, start: number, signal: AbortSignal) {
   const plan = visitors(topic);
+  const funding = await openFunding(call, poll, topic, send);
   const commitments: string[] = [];
   const expected = [0, 0, 0];
   const comments: Comment[] = [];
@@ -84,6 +87,7 @@ async function runThread(call: Request, poll: Poll, topic: number, start: number
     expected[choice]++;
     commitments.push(receipt.ballotCommitment);
     await send({ kind: "vote", topic, person });
+    await funding?.visit(index, user.id);
     if (line !== undefined) {
       await pause(200, undefined, { signal });
       const body = topics[topic].comments[line];
@@ -95,6 +99,7 @@ async function runThread(call: Request, poll: Poll, topic: number, start: number
     }
   }
   const counts = await closeAndCount(call, poll);
+  await funding?.close();
   const { events } = await call("history", `/questions/${poll.questionId}/history`);
   check(Object.values(audit(commitments, events, expected, counts)).every(Boolean), "acceptance-history");
   check(comments.length === topics[topic].comments.length, "missing-comments");

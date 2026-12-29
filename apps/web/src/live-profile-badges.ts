@@ -11,6 +11,9 @@ export function liveProfileBadges(events: CivicEvent[], account: number) {
     const group = { id: name, name };
     if (owner === account) evidence.push({ kind: "Admin", group });
     if (moderators.includes(account)) evidence.push({ kind: "Moderator", group });
+    if (reviewGroups.some(g => g.councilHome === name && g.councilJurors.includes(account))) {
+      evidence.push({ kind: "CouncilJuror", group });
+    }
     if (primaryJurors.includes(account)) evidence.push({ kind: "AppealJuror", group });
     if (reserveJurors.includes(account)) evidence.push({ kind: "ReserveJuror", group });
   }

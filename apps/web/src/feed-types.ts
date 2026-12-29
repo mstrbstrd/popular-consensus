@@ -1,3 +1,5 @@
+import type { FundingEvent } from "./feed-funding";
+
 export type FeedEvent = {
   kind: "vote" | "comment";
   person: number;
@@ -49,6 +51,10 @@ export type CivicEvent = {
   /** Server deadlines and actual assignment times for reserve hearings (ms). */
   escalatesAt?: number;
   escalatedAt?: number;
+  /** A single clock shared by all reserves. A timeout is distinct from a recusal. */
+  councilAt?: number;
+  councilAssignedAt?: number;
+  timedOutJuror?: number;
   /** Announced once at the first successful funding check. */
   directory?: WalletDirectory;
   /** Selection, disclosure or ruling artifact for the corresponding appeal step. */
@@ -65,6 +71,7 @@ export type FeedRun = {
   events: FeedEvent[];
   civicOffset?: number;
   civic?: CivicEvent[];
+  funding?: FundingEvent[];
   counts?: number[][];
 };
 

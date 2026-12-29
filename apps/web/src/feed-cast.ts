@@ -17,21 +17,28 @@ export const cast: readonly { name: string; role: string; bio: string }[] = [
   { name: "Inez Cole", role: "Swap organiser", bio: "Collects costumes for a free exchange at the festival." },
   { name: "Theo Brooks", role: "Appeal juror", bio: "First on the Park Council roster. Reviews public amenities and community sponsorships." },
   { name: "Leah Singh", role: "Appeal juror", bio: "Serves on the Park Council’s primary jury and volunteers at park events." },
-  { name: "Nia Ford", role: "Reserve juror", bio: "Appointed before the park challenge. Available if the first eligible reserve cannot serve." }
+  { name: "Nia Ford", role: "Reserve juror", bio: "Appointed before the park challenge. Available if the first eligible reserve cannot serve." },
+  { name: "Alma Grant", role: "Group owner", bio: "Coordinates Library Circle and nominates its independent appeals council delegates." },
+  { name: "Eli Tran", role: "Council delegate", bio: "Nominated by Library Circle. Has no membership in Park Council or Festival Crew." },
+  { name: "Bea Ellis", role: "Council delegate", bio: "Library Circle’s second delegate for outside appeals. Steps in if the first delegate is ineligible." }
 ];
-const [ada, felix, toby, sana, rex, robin, ana, ivy, dion, nell, jo, sam, mira, inez, theo, leah, nia] = cast.map((_, index) => index);
-const park = "Park Council", festival = "Festival Crew";
+const [ada, felix, toby, sana, rex, robin, ana, ivy, dion, nell, jo, sam, mira, inez, theo, leah, nia, alma, eli, bea] = cast.map((_, index) => index);
+const park = "Park Council", festival = "Festival Crew", library = "Library Circle";
 export const openingPc = 150;
 // Only the disposable review API and its local test contracts use this clock.
 export const appealWindowSeconds = 15;
 export const reserveEscalationSeconds = 8;
-export const reviewIntervalMs = 2430;
+export const councilEscalationSeconds = 12;
+export const reviewIntervalMs = 2180;
+const delegates = [eli, bea];
 
 export const reviewGroups = [
-  { name: park, owner: jo, primaryJurors: [theo, leah], reserveJurors: [mira, nia], moderators: [robin, ana],
+  { name: park, owner: jo, primaryJurors: [theo, leah], reserveJurors: [mira, nia], councilHome: library, councilJurors: delegates, moderators: [robin, ana],
     rule: "Ask for a specific change to park facilities or hours. No sales pitches. Send festival ideas to the Festival Crew." },
-  { name: festival, owner: sam, primaryJurors: [mira], reserveJurors: [] as number[], moderators: [ivy],
-    rule: "Suggest a family-friendly activity for this year’s festival. Give a time and location." }
+  { name: festival, owner: sam, primaryJurors: [mira], reserveJurors: [nia], councilHome: library, councilJurors: delegates, moderators: [ivy],
+    rule: "Suggest a family-friendly activity for this year’s festival. Give a time and location." },
+  { name: library, owner: alma, primaryJurors: [ada], reserveJurors: [] as number[], councilJurors: [] as number[],
+    councilHome: null, moderators: [] as number[], rule: "Provide independent review to neighbouring groups. Disclose every conflict." }
 ];
 
 // Only these two new groups use this split. Each slash is fully accounted
@@ -45,7 +52,7 @@ export const reviewTerms = {
 export type CaseStep = {
   at: number;
   op: "Submit" | "Suggest" | "Redirect" | "Decline" | "Appeal" | "Uphold" | "Reopen" | "Publish" |
-      "Challenge" | "Sustained" | "Rejected" | "BondedAppeal" | "SelectJuror" | "WithdrawJuror" | "Escalate" |
+      "Challenge" | "Sustained" | "Rejected" | "BondedAppeal" | "SelectJuror" | "WithdrawJuror" | "Escalate" | "Council" |
       "ClearConflict" | "Upheld" | "Overturned" | "Settle" | "Open";
   actor: number;
   action: string;
@@ -119,9 +126,9 @@ export const cases: readonly FeedCase[] = [
         detail: "The title suggests a park-wide quiet hour. Families might think the gates close until 10." },
       { at: 28, op: "Rejected", actor: jo, action: "Rejected the challenge", stage: "Appeal window",
         detail: "The first sentence names the splash pad. The next one confirms the park stays open." },
-      { at: 41, op: "Settle", actor: jo, action: "Settled the unappealed ruling", stage: "Settled",
+      { at: 35, op: "Settle", actor: jo, action: "Settled the unappealed ruling", stage: "Settled",
         detail: "No one appealed before the deadline. Sana earns the reward and her proposal bond stays in escrow until voting opens." },
-      { at: 42, op: "Open", actor: jo, action: "Opened the poll", stage: "Open",
+      { at: 41, op: "Open", actor: jo, action: "Opened the poll", stage: "Open",
         detail: "Sana’s question is open for voting. Her proposal bond has been returned." }
     ]
   },
@@ -148,12 +155,20 @@ export const cases: readonly FeedCase[] = [
         detail: "I helped Dion check the advertising agreement. I can’t give an independent ruling on his challenge." },
       { at: 36, op: "Escalate", actor: jo, juror: mira, action: "Escalated to Mira Chen", stage: "Reserve jury",
         detail: "The escalation deadline has passed. Mira was first on the reserve list before the challenge, so she gets the case." },
-      { at: 37, op: "ClearConflict", actor: mira, action: "Filed a conflict disclosure", stage: "Appeal review",
-        detail: "I have no connection to Bluecup or to either party. I took no part in the original decision." },
-      { at: 38, op: "Upheld", actor: mira, action: "Upheld the ruling", stage: "Ruling upheld",
-        detail: "I reviewed the offer and Rex’s appeal. Two years of exclusive ad space contradicts the disclosure. The proposal stays out." },
-      { at: 39, op: "Settle", actor: jo, action: "Settled the upheld ruling", stage: "Settled",
-        detail: "The window closed while the appeal was pending. Now that Mira has ruled, Dion gets his challenge bond back and earns the reward." }
+      { at: 37, op: "WithdrawJuror", actor: mira, action: "Withdrew from the reserve jury", stage: "Reserve withdrew",
+        detail: "My partner is negotiating a supply contract with Bluecup. I have a financial conflict." },
+      { at: 38, op: "Escalate", actor: jo, juror: nia, action: "Assigned Nia Ford", stage: "Last reserve",
+        detail: "Nia is next on the reserve roster. The council deadline stays the same." },
+      { at: 39, op: "WithdrawJuror", actor: nia, action: "Withdrew from the appeal", stage: "All reserves withdrew",
+        detail: "I drafted the gate signage agreement for the park. I can’t judge whether it was properly disclosed." },
+      { at: 42, op: "Council", actor: jo, juror: eli, action: "Referred the case to the appeals council", stage: "Council assigned",
+        detail: "Both reserves withdrew. The deadline has passed and Eli is the first eligible delegate from Library Circle." },
+      { at: 43, op: "ClearConflict", actor: eli, action: "Cleared the conflict check", stage: "Council review",
+        detail: "I have no role in Park Council, no business with Bluecup and no connection to either party." },
+      { at: 44, op: "Upheld", actor: eli, action: "Upheld the ruling", stage: "Ruling upheld",
+        detail: "Two years of exclusive ad space contradicts the disclosure. The proposal stays out." },
+      { at: 45, op: "Settle", actor: jo, action: "Settled the upheld ruling", stage: "Settled",
+        detail: "The window closed while the appeal was pending. Now that Eli has ruled, Dion gets his challenge bond back and earns the reward." }
     ]
   },
   {
@@ -170,13 +185,19 @@ export const cases: readonly FeedCase[] = [
         detail: "The drive collects donations on Friday. This is a Saturday swap where families trade costumes." },
       { at: 33, op: "SelectJuror", actor: sam, juror: mira, action: "Referred the appeal to Mira Chen", stage: "Juror assigned",
         detail: "I ruled on the duplicate claim. The group’s standing appeal juror will check the two event listings." },
-      { at: 34, op: "ClearConflict", actor: mira, action: "Filed a conflict disclosure", stage: "Appeal review",
-        detail: "I did not organise either event, represent either party or decide the original challenge." },
-      { at: 35, op: "Overturned", actor: mira, action: "Overturned the ruling", stage: "Appeal won",
-        detail: "The drive and swap are on different days and serve different purposes. I’ve restored the proposal to acceptance review." },
-      { at: 40, op: "Settle", actor: sam, action: "Settled the overturned ruling", stage: "Settled",
-        detail: "Mira overturned the decision. With the window closed, Inez gets her appeal deposit back and earns the reward. Nell never received a payout." },
-      { at: 43, op: "Open", actor: sam, action: "Opened the poll", stage: "Open",
+      { at: 34, op: "WithdrawJuror", actor: mira, action: "Withdrew from the appeal", stage: "Primary withdrew",
+        detail: "I helped book Friday’s costume drive. Someone else should compare the two events." },
+      { at: 40, op: "Escalate", actor: sam, juror: nia, action: "Assigned Nia Ford", stage: "Awaiting reserve",
+        detail: "Nia is our only reserve. If she does not rule by the council deadline, an outside delegate can hear this appeal." },
+      { at: 46, op: "Council", actor: sam, juror: eli, action: "Referred the unanswered appeal to the council", stage: "Reserve timed out",
+        detail: "Nia did not respond. Her assignment expired and Library Circle’s delegate can now review the original evidence." },
+      { at: 47, op: "ClearConflict", actor: eli, action: "Cleared the conflict check", stage: "Council review",
+        detail: "I’m outside Festival Crew. I did not organise either event, represent either party or decide the original challenge." },
+      { at: 48, op: "Overturned", actor: eli, action: "Overturned the ruling", stage: "Appeal won",
+        detail: "The drive collects donations on Friday. This is a Saturday swap where families trade costumes. I’ve restored the proposal to acceptance review." },
+      { at: 49, op: "Settle", actor: sam, action: "Settled the overturned ruling", stage: "Settled",
+        detail: "Eli overturned the decision. Inez gets her appeal deposit back and earns the reward. Nell never received a payout." },
+      { at: 50, op: "Open", actor: sam, action: "Opened the poll", stage: "Open",
         detail: "The costume swap is on the ballot. Inez gets her full proposal bond back." }
     ]
   }

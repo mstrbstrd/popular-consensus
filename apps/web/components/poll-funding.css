@@ -1,0 +1,49 @@
+.poll-funding {
+  scroll-margin-top: 90px;
+  display: grid;
+  gap: 12px;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.poll-funding::before { background: #0b9277; }
+.poll-funding h2, .poll-funding p { margin: 0; }
+.poll-funding summary { cursor: pointer; font-weight: 800; color: var(--cyan-ink); }
+.poll-funding details form { margin-top: 12px; }
+.poll-funding form, .poll-funding label { display: grid; gap: 8px; min-width: 0; }
+.poll-funding form { max-width: 580px; }
+.poll-funding label { font-weight: 700; }
+.poll-funding textarea { min-height: 74px; font-weight: 500; }
+.poll-funding label input:not([type="checkbox"]) { max-width: 190px; font-size: 16px; }
+.poll-funding .fund-consent { grid-template-columns: 20px minmax(0, 1fr); font-weight: 550; cursor: pointer; }
+.fund-consent input { width: 18px; min-height: unset; height: 18px; margin: 2px 0 0; accent-color: #00634b; }
+.poll-funding small, .fund-byline { color: #53636d; font-size: 13px; }
+.fund-heading, .fund-totals, .fund-wallet, .fund-actions, .fund-byline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 5px 12px;
+}
+.fund-heading h2 { font-size: 21px; }
+.fund-heading strong { padding: 4px 10px; background: var(--surface); border-radius: 20px; font-size: 12px; }
+.fund-heading strong[data-status="Open"] { color: #005d82; background: #e3f7ff; }
+.fund-heading strong[data-status="Funded"], .fund-receipt { color: #075844; background: #e6f8f1; }
+.fund-receipt, .fund-wallet { padding: 12px 14px; border-radius: 12px; }
+.fund-purpose { font-size: 16px; font-weight: 650; }
+.fund-wallet { background: #f1f6f9; color: #324853; font-size: 13px; }
+.fund-wallet .icon-label { font-weight: 800; }
+.fund-actions { justify-content: flex-start; }
+.fund-actions p { flex-basis: 100%; }
+.fund-actions button { font-size: 13px; padding: 6px 12px; }
+.fund-totals b { color: #075844; font-size: 22px; }
+.poll-funding progress { width: 100%; height: 10px; border: 0; background: #ebf0f1; border-radius: 12px; overflow: hidden; }
+.poll-funding progress::-moz-progress-bar { background: #0b9277; }
+.poll-funding progress::-webkit-progress-bar { background: #ebf0f1; }
+.poll-funding progress::-webkit-progress-value { background: #0b9277; }
+.poll-funding .fund-main { background: #00634b; color: #fff; justify-self: start; padding: 8px 20px; }
+.poll-funding [role="alert"] { color: var(--red); }
+.fund-post { display: grid; min-width: 0; }
+.fund-post .post { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.fund-link { padding: 8px 14px; background: #e6f8f1; color: #075844; text-decoration: none; border-radius: 0 0 14px 14px; font-size: 14px; font-weight: 750; }
+.fund-link:hover, .fund-link:focus { text-decoration: underline; }

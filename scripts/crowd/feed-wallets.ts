@@ -1,4 +1,4 @@
-// The worker owns a fresh local token and two group escrows. No browser,
+// The worker owns a fresh local token and group escrows. No browser,
 // environment variable or API response selects a chain, signer or method.
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomInt } from "node:crypto";
@@ -11,7 +11,9 @@ import {
   keccak256, parseAbi, parseEventLogs, stringToHex, type Abi, type Address, type Hash, type Hex, type TransactionReceipt
 } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { appealWindowSeconds, cases, cast, openingPc, reserveEscalationSeconds, reviewGroups, reviewTerms } from "../../apps/web/src/feed-cast.ts";
+import {
+  appealWindowSeconds, cases, cast, councilEscalationSeconds, openingPc, reserveEscalationSeconds, reviewGroups, reviewTerms
+} from "../../apps/web/src/feed-cast.ts";
 import type { CivicBond, WalletDirectory, WalletSnapshot } from "../../apps/web/src/feed-types.ts";
 import { check, CheckFailed } from "./metrics.ts";
 
@@ -21,6 +23,8 @@ const escrowAbi = parseAbi([
   "event StageChanged(bytes32 indexed question, address indexed actor, uint8 stage, uint256 held)",
   "event JurorWithdrew(bytes32 indexed question, address indexed juror, uint64 escalationAt)",
   "event ReserveAssigned(bytes32 indexed question, address indexed juror)",
+  "event CouncilScheduled(bytes32 indexed question, uint64 councilAt)",
+  "event CouncilAssigned(bytes32 indexed question, address indexed juror, address expiredReserve)",
   "function questions(bytes32) view returns (address, address, uint8, uint64, bool)",
   "function assignedJuror(bytes32) view returns (address)",
   "function held() view returns (uint256)"
@@ -142,9 +146,14 @@ async function setup(origin: string, chainId: number, signal: AbortSignal): Prom
   const supply = openingPc * cast.length;
   const tokenAddress = await deploy(token, [pc(supply)]);
   const escrowAddresses: Address[] = [];
-  for (const { owner, primaryJurors, reserveJurors } of reviewGroups) {
+  for (const { name, owner, primaryJurors, reserveJurors, councilHome, councilJurors, moderators } of reviewGroups) {
+    if (councilJurors.length) {
+      const home = reviewGroups.find(group => group.name === councilHome);
+      check(home && home.name !== name && home.owner !== owner &&
+        councilJurors.every(i => !moderators.includes(i)), "wallet-council-home");
+    }
     escrowAddresses.push(await deploy(escrow, [tokenAddress, treasuryAddress, addresses[owner],
-      primaryJurors.map(i => addresses[i]), reserveJurors.map(i => addresses[i])]));
+      primaryJurors.map(i => addresses[i]), reserveJurors.map(i => addresses[i]), councilJurors.map(i => addresses[i])]));
   }
   const info = { chainId, addresses: [...addresses], escrowAddresses: [...escrowAddresses], treasuryAddress, tokenAddress };
   const holders = [...addresses, ...escrowAddresses, treasuryAddress];
@@ -202,11 +211,12 @@ async function setup(origin: string, chainId: number, signal: AbortSignal): Prom
   const plans = {
     Publish: ["propose", 1, reviewTerms.proposalBondPc], Challenge: ["challenge", 2, reviewTerms.challengeBondPc],
     Sustained: ["rule", 3, 0], Rejected: ["rule", 4, 0], BondedAppeal: ["appeal", 5, reviewTerms.appealBondPc],
-    WithdrawJuror: ["withdrawJuror", 5, 0], Escalate: ["escalate", 5, 0],
+    WithdrawJuror: ["withdrawJuror", 5, 0], Escalate: ["escalate", 5, 0], Council: ["conveneCouncil", 5, 0],
     Upheld: ["uphold", 6, 0], Open: ["open", 7, 0], Overturned: ["overturn", 8, 0], Settle: ["settle", 9, 0]
   } as const;
   const deadlines = new Map<number, bigint>();
   const escalations = new Map<number, bigint>();
+  const councilDeadlines = new Map<number, bigint>();
   let next = 0;
   async function step(caseId: number, index: number, run: ReadLedger) {
     signal.throwIfAborted();
@@ -217,31 +227,37 @@ async function setup(origin: string, chainId: number, signal: AbortSignal): Prom
     const group = reviewGroups.findIndex(g => g.name === (event.group ?? item.group));
     const address = escrowAddresses[group];
     check(address, "wallet-group");
+    const { primaryJurors, reserveJurors, councilJurors } = reviewGroups[group];
     const op = event.op;
-    const plan = op in plans ? plans[op as keyof typeof plans] : null;
+    // The withdrawal transaction already advanced the reserve roster. Later
+    // API assignments check that transfer of authority without a second tx.
+    const nextReserve = op === "Escalate" && item.steps.slice(0, index).some(s => s.op === "Escalate");
+    const plan = !nextReserve && op in plans ? plans[op as keyof typeof plans] : null;
     const signer = op === "Publish" ? item.steps[0].actor : event.actor;
     const actor = actors[signer];
     const question = keccak256(stringToHex("live-review/" + caseId + "/" + item.title));
     const assigned = (blockNumber?: bigint) => reader.readContract({
       address, abi: escrowAbi, functionName: "assignedJuror", args: [question], blockNumber
     });
-    if (op === "SelectJuror" || op === "WithdrawJuror" || op === "ClearConflict") {
-      const juror = op === "SelectJuror" ? event.juror : signer;
+    if (op === "SelectJuror" || nextReserve || op === "WithdrawJuror" || op === "ClearConflict") {
+      const juror = op === "SelectJuror" || nextReserve ? event.juror : signer;
       check(juror !== undefined && isAddressEqual(await assigned(), addresses[juror]), "wallet-assignment");
     }
-    if (op === "Settle" || op === "Escalate") {
+    if (op === "Settle" || (op === "Escalate" && !nextReserve) || op === "Council") {
       // Anvil mines on demand. Wait for the contract's own deadline and
       // refresh a stale head with an empty block, never by advancing its clock.
-      const deadline = (op === "Settle" ? deadlines : escalations).get(caseId);
+      const deadline = (op === "Settle" ? deadlines : op === "Council" ? councilDeadlines : escalations).get(caseId);
       check(deadline, "wallet-missing-deadline");
       if ((await reader.getBlock()).timestamp < deadline) {
         const remaining = Number(deadline) * 1000 - Date.now();
-        const limit = op === "Settle" ? appealWindowSeconds : reserveEscalationSeconds;
+        const councilWait = councilEscalationSeconds + (reserveJurors.length ? 0 : reserveEscalationSeconds);
+        const limit = op === "Settle" ? appealWindowSeconds : op === "Council" ? councilWait : reserveEscalationSeconds;
         check(remaining <= (limit + 1) * 1000, "wallet-clock");
         if (remaining >= 0) await pause(remaining + 25, undefined, { signal });
         await test.mine({ blocks: 1 });
         check((await reader.getBlock()).timestamp >= deadline, "wallet-window-open");
       }
+      if (op === "Council") check(BigInt(await assigned()) === 0n, "wallet-reserve-expiry");
     }
     async function execute() {
       check(plan, "wallet-operation");
@@ -278,26 +294,54 @@ async function setup(origin: string, chainId: number, signal: AbortSignal): Prom
         check(withdrawn.length === 1 && withdrawn[0].args.question === question &&
           isAddressEqual(withdrawn[0].args.juror, actor.address), "wallet-withdrawal");
         const { escalationAt } = withdrawn[0].args;
-        const primary = reviewGroups[group].primaryJurors;
-        const index = primary.indexOf(signer);
-        check(index !== -1, "wallet-primary");
-        if (index === primary.length - 1) {
+        const primary = primaryJurors.indexOf(signer);
+        const reserve = reserveJurors.indexOf(signer);
+        if (reserve !== -1) {
+          const successor = reserveJurors[reserve + 1], current = await assigned(tx.blockNumber);
+          check(escalationAt === escalations.get(caseId) &&
+            (successor === undefined ? BigInt(current) === 0n : isAddressEqual(current, addresses[successor])),
+            "wallet-reserve-replacement");
+        } else if (primary === primaryJurors.length - 1) {
           const block = await reader.getBlock({ blockNumber: tx.blockNumber });
           check(escalationAt === block.timestamp + BigInt(reserveEscalationSeconds) &&
             BigInt(await assigned(tx.blockNumber)) === 0n, "wallet-escalation-deadline");
           escalations.set(caseId, escalationAt);
         } else {
-          check(escalationAt === 0n && isAddressEqual(await assigned(tx.blockNumber), addresses[primary[index + 1]]),
+          check(primary !== -1 && escalationAt === 0n &&
+            isAddressEqual(await assigned(tx.blockNumber), addresses[primaryJurors[primary + 1]]),
             "wallet-primary-replacement");
         }
       }
+      const scheduled = parseEventLogs({ logs, abi: escrowAbi, eventName: "CouncilScheduled" });
+      if (councilJurors.length && (op === "Escalate" ||
+          (op === "WithdrawJuror" && !reserveJurors.length && signer === primaryJurors.at(-1)))) {
+        const start = op === "Escalate"
+          ? (await reader.getBlock({ blockNumber: tx.blockNumber })).timestamp
+          : escalations.get(caseId);
+        check(start && !councilDeadlines.has(caseId) && scheduled.length === 1 &&
+          scheduled[0].args.question === question && scheduled[0].args.councilAt === start + BigInt(councilEscalationSeconds),
+          "wallet-council-deadline");
+        councilDeadlines.set(caseId, scheduled[0].args.councilAt);
+      } else check(!scheduled.length, "wallet-council-reset");
       if (op === "Escalate") {
         const assignedReserve = parseEventLogs({ logs, abi: escrowAbi, eventName: "ReserveAssigned" });
         const juror = event.juror;
-        check(juror !== undefined && reviewGroups[group].reserveJurors[0] === juror &&
+        check(juror !== undefined && reserveJurors[0] === juror &&
           assignedReserve.length === 1 && assignedReserve[0].args.question === question &&
           isAddressEqual(assignedReserve[0].args.juror, addresses[juror]) &&
           isAddressEqual(await assigned(tx.blockNumber), addresses[juror]), "wallet-reserve-selection");
+      }
+      if (op === "Council") {
+        const council = parseEventLogs({ logs, abi: escrowAbi, eventName: "CouncilAssigned" });
+        const withdrawn = item.steps.slice(0, index).filter(s => s.op === "WithdrawJuror").map(s => s.actor);
+        const expired = reserveJurors.find(i => !withdrawn.includes(i));
+        const juror = event.juror;
+        check(juror !== undefined && councilJurors[0] === juror &&
+          council.length === 1 && council[0].args.question === question &&
+          isAddressEqual(council[0].args.juror, addresses[juror]) &&
+          (expired === undefined ? BigInt(council[0].args.expiredReserve) === 0n :
+            isAddressEqual(council[0].args.expiredReserve, addresses[expired])) &&
+          isAddressEqual(await assigned(tx.blockNumber), addresses[juror]), "wallet-council-selection");
       }
       return { tx, held: events[0].args.held };
     }

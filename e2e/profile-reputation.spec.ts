@@ -79,9 +79,14 @@ test("people earn live badges at settlement and retain public group roles", asyn
   await expect(badges).toContainText("90 days");
   await person(/All people/);
   await person(/Mira Chen/);
-  await expect(badges).toContainText("Jury service");
+  await expect(badges).not.toContainText("Jury service");
   await expect(badges.locator(".pc-badge-card").filter({ hasText: "Park Council" })).toContainText("Reserve juror");
   await expect(badges.locator(".pc-badge-card").filter({ hasText: "Festival Crew" })).toContainText("Appeal juror");
+  await person(/All people/);
+  await person(/Eli Tran/);
+  await expect(badges).toContainText("Appeals council");
+  await expect(badges).toContainText("Library Circle");
+  await expect(badges).toContainText("Jury service");
   count = all.length;
   await expect(badges).toContainText("Trusted reviewer");
   await expect(badges).not.toContainText("Jury service");

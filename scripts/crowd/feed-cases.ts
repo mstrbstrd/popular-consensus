@@ -3,7 +3,7 @@
 import { setTimeout as pause } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import {
-  appealWindowSeconds, cases, cast, reserveEscalationSeconds, reviewGroups, reviewIntervalMs, reviewTerms as rules, type CaseStep
+  appealWindowSeconds, cases, cast, councilEscalationSeconds, reserveEscalationSeconds, reviewGroups, reviewIntervalMs, reviewTerms as rules, type CaseStep
 } from "../../apps/web/src/feed-cast.ts";
 import type { CivicBond as Bond, CivicEvent } from "../../apps/web/src/feed-types.ts";
 import { liveProfileBadges } from "../../apps/web/src/live-profile-badges.ts";
@@ -17,6 +17,7 @@ type Records = {
   assignmentId?: string; selection?: string; disclosure?: string; ruling?: string;
   appealClosesAt?: number; settledAt?: number; openedAt?: number;
   escalatesAt?: number; escalatedAt?: number; selectedJuror?: number; challengedAt?: number;
+  councilAt?: number; councilAssignedAt?: number; timedOutJuror?: number;
   withdrawals?: { jurorId: string; selectionHash: string; conflictDisclosureHash: string }[];
 };
 type Setup = { users: string[]; groups: Map<string, string>; credentialSchemaId: string };
@@ -46,6 +47,12 @@ async function prepare(call: Request, credentialSchemaId: string): Promise<Setup
     check(policy.enabled === true && policy.rule === rule, "civic-rule");
     const members = new Set(cases.flatMap(c => c.steps.filter(s => (s.group ?? c.group) === name).map(s => s.actor)));
     for (const member of [...primaryJurors, ...reserveJurors]) members.add(member);
+    const delegates = [...new Set(reviewGroups.filter(g => g.councilHome === name).flatMap(g => g.councilJurors))];
+    for (const member of delegates) members.add(member);
+    // A council ruling is made by an outsider. Never auto-join a delegate
+    // to the community whose case they will hear.
+    const external = reviewGroups[index].councilJurors;
+    for (const member of external) members.delete(member);
     members.delete(owner);
     for (const member of members) {
       const userId = users[member];
@@ -57,7 +64,7 @@ async function prepare(call: Request, credentialSchemaId: string): Promise<Setup
     }
     // Complete both rosters before the first question. The API selects within
     // each roster by appointment time, then by account ID.
-    for (const [role, roster] of [["Primary", primaryJurors], ["Reserve", reserveJurors]] as const) {
+    for (const [role, roster] of [["Primary", primaryJurors], ["Reserve", reserveJurors], ["Council", delegates]] as const) {
       for (const juror of roster) {
         const userId = id(users[juror]);
         const appointed = await call("appoint", path + "/appeal-jurors", { actor, userId, grant: true, role });
@@ -74,6 +81,14 @@ async function prepare(call: Request, credentialSchemaId: string): Promise<Setup
     });
     check(parameterSet?.id === key && parameterSet.communityId === communityId && parameterSet.status === "Active" &&
       Object.entries(rules).every(([key, value]) => parameterSet[key] === value), "civic-governance");
+  }
+  for (const { name, owner, councilHome } of reviewGroups) {
+    if (!councilHome) continue;
+    const homeCommunityId = id(groups.get(councilHome));
+    const link = await call("council-partner", "/communities/" + id(groups.get(name)) + "/appeal-council", {
+      actor: users[owner], homeCommunityId, grant: true
+    });
+    check(link?.grant === true && link.homeCommunityId === homeCommunityId, "civic-council-partner");
   }
   return { groups, users, credentialSchemaId };
 }
@@ -166,13 +181,16 @@ async function perform(call: Request, setup: Setup, refs: Records, caseId: numbe
       break;
     }
     case "SelectJuror":
-    case "Escalate": {
+    case "Escalate":
+    case "Council": {
       const groupSpec = reviewGroups.find(g => g.name === group)!;
       const withdrawn = spec.steps.slice(0, step).filter(s => s.op === "WithdrawJuror").map(s => s.actor);
-      const reserve = op === "Escalate", selected = spec.steps[step].juror;
-      check(selected !== undefined && selected === (reserve ? groupSpec.reserveJurors[0] : groupSpec.primaryJurors[withdrawn.length]) &&
-        reserve === (withdrawn.length === groupSpec.primaryJurors.length) &&
-        withdrawn.every((account, i) => account === groupSpec.primaryJurors[i]), "civic-jury-order");
+      const council = op === "Council", reserve = op === "Escalate", selected = spec.steps[step].juror;
+      const role = council ? "Council" : reserve ? "Reserve" : "Primary";
+      const local = [...groupSpec.primaryJurors, ...groupSpec.reserveJurors];
+      check(selected !== undefined && selected === (council ? groupSpec.councilJurors[0] : local[withdrawn.length]) &&
+        (role === "Primary") === (withdrawn.length < groupSpec.primaryJurors.length) &&
+        withdrawn.every((account, i) => account === local[i]), "civic-jury-order");
       const jurorId = setup.users[selected];
       const { assignment, selectionArtifact } = await call("assignment", `/challenge-appeals/${id(refs.appealId)}/juror-selection`, {
         selectedBy: actor, jurorId, selectionReason: detail
@@ -184,15 +202,35 @@ async function perform(call: Request, setup: Setup, refs: Records, caseId: numbe
       check(assignment?.challengeAppealId === refs.appealId && assignment.jurorId === jurorId &&
         assignment.selectedBy === actor && assignment.status === "Selected" && assignment.conflictStatus === "PendingDisclosure" &&
         assignment.selectionHash === selectionArtifact?.hash && !excluded.includes(jurorId) &&
-        proof?.jurorId === jurorId && proof.challengeAppealId === refs.appealId && proof.role === (reserve ? "Reserve" : "Primary") &&
+        proof?.jurorId === jurorId && proof.challengeAppealId === refs.appealId && proof.role === role &&
         Date.parse(proof.appointedAt) < refs.challengedAt! && proof.selectedAt === Date.parse(assignment.createdAt) &&
         excluded.every(user => proof.ineligibleActors.includes(user)), "civic-selection");
       // Bind the replacement's selection to the exact earlier disclosures.
       check(isDeepStrictEqual(proof.withdrawals, refs.withdrawals ?? []), "civic-withdrawal-history");
-      if (reserve) {
+      if (council) {
+        const silent = refs.selectedJuror;
+        check(refs.councilAt && Date.parse(proof.councilAt) === refs.councilAt &&
+          proof.selectedAt >= refs.councilAt && proof.selectedAt <= Date.now() &&
+          proof.homeCommunityId === setup.groups.get(id(groupSpec.councilHome)) &&
+          proof.homeCommunityId === assignment.councilHomeId && proof.approvedBy === setup.users[groupSpec.owner] &&
+          proof.appointedBy === setup.users[reviewGroups.find(g => g.name === groupSpec.councilHome)!.owner] &&
+          Date.parse(proof.approvedAt) < refs.challengedAt! &&
+          proof.selectionRule === "first-eligible-cross-community-councillor-after-deadline" &&
+          proof.homeCommunityId !== communityId && !local.includes(selected), "civic-council-selection");
+        if (silent !== undefined) {
+          check(proof.timedOut?.length === 1 && proof.timedOut[0].jurorId === setup.users[silent] &&
+            proof.timedOut[0].selectionHash === refs.selection &&
+            !proof.timedOut[0].conflictDisclosureHash && proof.ineligibleActors.includes(setup.users[silent]), "civic-council-timeout");
+          refs.timedOutJuror = silent;
+        } else check(!proof.timedOut?.length && withdrawn.length === local.length, "civic-council-exhaustion");
+        refs.councilAssignedAt = proof.selectedAt;
+      } else if (reserve) {
         check(refs.escalatesAt && Date.parse(proof.escalationAt) === refs.escalatesAt &&
           proof.selectedAt >= refs.escalatesAt && proof.selectedAt <= Date.now() &&
           proof.selectionRule === "first-eligible-reserve-after-escalation", "civic-reserve-selection");
+        const deadline = refs.councilAt ?? (proof.selectedAt + councilEscalationSeconds * 1000);
+        check(Date.parse(proof.councilAt) === deadline && proof.selectedAt < deadline, "civic-council-clock");
+        refs.councilAt = deadline;
         refs.escalatedAt = proof.selectedAt;
       } else check(proof.escalationAt === null, "civic-primary-selection");
       refs.selectedJuror = selected;
@@ -212,8 +250,9 @@ async function perform(call: Request, setup: Setup, refs: Records, caseId: numbe
       check(assignment?.id === refs.assignmentId && assignment.jurorId === actor &&
         assignment.status === (withdrawing ? "Withdrawn" : "Selected") && assignment.selectionHash === refs.selection &&
         assignment.conflictStatus === (withdrawing ? "ConflictDeclared" : "Clear") &&
-        assignment.conflictDisclosureHash === disclosureArtifact?.hash && proof?.role === (refs.escalatedAt ? "Reserve" : "Primary") &&
+        assignment.conflictDisclosureHash === disclosureArtifact?.hash && proof?.role === (refs.councilAssignedAt ? "Council" : refs.escalatedAt ? "Reserve" : "Primary") &&
         proof.jurorId === actor && proof.hasConflict === withdrawing && proof.assignmentId === refs.assignmentId &&
+        (!refs.councilAt || Date.parse(proof.councilAt) === refs.councilAt) &&
         proof.challengeAppealId === refs.appealId && proof.escalationAt === escalationAt, "civic-disclosure");
       refs.disclosure = id(disclosureArtifact.hash);
       if (withdrawing) {
@@ -221,7 +260,7 @@ async function perform(call: Request, setup: Setup, refs: Records, caseId: numbe
         if (account === primary.at(-1)) {
           check(Date.parse(escalationAt) - proof.disclosedAt === reserveEscalationSeconds * 1000, "civic-escalation-clock");
           refs.escalatesAt = Date.parse(escalationAt);
-        } else check(escalationAt === null, "civic-premature-escalation");
+        } else check(escalationAt === (refs.escalatesAt ? new Date(refs.escalatesAt).toISOString() : null), "civic-premature-escalation");
         (refs.withdrawals ??= []).push({
           jurorId: actor, selectionHash: id(refs.selection), conflictDisclosureHash: refs.disclosure
         });
@@ -237,8 +276,9 @@ async function perform(call: Request, setup: Setup, refs: Records, caseId: numbe
       const proof = resolutionArtifact?.value;
       const original = setup.users[spec.steps.find(s => s.op === "Sustained")!.actor];
       check(appeal?.id === refs.appealId && appeal.status === op && appeal.resolvedBy === actor &&
-        refs.selectedJuror === account && proof?.role === (refs.escalatedAt ? "Reserve" : "Primary") &&
+        refs.selectedJuror === account && proof?.role === (refs.councilAssignedAt ? "Council" : refs.escalatedAt ? "Reserve" : "Primary") &&
         proof.escalationAt === (refs.escalatesAt ? new Date(refs.escalatesAt).toISOString() : null) &&
+        (!refs.councilAt || Date.parse(proof.councilAt) === refs.councilAt) &&
         actor !== original && proof?.originalJuror === original && proof.juror === actor &&
         proof.jurorAssignmentId === id(refs.assignmentId) && proof.conflictDisclosureHash === id(refs.disclosure),
         "civic-bonded-ruling");
@@ -331,8 +371,8 @@ export async function runCases(call: Request, credentialSchemaId: string, start:
     for (const { caseId, step, event } of schedule) {
       await pause(Math.max(0, start + event.at * reviewIntervalMs - performance.now()), undefined, { signal });
       const record = refs[caseId], spec = cases[caseId];
-      if (event.op === "Settle" || event.op === "Escalate") {
-        const deadline = event.op === "Settle" ? record.appealClosesAt : record.escalatesAt;
+      if (event.op === "Settle" || event.op === "Escalate" || event.op === "Council") {
+        const deadline = event.op === "Settle" ? record.appealClosesAt : event.op === "Council" ? record.councilAt : record.escalatesAt;
         check(deadline, "civic-missing-deadline");
         while (Date.now() < deadline) {
           await pause(deadline - Date.now(), undefined, { signal });
@@ -370,14 +410,16 @@ export async function runCases(call: Request, credentialSchemaId: string, start:
         });
         return bonds;
       });
-      const evidence = event.op === "SelectJuror" || event.op === "Escalate" ? record.selection :
+      const evidence = ["SelectJuror", "Escalate", "Council"].includes(event.op) ? record.selection :
         event.op === "ClearConflict" || event.op === "WithdrawJuror" ? record.disclosure :
         event.op === "Upheld" || event.op === "Overturned" ? record.ruling : undefined;
       const notice: CivicNotice = { kind: "civic", caseId, step, bonds, reputation, wallet,
         ...(["Sustained", "Rejected"].includes(event.op) && { appealClosesAt: record.appealClosesAt }),
         ...(event.op === "Settle" && { settledAt: record.settledAt }),
-        ...(event.op === "WithdrawJuror" && record.escalatesAt && { escalatesAt: record.escalatesAt }),
-        ...(event.op === "Escalate" && { escalatedAt: record.escalatedAt }),
+        ...(event.op === "WithdrawJuror" && !record.escalatedAt && record.escalatesAt && { escalatesAt: record.escalatesAt }),
+        ...(event.op === "Escalate" && { escalatedAt: record.escalatedAt, councilAt: record.councilAt }),
+        ...(event.op === "Council" && { councilAssignedAt: record.councilAssignedAt }),
+        ...(event.op === "Council" && record.timedOutJuror !== undefined && { timedOutJuror: record.timedOutJuror }),
         ...(event.at === 0 && { directory: wallets.info }), ...(evidence && { evidence }) };
       // Poll author badges use the API opening instant, before network delivery.
       events.push({ ...notice, ts: record.openedAt ?? Date.now() });

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { BookOpen, Check, ChevronDown, ChevronUp, MessageCircle, Pizza, Radio, ShieldCheck, Square, Vote, Wrench } from "lucide-react";
 import { memberName, topics } from "../src/fictional-feed";
 import { cases, cast } from "../src/feed-cast";
+import { FundingProgress } from "./FeedFunding";
 import { CivicFeed, CastFace } from "./CivicFeed";
 import type { FeedEvent, FeedRun, FeedState } from "../src/feed-types";
 import "./feed-simulation.css";
@@ -73,7 +74,7 @@ export function useFeedSimulation(onFeed: boolean, focus: boolean) {
       setError(false);
       if (writing || next?.id !== previous?.id || next?.events.length !== previous?.events.length ||
           next?.status !== previous?.status || next?.opened.length !== previous?.opened.length ||
-          next?.civic?.length !== previous?.civic?.length) setRun(next);
+          next?.funding?.length !== previous?.funding?.length || next?.civic?.length !== previous?.civic?.length) setRun(next);
     } catch {
       if (request.current === controller) setError(true);
     } finally {
@@ -157,9 +158,9 @@ export function FeedControls({ demo }: { demo: Demo }) {
           <b>{votes} votes</b><b>{comments} comments</b>
           {run.civic && <b>{run.civic.length} review {run.civic.length === 1 ? "action" : "actions"}</b>}
         </div>
-        <p>Fictional accounts and funded test wallets on a local chain. Ballot choices stay off the feed.</p>
+        <p>Watch pledges in Funding and outside rulings in Appeals. All accounts and funds are simulated.</p>
       </> :
-        <p>{enabled ? "Watch 300 neighbours vote. About a minute in, follow the water station appeal as both jurors withdraw." :
+        <p>{enabled ? "Watch 300 neighbours vote, fund a poll and call in an outside council when reserves withdraw or go silent." :
           visible && enabled === false ? "Start the local demo to watch simulated people vote and comment here." :
           "Ask something silly or weigh in on a local issue. Use made-up details in this demo."}</p>}
       {error && <p className="feed-sim-alert" role="alert">Updates interrupted. Reconnecting to the local feed…</p>}
@@ -246,6 +247,7 @@ function PollPost({ run, topic }: { run: FeedRun; topic: number }) {
       </div>
       <h2>{poll.title}</h2>
       <p className="post-summary">{poll.body}</p>
+      <FundingProgress compact topic={topic} funding={run.funding ?? []} stopped={!active(run)} />
       {counts && <div className="feed-sim-counts" aria-label="Checked result">
         {["Support", "Oppose", "Abstain"].map((label, i) =>
           <span key={label}>{label} <b>{counts[i]}</b></span>)}
@@ -281,7 +283,7 @@ function PollPost({ run, topic }: { run: FeedRun; topic: number }) {
 export function FeedPosts({ run, focus }: { run: FeedRun; focus: Demo["review"] }) {
   return (
     <section className="post-list feed-sim-posts" aria-label="Simulated polls">
-      {run.civic && <CivicFeed events={run.civic} status={run.status} focus={focus} />}
+      {run.civic && <CivicFeed funding={run.funding} events={run.civic} status={run.status} focus={focus} />}
       {!run.opened.length && active(run) && <p role="status">Opening three temporary polls…</p>}
       {run.opened.map(topic => <PollPost key={topic} run={run} topic={topic} />)}
     </section>

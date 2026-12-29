@@ -50,3 +50,14 @@
   .jury-state, .civic button.jury-strip { display: grid; grid-template-columns: 18px minmax(0, 1fr); }
   .jury-strip > span:last-child, .jury-state > span { grid-column: 2; }
 }
+
+.civic [data-phase=council] { --jury-bg: #edf5ff; --jury-accent: #233f88; --jury-line: #bed5f6; }
+.jury-council { padding-top: 6px; }
+.jury-council .jury-clock strong { display: flex; align-items: center; gap: 5px; font-size: 13px; }
+.jury-council p { font-size: 12px; margin: 3px 0 7px; }
+.jury-list { align-content: start; }
+@media (min-width: 650px) {
+  .jury-council .jury-list { grid-template-columns: 1fr 1fr; column-gap: 28px; }
+  .jury-council .jury-list strong { grid-column: 1 / -1; }
+  .jury-council .jury-list button + button { border: 0; }
+}

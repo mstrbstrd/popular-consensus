@@ -4,12 +4,13 @@ export type ReviewGroup = {
   role: "Owner" | "Moderator";
   enabled: boolean;
   rule: string;
+  councilPartners?: { id: string; name: string; enabled: boolean }[];
   members: {
     id: string;
     displayName: string;
     moderator: boolean;
     appealJuror?: boolean;
-    appealJurorRole?: "Primary" | "Reserve" | null;
+    appealJurorRole?: "Primary" | "Reserve" | "Council" | null;
   }[];
 };
 

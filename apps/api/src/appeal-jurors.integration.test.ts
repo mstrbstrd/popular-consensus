@@ -35,10 +35,10 @@ describe.skipIf(process.env.RUN_DB_TESTS !== "true")("standing jurors for bonded
   afterEach(() => { vi.useRealTimers(); });
   afterAll(async () => { await app.close(); await prisma.$disconnect(); });
 
-  async function openChallenge() {
+  async function openChallenge(audience = "Public") {
     const created = await post("/questions", {
       title: "Should the club sponsor a free open day?", body: "A local registry question about a festival.",
-      sponsorDisclosure: "No sponsor.", proposer: owner, communityId: group
+      sponsorDisclosure: "No sponsor.", proposer: owner, communityId: group, audience
     });
     expect(created.statusCode).toBe(200);
     const path = `/questions/${created.json().question.id}/challenges`;
@@ -57,6 +57,36 @@ describe.skipIf(process.env.RUN_DB_TESTS !== "true")("standing jurors for bonded
     const responses = await Promise.all([file(), file()]);
     expect(responses.map(r => r.statusCode).sort()).toEqual([200, 409]);
     return responses.find(r => r.statusCode === 200)!.json().appeal.id as string;
+  }
+
+  async function council(enable = true, homeOwner = "user-library_owner") {
+    if (homeOwner === "user-library_owner") expect((await post("/users", { username: "library_owner", displayName: "Library owner" })).statusCode).toBe(200);
+    const home = (await post("/communities", {
+      name: "Library Circle", slug: "library-circle", creatorId: homeOwner, description: "A separate public association."
+    })).json().community.id as string;
+    const approve = (grant = true, actor = owner) =>
+      post(`/communities/${group}/appeal-council`, { actor, homeCommunityId: home, grant });
+    const nominate = (userId: string, grant = true, actor = homeOwner) =>
+      post(`/communities/${home}/appeal-jurors`, { actor, userId, grant, role: "Council" });
+    async function add(username: string) {
+      const userId = "user-" + username;
+      expect((await post("/users", { username, displayName: "Library delegate" })).statusCode).toBe(200);
+      expect((await post(`/communities/${home}/join`, { userId })).statusCode).toBe(200);
+      expect((await nominate(userId)).statusCode).toBe(200);
+      return userId;
+    }
+    const first = await add("delegate_one"), second = await add("delegate_two");
+    if (enable) expect((await approve()).statusCode).toBe(200);
+    return { home, first, second, nominate, approve, add };
+  }
+
+  async function reachReserve(id: string) {
+    const assigned = (await select(id)).json().assignment;
+    const last = (await disclose(assigned.id, true)).json();
+    const deadline = Date.parse(last.escalationAt);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(deadline);
+    return deadline;
   }
 
   it("limits appointments to owners and direct members without conferring other powers", async () => {
@@ -262,7 +292,223 @@ describe.skipIf(process.env.RUN_DB_TESTS !== "true")("standing jurors for bonded
     }
   });
 
-  it("keeps a result challenged while a reserve waits and rejects conflicted or revoked reserves", async () => {
+  it("requires two independent public owners and shows only the home group's nominated role", async () => {
+    const { home, first, approve, nominate } = await council(false);
+    expect((await approve(true, guide)).statusCode).toBe(403);
+    expect((await nominate(first, false, owner)).statusCode).toBe(403);
+    expect((await post(`/communities/${group}/appeal-council`, { actor: owner, homeCommunityId: group, grant: true })).statusCode).toBe(409);
+    const choices = async () => (await app.inject({ method: "GET", url: "/question-reviews?userId=" + owner })).json()
+      .groups.find((g: { id: string }) => g.id === group).councilPartners;
+    expect(await choices()).toContainEqual({ id: home, name: "Library Circle", enabled: false });
+    expect((await approve()).json()).toEqual({ homeCommunityId: home, grant: true });
+    expect(await choices()).toContainEqual({ id: home, name: "Library Circle", enabled: true });
+    const badges = async () => (await app.inject({ method: "GET", url: "/profiles/resolve?userId=" + first })).json().badges;
+    expect(await badges()).toMatchObject([{ category: "Role", label: "Appeals council", group: { id: home } }]);
+    expect((await approve(false)).statusCode).toBe(200);
+    await prisma.community.update({ where: { id: home }, data: { visibility: "Private" } });
+    expect(await choices()).toEqual([]);
+    expect(await badges()).toEqual([]);
+    expect((await approve()).statusCode).toBe(409);
+    expect((await nominate(first)).statusCode).toBe(409);
+  });
+
+  it("does not allow an owner to appoint an outside council via another group they control", async () => {
+    const { approve } = await council(false, owner);
+    expect((await approve()).statusCode).toBe(409);
+  });
+
+  it("excludes a council controlled by a party to the case", async () => {
+    const { first } = await council(true, challenger);
+    await grant();
+    const id = await hearing();
+    const eligible = await reachReserve(id);
+    expect((await appeal(id)).councilAt).toBeNull();
+    vi.setSystemTime(eligible + 3600_000);
+    expect((await select(id, first)).statusCode).toBe(403);
+  });
+
+  it("shares one deadline across reserves and after both withdraw forwards only to the preapproved council", async () => {
+    const { home, first, second, add } = await council();
+    await grant();
+    const a = await appoint("reserve_a"), b = await appoint("reserve_b");
+    const id = await hearing();
+    const late = await add("delegate_late");
+    const { questionId, challengeId } = await appeal(id);
+    const settle = () => post(`/questions/${questionId}/challenges/${challengeId}/settle`, { curator: guide });
+    const started = (await reachReserve(id)) + 5000;
+    vi.setSystemTime(started);
+    const councilAt = new Date(started + 3600_000).toISOString();
+    const firstReserve = (await select(id, a)).json();
+    expect(firstReserve).toMatchObject({ councilAt, selectionArtifact: { value: { role: "Reserve", councilAt } } });
+    vi.setSystemTime(started + 1000);
+    expect((await disclose(firstReserve.assignment.id, true, a)).json().councilAt).toBe(councilAt);
+    const secondReserve = (await select(id, b)).json();
+    expect(secondReserve.councilAt).toBe(councilAt);
+    expect((await disclose(secondReserve.assignment.id, true, b)).json().councilAt).toBe(councilAt);
+    vi.setSystemTime(Date.parse(councilAt) - 1);
+    expect((await select(id, first)).statusCode).toBe(403);
+    const question = (await app.inject({ method: "GET", url: "/questions/" + questionId })).json().question;
+    expect(question.challenges[0]).toMatchObject({ appealPending: true, councilAt });
+    expect((await settle()).statusCode).toBe(409);
+    vi.setSystemTime(new Date(councilAt));
+    for (const blocked of [member, guide, a, b, second, late]) expect((await select(id, blocked)).statusCode).toBe(403);
+    const picks = await Promise.all([select(id, first), select(id, first)]);
+    expect(picks.map(p => p.statusCode).sort()).toEqual([200, 409]);
+    const picked = picks.find(p => p.statusCode === 200)!.json();
+    expect(picked.selectionArtifact.value).toMatchObject({
+      role: "Council", councilAt, homeCommunityId: home, selectedAt: Date.parse(councilAt), approvedBy: owner,
+      selectionRule: "first-eligible-cross-community-councillor-after-deadline", timedOut: [],
+      withdrawals: [{ jurorId: member }, { jurorId: a }, { jurorId: b }]
+    });
+    expect((await rule(id, first)).statusCode).toBe(409);
+    expect((await disclose(picked.assignment.id, false, first)).json().disclosureArtifact.value)
+      .toMatchObject({ role: "Council", homeCommunityId: home, councilAt });
+    expect((await settle()).statusCode).toBe(409);
+    const verdict = await rule(id, first);
+    expect(verdict.json().resolutionArtifact.value).toMatchObject({ role: "Council", homeCommunityId: home, councilAt });
+    expect(await prisma.bond.count({ where: { questionId, status: "Escrowed" } })).toBe(3);
+    const settles = await Promise.all([settle(), settle()]);
+    expect(settles.map(s => s.statusCode).sort()).toEqual([200, 409]);
+    expect(await prisma.reputationEvent.findMany({ where: { sourceId: id } })).toEqual([
+      expect.objectContaining({ account: first, reason: "JurorService" })
+    ]);
+  });
+
+  it.each([false, true])("marks an unresponsive reserve as timed out without inventing a recusal, cleared=%s", async cleared => {
+    const { home, first } = await council();
+    await grant();
+    const standby = await appoint("silent_juror");
+    const id = await hearing();
+    const { questionId } = await appeal(id);
+    await reachReserve(id);
+    const { assignment, councilAt } = (await select(id, standby)).json();
+    const conflictDisclosureHash = cleared ? (await disclose(assignment.id, false, standby)).json().disclosureArtifact.hash : null;
+    vi.setSystemTime(new Date(councilAt));
+    expect((await rule(id, standby)).statusCode).toBe(403);
+    expect((await disclose(assignment.id, true, standby)).statusCode).toBe(403);
+    const referred = (await select(id, first)).json();
+    expect(referred.selectionArtifact.value).toMatchObject({
+      role: "Council", homeCommunityId: home, councilAt, withdrawals: [{ jurorId: member }],
+      timedOut: [{ jurorId: standby, selectionHash: assignment.selectionHash, conflictDisclosureHash }],
+      ineligibleActors: expect.arrayContaining([member, standby, guide, challenger, owner])
+    });
+    const saved = await prisma.jurorAssignment.findUnique({ where: { id: assignment.id } });
+    expect(saved).toMatchObject({ status: "TimedOut", conflictStatus: cleared ? "Clear" : "PendingDisclosure", conflictDisclosureHash });
+    expect((await rule(id, standby)).statusCode).toBe(403);
+    expect((await disclose(referred.assignment.id, false, first)).statusCode).toBe(200);
+    expect((await rule(id, first)).statusCode).toBe(200);
+    const response = await app.inject({ method: "GET", url: "/questions/" + questionId + "/challenge-appeals?userId=" + owner });
+    expect(PublicApiV0ChallengeAppealsResponseSchema.parse(response.json()).appeals[0]).toMatchObject({ councilAt, resolvedBy: first });
+    const exported = await app.inject({ method: "GET", url: "/communities/" + group + "/export?userId=" + guide });
+    const { exportArtifact, bundle } = PublicApiV0CommunityExportResponseSchema.parse(exported.json());
+    expect(exportArtifact.artifact).toMatchObject({ challengeAppeals: [{ councilAt, resolvedBy: first }] });
+    expect(bundle.artifacts).toContainEqual(expect.objectContaining({ hash: referred.selectionArtifact.hash, value: referred.selectionArtifact.value }));
+  });
+
+  it("starts the second clock at reserve eligibility when the roster is empty and holds escrow if delegates run out", async () => {
+    const { first, second, nominate } = await council();
+    await grant();
+    const id = await hearing();
+    const eligible = await reachReserve(id);
+    expect((await appeal(id)).councilAt?.getTime()).toBe(eligible + 3600_000);
+    vi.setSystemTime(eligible + 3600_000);
+    const picked = (await select(id, first)).json().assignment;
+    expect((await disclose(picked.id, true, first)).statusCode).toBe(200);
+    expect((await select(id, first)).statusCode).toBe(403);
+    const replacement = (await select(id, second)).json().assignment;
+    expect((await disclose(replacement.id, false, second)).statusCode).toBe(200);
+    expect((await nominate(second, false)).statusCode).toBe(200);
+    expect((await nominate(second)).statusCode).toBe(200);
+    expect((await rule(id, second)).statusCode).toBe(403);
+    expect((await select(id, second)).statusCode).toBe(403);
+    expect(await prisma.bond.findFirst({ where: { challengeAppealId: id } })).toMatchObject({ status: "Escrowed" });
+    expect(await prisma.reputationEvent.count({ where: { sourceId: id } })).toBe(0);
+  });
+
+  it("honours a timely reserve ruling and never reopens the appeal for the council", async () => {
+    const { first } = await council();
+    await grant();
+    const standby = await appoint("responsive_reserve");
+    const id = await hearing();
+    await reachReserve(id);
+    const { assignment, councilAt } = (await select(id, standby)).json();
+    expect((await disclose(assignment.id, false, standby)).statusCode).toBe(200);
+    vi.setSystemTime(Date.parse(councilAt) - 1);
+    expect((await rule(id, standby)).statusCode).toBe(200);
+    vi.setSystemTime(new Date(councilAt));
+    expect((await select(id, first)).statusCode).toBe(409);
+    expect((await appeal(id)).resolvedBy).toBe(standby);
+  });
+
+  it("audits the loss of council independence on reassignment without fabricating a recusal", async () => {
+    const { home, first, second } = await council();
+    await grant();
+    const id = await hearing();
+    const when = await reachReserve(id);
+    vi.setSystemTime(when + 3600_000);
+    const picked = (await select(id, first)).json().assignment;
+    const clear = (await disclose(picked.id, false, first)).json().disclosureArtifact.hash;
+    expect((await post(`/communities/${group}/join`, { userId: first })).statusCode).toBe(200);
+    expect((await rule(id, first)).statusCode).toBe(403);
+    expect((await select(id, second, challenger)).statusCode).toBe(403);
+    const original = () => prisma.jurorAssignment.findUniqueOrThrow({ where: { id: picked.id } });
+    expect((await original()).status).toBe("Selected");
+    const picks = await Promise.all([select(id, second), select(id, second)]);
+    expect(picks.map(p => p.statusCode).sort()).toEqual([200, 409]);
+    const next = picks.find(p => p.statusCode === 200)!.json();
+    expect(next.selectionArtifact.value).toMatchObject({
+      role: "Council", homeCommunityId: home, timedOut: [], ineligibleActors: expect.arrayContaining([first]),
+      withdrawals: [{ jurorId: member }, { jurorId: first, selectionHash: picked.selectionHash, conflictDisclosureHash: clear,
+        homeCommunityId: home, reason: "CouncilEligibilityLost" }]
+    });
+    expect(await original()).toMatchObject({ status: "Ineligible", conflictStatus: "Clear", conflictDisclosureHash: clear });
+    expect((await disclose(next.assignment.id, false, second)).statusCode).toBe(200);
+    expect((await rule(id, first)).statusCode).toBe(403);
+    expect((await rule(id, second)).statusCode).toBe(200);
+    expect(await prisma.reputationEvent.findMany({ where: { sourceId: id } })).toEqual([
+      expect.objectContaining({ account: second, reason: "JurorService" })
+    ]);
+  });
+
+  it("starts a clock if the last unassigned reserve is revoked and never permits reapproval to change a pending case", async () => {
+    const { first, second, approve } = await council();
+    await grant();
+    const revoked = await appoint("revoked_reserve");
+    const id = await hearing();
+    const eligible = await reachReserve(id);
+    expect((await appeal(id)).councilAt).toBeNull();
+    expect((await reserve(revoked, false)).statusCode).toBe(200);
+    expect((await appeal(id)).councilAt?.getTime()).toBe(eligible + 3600_000);
+    vi.setSystemTime(eligible + 3600_000);
+    const picked = (await select(id, first)).json().assignment;
+    expect((await disclose(picked.id, false, first)).statusCode).toBe(200);
+    expect((await approve(false)).statusCode).toBe(200);
+    expect((await approve()).statusCode).toBe(200);
+    expect((await rule(id, first)).statusCode).toBe(403);
+    expect((await select(id, second)).statusCode).toBe(403);
+    expect(await prisma.bond.findFirst({ where: { challengeAppealId: id } })).toMatchObject({ status: "Escrowed" });
+  });
+
+  it("keeps late approvals and restricted questions outside the council, and excludes members of the referring group", async () => {
+    const { first, second, approve } = await council(false);
+    await grant();
+    const old = await hearing();
+    expect((await approve()).statusCode).toBe(200);
+    const restricted = (await (await openChallenge("Members"))()).json().appeal.id;
+    const id = await hearing();
+    expect((await post(`/communities/${group}/join`, { userId: first })).statusCode).toBe(200);
+    for (const blocked of [old, restricted]) {
+      const picked = (await select(blocked)).json().assignment;
+      expect((await disclose(picked.id, true)).json().councilAt).toBeNull();
+    }
+    const when = await reachReserve(id);
+    vi.setSystemTime(when + 3600_000);
+    for (const blocked of [old, restricted, id]) expect((await select(blocked, first)).statusCode).toBe(403);
+    expect((await select(id, second)).statusCode).toBe(200);
+  });
+
+  it.each([false, true])("keeps result challenges open through reserve revocation and outside referral=%s", async outside => {
+    const delegates = outside ? await council() : null;
     expect((await grant()).statusCode).toBe(200);
     expect((await reserve(guide)).statusCode).toBe(200);
     expect((await reserve(challenger)).statusCode).toBe(200);
@@ -293,13 +539,22 @@ describe.skipIf(process.env.RUN_DB_TESTS !== "true")("standing jurors for bonded
     expect((await post(path + "/settle", { curator: guide })).statusCode).toBe(409);
     expect((await select(id, guide, owner)).statusCode).toBe(403);
     expect((await select(id, challenger)).statusCode).toBe(403);
-    const assignment = (await select(id, first)).json().assignment;
+    const referred = (await select(id, first)).json();
+    const assignment = referred.assignment;
     expect((await disclose(assignment.id, false, first)).statusCode).toBe(200);
     expect((await reserve(first, false)).statusCode).toBe(200);
     expect((await rule(id, first)).statusCode).toBe(403);
     const replacement = (await select(id, next)).json().assignment;
     expect((await disclose(replacement.id, false, next)).statusCode).toBe(200);
-    expect((await rule(id, next)).statusCode).toBe(200);
+    if (delegates) {
+      vi.setSystemTime(new Date(referred.councilAt));
+      expect((await rule(id, next)).statusCode).toBe(403);
+      expect((await post(poll + "/finalize", { curator: guide })).statusCode).toBe(409);
+      expect((await post(path + "/settle", { curator: guide })).statusCode).toBe(409);
+      const delegate = (await select(id, delegates.first)).json().assignment;
+      expect((await disclose(delegate.id, false, delegates.first)).statusCode).toBe(200);
+      expect((await rule(id, delegates.first)).statusCode).toBe(200);
+    } else expect((await rule(id, next)).statusCode).toBe(200);
     expect((await post(path + "/settle", { curator: guide })).statusCode).toBe(200);
     expect((await post(poll + "/finalize", { curator: guide })).statusCode).toBe(200);
   });

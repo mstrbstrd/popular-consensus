@@ -98,18 +98,78 @@ can forward the case only to that person.
    complete the same conflict check. If that person withdraws, the next
    eligible reserve can take over without a new wait. The original appeal
    and all deposits remain in place throughout.
-5. Only a verdict and the end of the original filing window allow
-   settlement. If the reserve list is empty or exhausted, the dispute
-   stays open and the funds stay locked. Neither a late appointment nor
-   the passage of time authorizes a payout. Cases already missing a jury
-   before this upgrade still need a separate recovery policy.
+5. If the group arranged outside review before the challenge, an unresolved
+   public appeal can go to its partner council after a second deadline.
+   Settlement requires a verdict and the end of the original filing window.
 
-For API clients, the `role` field on
-`POST /communities/:id/appeal-jurors` accepts `Primary` or `Reserve`.
-Omitting it preserves the original primary behavior. Pass the matching
-role when revoking an appointment. The disclosure response includes
-`escalationAt` once the last primary steps aside. The later selection
-record links the earlier withdrawals and conflict disclosures.
+## Cross-community appeals council
+
+In the [live feed](http://127.0.0.1:3000/feed?live=1), choose **Appeals**.
+For the water station, both Park Council reserves declare conflicts. For
+the costume swap, Festival Crew’s reserve misses the deadline. Eli Tran
+from Library Circle checks for conflicts in each case, upholds the
+sponsorship finding and overturns the duplicate finding. The two groups
+settle separately. Each case keeps all 155 test PC through the handoff.
+
+### Set up a partnership
+
+1. The owner of a public group opens **Question review → Group settings →
+   Standing appeal jurors** and chooses **Nominate delegate** for an active
+   direct member. This person can serve other groups. Their public profile
+   shows **Appeals council** alongside the nominating group’s name.
+2. The owner of a different public group opens **Cross-community appeals
+   council** in **Group settings**, chooses the nominating group and selects
+   **Add partner**. Both owners must act before the challenge. Removing a
+   partner or revoking a nomination ends its pending assignments. Reinstating
+   it cannot make it eligible for an earlier challenge.
+3. For each public question or result appeal, the server checks that the
+   groups have different owners. It excludes a partner controlled by a
+   party to the case and excludes local members, parties, the original
+   juror and prior withdrawn or timed-out jurors. Delegates must still
+   hold active direct membership and their original nomination. The first
+   eligible nominee by appointment time, then user ID and home group ID,
+   hears the case. The curator cannot skip ahead. The delegate must
+   disclose conflicts before ruling. If they recuse themselves the next
+   eligible delegate can serve without a new waiting period.
+
+### Deadlines and evidence
+
+| Clock | Starts when | Live trial | Ordinary default |
+| --- | --- | --- | --- |
+| Appeal filing | The initial ruling is recorded | 15 seconds | 1 hour |
+| Reserve eligibility | The final eligible primary steps aside | 8 seconds | 1 hour |
+| Council eligibility | The first reserve is assigned, or reserves become eligible if no reserve is available | 12 seconds | 1 hour |
+
+Each ordinary interval uses the group’s `challengeWindowHours` fixed at
+the original ruling. Reserve withdrawals and replacements never restart
+the council clock. Even if all reserves withdraw early, the curator must
+wait until the council deadline. At that instant a reserve loses authority
+to rule, even if they already cleared their conflict check. The curator
+can then request a referral. The live trial performs that step automatically.
+
+| API call | Request or evidence |
+| --- | --- |
+| `POST /communities/:id/appeal-jurors` | Send `actor`, `userId`, `grant` and `role`. Choose `Primary` (default), `Reserve` or `Council`. Revoke with the same role and `grant: false`. |
+| `POST /communities/:id/appeal-council` | The referring owner sends `actor`, `homeCommunityId` and `grant`. The owner’s `GET /question-reviews` lists `councilPartners`. |
+| `POST /challenge-appeals/:appealId/juror-selection` | The curator sends `selectedBy`, `jurorId` and `selectionReason`. The selection artifact records the role, deadline, previous selection and disclosure hashes, and for a council delegate the home group and approval. |
+| `POST /juror-assignments/:assignmentId/conflict-disclosure` | The assigned person supplies `jurorId`, `hasConflict` and `disclosure`. A declared conflict records a withdrawal. |
+| `POST /challenge-appeals/:appealId/ruling` | The cleared juror supplies `juror`, `ruling` and `resolution`. The ruling references the conflict disclosure. |
+
+The question view reports pending deadlines as `escalationAt` and
+`councilAt`. The appeal record and community export retain these times
+after resolution. Referral records distinguish `withdrawals` from
+`timedOut`. An unanswered reserve assignment becomes `TimedOut` on
+referral. If a delegate joins the referring group, the curator can refer
+the case to the next eligible delegate. The earlier assignment becomes
+`Ineligible` and the withdrawal record says `CouncilEligibilityLost`.
+Both events retain the original disclosures and earn no service points.
+
+Restricted questions and groups without an eligible prearranged council
+keep the local process. No outside reviewer receives private material.
+If delegates run out, a curator is unavailable, or a primary or council
+juror stops responding, the appeal can remain unresolved. Escrow stays
+locked. Earlier cases without a roster still need a recovery policy.
+The simulation uses separate fictional accounts under a single operator.
 
 The launcher uses a development API that supports fictional accounts without
 credentials. Use fictional data. Registered accounts need a valid session

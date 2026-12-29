@@ -733,7 +733,7 @@ export const ChallengeAppealTargetTypeSchema = z.enum(["QuestionChallenge", "Res
 export const ChallengeAppealStatusSchema = z.enum(["Pending", "Upheld", "Overturned"]);
 export const JurorTargetTypeSchema = z.enum(["QuestionChallenge", "ResultChallenge", "ChallengeAppeal"]);
 export const JurorConflictStatusSchema = z.enum(["PendingDisclosure", "Clear", "ConflictDeclared"]);
-export const JurorAssignmentStatusSchema = z.enum(["Selected", "Withdrawn"]);
+export const JurorAssignmentStatusSchema = z.enum(["Selected", "Withdrawn", "TimedOut", "Ineligible"]);
 
 export const ChallengeAppealSchema = z
   .object({
@@ -748,6 +748,7 @@ export const ChallengeAppealSchema = z
     appealHash: z.string(),
     appeal: z.string().optional(),
     escalationAt: z.union([z.string().datetime(), z.date()]).nullable().optional(),
+    councilAt: z.union([z.string().datetime(), z.date()]).nullable().optional(),
     status: ChallengeAppealStatusSchema,
     resolutionHash: z.string().nullable(),
     resolution: z.string().nullable().optional(),
@@ -767,6 +768,7 @@ export const JurorAssignmentSchema = z
     challengeAppealId: z.string().nullable(),
     jurorId: z.string(),
     selectedBy: z.string(),
+    councilHomeId: z.string().nullable().optional(),
     selectionHash: z.string(),
     selectionReason: z.string().optional(),
     conflictDisclosureHash: z.string().nullable(),

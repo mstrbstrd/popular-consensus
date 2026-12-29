@@ -107,6 +107,7 @@ test("owners can set a rule and manage question moderators in one group", async 
   const settings = page.getByText("Group settings", { exact: true });
   await settings.click();
   await expect(page.getByRole("region", { name: "Standing appeal jurors" })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Cross-community appeals council" })).toHaveCount(0);
   await page.getByLabel("Public group rule").fill("");
   await expect(page.getByRole("button", { name: "Save settings" })).toBeDisabled();
   await page.getByLabel("Public group rule").fill("Questions about books and reading.");
@@ -159,6 +160,8 @@ test("a group owner can appoint and revoke primary and reserve jurors separately
   await expect(jurors).toContainText("earliest eligible appointee");
   await expect(jurors).toContainText("no conflict");
   await expect(jurors).toContainText("after the escalation deadline");
+  await expect(jurors.getByRole("button", { name: /Nominate delegate/ })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Cross-community appeals council" })).toHaveCount(0);
   await button("Appoint primary Mira Chen").click();
   await expect(page.getByRole("status")).toContainText("appointed for future challenges");
   await expect(button("Remove primary Mira Chen")).toBeVisible();
@@ -188,6 +191,70 @@ test("a group owner can appoint and revoke primary and reserve jurors separately
   ]);
   expect(await jurors.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   expect(await page.evaluate(() => JSON.stringify(sessionStorage))).not.toContain(member.displayName);
+});
+
+test("owners nominate a delegate for other groups and approve an outside partner for their own appeals", async ({ page, baseURL }) => {
+  await page.setViewportSize({ width: 360, height: 820 });
+  const board: ReviewBoard = {
+    groups: [{ id: "park", name: "Park Council", role: "Owner", enabled: true, rule: "Access to the park",
+      members: [{ id: "theo", displayName: "Theo Brooks", moderator: false, appealJuror: false, appealJurorRole: null }],
+      councilPartners: [{ id: "library", name: "Library Circle", enabled: false }] }],
+    submissions: [], destinations: []
+  };
+  const headers = {
+    "access-control-allow-origin": new URL(baseURL!).origin,
+    "access-control-allow-credentials": "true",
+    "access-control-allow-headers": "content-type"
+  };
+  const writes: unknown[] = [];
+  await page.route("**/auth/session", route => route.fulfill({ headers, json: { user: { id: "owner" } } }));
+  await page.route("**/question-reviews?*", route => route.fulfill({ headers, json: board }));
+  await page.route(/\/communities\/park\/(appeal-jurors|appeal-council)$/, route => {
+    const request = route.request();
+    if (request.method() !== "POST") return route.fulfill({ headers });
+    const resource = new URL(request.url()).pathname.split("/").at(-1);
+    const payload = request.postDataJSON();
+    writes.push([resource, payload]);
+    if (resource === "appeal-council") board.groups[0].councilPartners![0].enabled = payload.grant;
+    else {
+      const member = board.groups[0].members[0];
+      member.appealJuror = payload.grant;
+      member.appealJurorRole = payload.grant ? payload.role : null;
+    }
+    return route.fulfill({ headers, json: payload });
+  });
+  await page.goto("/moderation?group=park");
+  const settings = page.getByText("Group settings", { exact: true });
+  const jurors = page.getByRole("region", { name: "Standing appeal jurors" });
+  const council = page.getByRole("region", { name: "Cross-community appeals council" });
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await settings.click();
+  await expect(council).toContainText("different owner");
+  await expect(council).toContainText("miss the council deadline");
+  await button("Nominate delegate Theo Brooks").click();
+  await expect(button("Remove delegate Theo Brooks")).toBeVisible();
+  await expect(button("Appoint primary Theo Brooks")).toHaveCount(0);
+  await expect(jurors).toContainText("0 primary");
+  await expect(jurors).toContainText("1 delegate");
+  await expect(button("Add partner")).toBeDisabled();
+  await council.getByLabel("Outside group").selectOption("library");
+  await button("Add partner").click();
+  await expect(button("Remove partner Library Circle")).toBeVisible();
+  await page.reload();
+  await settings.click();
+  await expect(button("Remove partner Library Circle")).toBeVisible();
+  await expect(page.getByRole("status")).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await button("Remove delegate Theo Brooks").click();
+  await expect(button("Nominate delegate Theo Brooks")).toBeVisible();
+  await button("Remove partner Library Circle").click();
+  await expect(button("Add partner")).toBeDisabled();
+  expect(writes).toEqual([
+    ["appeal-jurors", { actor: "owner", userId: "theo", grant: true, role: "Council" }],
+    ["appeal-council", { actor: "owner", homeCommunityId: "library", grant: true }],
+    ["appeal-jurors", { actor: "owner", userId: "theo", grant: false, role: "Council" }],
+    ["appeal-council", { actor: "owner", homeCommunityId: "library", grant: false }]
+  ]);
 });
 
 test("a live reviewer never decides their own case and logout removes all queue content", async ({ page, baseURL }) => {

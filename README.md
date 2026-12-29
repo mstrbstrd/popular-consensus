@@ -161,21 +161,34 @@ For bonded appeals, owners can appoint primary and reserve jurors under
 **Group settings** before a challenge. The original juror and parties
 cannot decide the appeal. Without an eligible primary the API declines
 the filing before taking a bond. The last primary withdrawal starts a
-separate wait before the first eligible reserve can hear the case. The first ruling starts an appeal window
+separate wait before the first eligible reserve can hear the case.
+For public groups with an approved partner, a second deadline allows an
+outside appeals council delegate to step in if the reserves withdraw or
+fail to rule. Neither deadline releases funds. The first ruling starts an appeal window
 of one hour by default. After it closes and every appeal has a decision,
 a curator can settle the final ruling under **Actions**.
 [Try all three roles](http://127.0.0.1:3000/moderation?practice=1) without an
 account, or see [how group review works](docs/question-review.md).
 
+### Fund a poll
+
+As the signed-in author of an open public poll, choose **Add a funding goal**
+below the ballot. Backers can authorize and cancel pledges. Their demo PC
+moves to the author as soon as the goal is met, independently of the vote.
+If the poll ends short, every reservation expires without a charge.
+See [poll crowdfunding](docs/poll-funding.md) for eligibility and examples.
+
 ### Try hundreds of fictional participants
 
 In [Questions](http://127.0.0.1:3000/feed?live=1), select **Start live feed**
 to watch 300 fictional neighbours vote on three polls and post 54 comments.
-Alongside them, 17 people take six new questions through two groups. Follow
-a question in **Moderation**. About a minute in, select **Appeals** to
-watch both water station jurors withdraw. The eight-second countdown ends
-before the first available reserve takes over. Inspect the locked funds
-in **Wallets**, match the totals in **PC ledger** or open **People**. Look for Mira’s reviewer milestone and
+Open **Funding** to compare a pizza oven that hits its goal with a repair
+café that falls short. In **Moderation**, 20 accounts across three groups
+handle six new questions. About a minute in, select **Appeals**. Watch the
+eight-second reserve countdown, then the separate 12-second council clock.
+Both park reserves withdraw and the festival reserve goes silent. Library
+Circle hears both appeals. Inspect locked funds in **Wallets**, compare
+totals in **PC ledger** or open **People**. Look for Eli’s reviewer milestone and
 Inez’s appeal win. Each badge explains what happened and which public group
 granted a role. **Save record** downloads local transaction references,
 deadlines, badges and balance history. Each trial runs a separate Anvil chain

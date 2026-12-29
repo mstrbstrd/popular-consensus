@@ -1,4 +1,4 @@
-import { appealWindowSeconds, cases, cast, openingPc, reserveEscalationSeconds, reviewGroups } from "./feed-cast";
+import { appealWindowSeconds, cases, cast, councilEscalationSeconds, openingPc, reserveEscalationSeconds, reviewGroups } from "./feed-cast";
 import { balances, ledger } from "./civic-feed";
 import type { CivicBond, CivicEvent, WalletDirectory } from "./feed-types";
 
@@ -21,7 +21,7 @@ function readDirectory(value: unknown): WalletDirectory | null {
 // the amounts, parties and ordering before displaying its bounded receipt data.
 export function checkedSettlement(
   events: CivicEvent[], caseId: number, step: number, bonds: CivicBond[], input: Record<string, unknown>
-): Pick<CivicEvent, "wallet" | "directory" | "evidence" | "appealClosesAt" | "settledAt" | "escalatesAt" | "escalatedAt"> | null {
+): Pick<CivicEvent, "wallet" | "directory" | "evidence" | "appealClosesAt" | "settledAt" | "escalatesAt" | "escalatedAt" | "councilAt" | "councilAssignedAt" | "timedOutJuror"> | null {
   const initial = events.length === 0;
   const directory = initial ? readDirectory(input.directory) : events[0].directory;
   if (!directory || (!initial && input.directory !== undefined) || !input.wallet || typeof input.wallet !== "object") return null;
@@ -41,8 +41,11 @@ export function checkedSettlement(
   const posts = ["Publish", "Challenge", "BondedAppeal"].includes(op);
   const rules = ["Upheld", "Overturned"].includes(op);
   const firstRuling = op === "Sustained" || op === "Rejected";
-  const moves = posts || rules || firstRuling || ["Open", "Settle", "WithdrawJuror", "Escalate"].includes(op);
-  const timing: Pick<CivicEvent, "appealClosesAt" | "settledAt" | "escalatesAt" | "escalatedAt"> = {};
+  const history = events.filter(e => e.caseId === caseId);
+  const firstReserve = history.find(e => e.escalatedAt);
+  const moves = posts || rules || firstRuling || ["Open", "Settle", "WithdrawJuror", "Council"].includes(op) ||
+    (op === "Escalate" && !firstReserve);
+  const timing: Pick<CivicEvent, "appealClosesAt" | "settledAt" | "escalatesAt" | "escalatedAt" | "councilAt" | "councilAssignedAt" | "timedOutJuror"> = {};
   const { appealClosesAt, settledAt } = input;
   if (firstRuling) {
     if (typeof appealClosesAt !== "number" || !Number.isSafeInteger(appealClosesAt) ||
@@ -52,7 +55,8 @@ export function checkedSettlement(
   if (op === "Settle") {
     const deadline = events.find(e => e.caseId === caseId && e.appealClosesAt)?.appealClosesAt;
     if (!deadline || typeof settledAt !== "number" || !Number.isSafeInteger(settledAt) ||
-        settledAt < deadline || settledAt > Date.now()) return null;
+        settledAt < deadline || settledAt > Date.now() ||
+        settledAt < (history.find(e => e.councilAssignedAt)?.councilAssignedAt ?? 0)) return null;
     timing.settledAt = settledAt;
   } else if (settledAt !== undefined) return null;
   const receipt: { tx?: string; signer?: number } = {};
@@ -64,19 +68,21 @@ export function checkedSettlement(
     receipt.signer = payer;
   } else if (tx !== undefined || signer !== undefined) return null;
 
-  const { evidence, escalatesAt, escalatedAt } = input;
+  const { evidence, escalatesAt, escalatedAt, councilAt, councilAssignedAt, timedOutJuror } = input;
+  if (op !== "Council" && (councilAssignedAt !== undefined || timedOutJuror !== undefined)) return null;
+  if (op !== "Escalate" && councilAt !== undefined) return null;
   if (op !== "WithdrawJuror" && escalatesAt !== undefined) return null;
   if (op !== "Escalate" && escalatedAt !== undefined) return null;
-  if (["SelectJuror", "WithdrawJuror", "Escalate", "ClearConflict"].includes(op) || rules) {
+  if (["SelectJuror", "WithdrawJuror", "Escalate", "Council", "ClearConflict"].includes(op) || rules) {
     if (typeof evidence !== "string" || !/^sha256:[0-9a-f]{64}$/.test(evidence) || /^sha256:0+$/.test(evidence) ||
         events.some(e => e.evidence === evidence)) return null;
     const group = reviewGroups.find(g => g.name === cases[caseId].group);
     if (!group) return null;
-    const history = events.filter(e => e.caseId === caseId);
     const previous = history.at(-1);
     if (!previous) return null;
     const prior = steps[previous.step];
     const withdrawn = history.filter(e => steps[e.step].op === "WithdrawJuror");
+    const roster = [...group.primaryJurors, ...group.reserveJurors];
     const primary = group.primaryJurors[withdrawn.length];
     const target = steps[step].juror;
     const reviewer = target ?? actor;
@@ -86,7 +92,8 @@ export function checkedSettlement(
       if (actor !== group.owner || target === undefined || target !== primary ||
           !["BondedAppeal", "WithdrawJuror"].includes(prior.op)) return null;
     } else if (op === "WithdrawJuror") {
-      if (prior.op !== "SelectJuror" || !previous.evidence || prior.juror !== actor || actor !== primary) return null;
+      if (!["SelectJuror", "Escalate"].includes(prior.op) || !previous.evidence || prior.juror !== actor ||
+          actor !== roster[withdrawn.length]) return null;
       if (withdrawn.length + 1 === group.primaryJurors.length) {
         const delay = reserveEscalationSeconds * 1000;
         const deadline = history.find(e => e.appealClosesAt)?.appealClosesAt;
@@ -95,14 +102,28 @@ export function checkedSettlement(
         timing.escalatesAt = escalatesAt;
       } else if (escalatesAt !== undefined) return null;
     } else if (op === "Escalate") {
-      if (actor !== group.owner || target === undefined || target !== group.reserveJurors[0] ||
-          prior.op !== "WithdrawJuror" || withdrawn.length !== group.primaryJurors.length ||
-          !withdrawn.every((e, i) => e.evidence && steps[e.step].actor === group.primaryJurors[i]) ||
-          !previous.escalatesAt || typeof escalatedAt !== "number" || !Number.isSafeInteger(escalatedAt) ||
-          escalatedAt < previous.escalatesAt || escalatedAt > Date.now()) return null;
+      const deadline = firstReserve?.escalatedAt ?? previous.escalatesAt;
+      if (actor !== group.owner || target === undefined || target !== roster[withdrawn.length] ||
+          prior.op !== "WithdrawJuror" || withdrawn.length < group.primaryJurors.length ||
+          !withdrawn.every((e, i) => e.evidence && steps[e.step].actor === roster[i]) ||
+          !deadline || typeof escalatedAt !== "number" || !Number.isSafeInteger(escalatedAt) ||
+          escalatedAt < deadline || escalatedAt > Date.now() ||
+          councilAt !== (firstReserve?.councilAt ?? escalatedAt + councilEscalationSeconds * 1000) ||
+          escalatedAt >= councilAt) return null;
       timing.escalatedAt = escalatedAt;
+      timing.councilAt = councilAt;
+    } else if (op === "Council") {
+      if (!firstReserve?.councilAt || typeof councilAssignedAt !== "number" || !Number.isSafeInteger(councilAssignedAt) ||
+          councilAssignedAt < firstReserve.councilAt || councilAssignedAt > Date.now() || !previous.evidence ||
+          !group.councilHome || group.councilHome === group.name || actor !== group.owner ||
+          target === undefined || target !== group.councilJurors[0] || roster.includes(target)) return null;
+      if (prior.op === "Escalate") {
+        if (prior.juror === undefined || timedOutJuror !== prior.juror) return null;
+        timing.timedOutJuror = timedOutJuror;
+      } else if (prior.op !== "WithdrawJuror" || timedOutJuror !== undefined || withdrawn.length !== roster.length) return null;
+      timing.councilAssignedAt = councilAssignedAt;
     } else if (op === "ClearConflict") {
-      if (!["SelectJuror", "Escalate"].includes(prior.op) || prior.juror !== actor || !previous.evidence) return null;
+      if (!["SelectJuror", "Escalate", "Council"].includes(prior.op) || prior.juror !== actor || !previous.evidence) return null;
     } else if (prior.op !== "ClearConflict" || prior.actor !== actor || !previous.evidence) return null;
   } else if (evidence !== undefined) return null;
   return { wallet: { balances: [...amounts], held, treasury, block, ...receipt },
