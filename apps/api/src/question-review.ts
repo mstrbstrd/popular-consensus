@@ -85,7 +85,7 @@ function publicSubmission(row: QuestionSubmission, name: string, visibility: str
 }
 
 export function registerQuestionReview(app: FastifyInstance, hooks: Hooks) {
-  // Only public, independently owned groups can supply an outside council.
+  // Only public, independently owned groups can supply outside reviewers.
   // Check each person again when referring a specific appeal.
   function councilOptions(communityId: string, owner: string): Prisma.CommunityWhereInput {
     return {
@@ -93,7 +93,7 @@ export function registerQuestionReview(app: FastifyInstance, hooks: Hooks) {
       emergencySuspensions: { none: { status: "Active" } },
       memberships: {
         none: { role: "Owner", status: "Active", userId: owner },
-        some: { status: "Active", appealJuror: { is: { role: "Council" } } }
+        some: { status: "Active", appealJuror: { is: { role: { in: ["Council", "Arbitrator"] } } } }
       }
     };
   }
@@ -111,7 +111,7 @@ export function registerQuestionReview(app: FastifyInstance, hooks: Hooks) {
       if (grant) {
         requireState(target.visibility === "Public" && await tx.community.findFirst({
           where: { AND: [councilOptions(communityId, actor), { id: homeCommunityId }] }
-        }), 409, "Choose a separate public group with a different owner and standing council members.");
+        }), 409, "Choose a separate public group with a different owner and council delegates or arbitrators.");
         await tx.appealCouncilPartner.upsert({
           where: { communityId_homeCommunityId: key }, create: { ...key, approvedBy: actor, approvedAt: new Date() }, update: {}
         });
@@ -191,9 +191,17 @@ export function registerQuestionReview(app: FastifyInstance, hooks: Hooks) {
         where: { ...publicGroup, OR: [
           councilOptions(id, viewer), { councilReferrals: { some: { communityId: id } } }
         ] },
-        select: { id: true, name: true, councilReferrals: { where: { communityId: id }, select: { communityId: true } } },
+        select: {
+          id: true, name: true, councilReferrals: { where: { communityId: id }, select: { communityId: true } },
+          memberships: { where: { status: "Active", appealJuror: { is: { role: { in: ["Council", "Arbitrator"] } } } },
+            select: { appealJuror: { select: { role: true } } } }
+        },
         orderBy: [{ name: "asc" }, { id: "asc" }]
-      })).map(({ id, name, councilReferrals }) => ({ id, name, enabled: councilReferrals.length > 0 })) : undefined;
+      })).map(({ id, name, councilReferrals, memberships }) => {
+        const arbitrators = memberships.filter(m => m.appealJuror?.role === "Arbitrator").length;
+        const delegates = memberships.filter(m => m.appealJuror?.role === "Council").length;
+        return { id, name, enabled: councilReferrals.length > 0, ...(arbitrators > 0 && { arbitrators, delegates }) };
+      }) : undefined;
       return { id, name, role: owner ? "Owner" : "Moderator", members, councilPartners,
         enabled: reviewPolicy?.enabled ?? false, rule: reviewPolicy?.rule ?? "" };
     }));

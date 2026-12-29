@@ -53,15 +53,18 @@ export async function settleChallengeBonds(tx: Tx, questionId: string, challenge
     ? await tx.resultChallenge.findFirst({ where: { id: challengeId, pollId, poll: { questionId } }, include: { appeals: true } })
     : await tx.challenge.findFirst({ where: { id: challengeId, questionId }, include: { appeals: true } });
   requireState(review, 404, "Challenge not found.");
-  const settledAt = new Date();
+  const expired = review.appeals.some(a => a.status === "Expired");
+  const now = new Date();
   requireState(review.appealClosesAt && !review.settledAt, 409, "This challenge has no unsettled ruling.");
-  requireState(settledAt >= review.appealClosesAt, 409, "The appeal window is still open.");
+  requireState(now >= review.appealClosesAt, 409, "The appeal window is still open.");
+  const settledAt = expired ? new Date(Math.max(review.appealClosesAt.getTime(),
+    ...review.appeals.map(a => a.resolvedAt?.getTime() ?? 0))) : now;
   requireState(review.appeals.every(a => a.resolvedAt && a.resolutionHash && a.status !== "Pending"),
     409, "Resolve every appeal before settlement.");
   const terms = frozenTerms(review);
   const overturned = review.appeals.some(a => a.status === "Overturned");
-  const finalRuling = !overturned ? review.ruling : review.ruling === "Rejected" ? "Sustained" : "Rejected";
-  requireState(["Sustained", "Rejected", "Remanded"].includes(finalRuling), 409, "The original ruling is missing.");
+  const finalRuling = expired ? "Expired" : !overturned ? review.ruling : review.ruling === "Rejected" ? "Sustained" : "Rejected";
+  requireState(["Sustained", "Rejected", "Remanded", "Expired"].includes(finalRuling), 409, "The original ruling is missing.");
   const escrow = await tx.bond.findMany({ where: { questionId, status: "Escrowed" } });
   const challenge = escrow.find(b => b.id === review.challengeBondId && b.bondType === "Challenge" &&
     b.owner === review.challenger && (pollId ? b.resultChallengeId : b.challengeId) === challengeId);
@@ -80,23 +83,26 @@ export async function settleChallengeBonds(tx: Tx, questionId: string, challenge
   if (!pollId) {
     const proposal = escrow.find(b => b.id === question.proposalBondId && b.bondType === "Proposal" && b.owner === question.proposer);
     requireState(proposal, 409, "The proposal bond is not in escrow.");
-    if (finalRuling === "Sustained") {
+    if (expired) {
+      await release(proposal, refund(proposal));
+    } else if (finalRuling === "Sustained") {
       const loss = slash(proposal, terms);
       rewardPc = Math.min(rewardPc, loss.slashedPc - loss.treasuryPc);
       await release(proposal, loss);
     } else {
       // Principal normally waits for opening. An expired round can never open.
-      const expired = settledAt > question.closesAt;
       const loss = slash(challenge, terms);
       if (finalRuling === "Rejected") proposerRewardPc = Math.min(terms.failedChallengeProposerRewardPc, loss.slashedPc - loss.treasuryPc);
-      if (expired) await release(proposal, { ...refund(proposal), rewardPc: proposal.rewardPc + proposerRewardPc });
+      if (settledAt > question.closesAt) await release(proposal, { ...refund(proposal), rewardPc: proposal.rewardPc + proposerRewardPc });
       else if (proposerRewardPc > 0) await tx.bond.update({
         where: { id: proposal.id, status: "Escrowed" }, data: { rewardPc: { increment: proposerRewardPc } }
       });
     }
   }
 
-  if (finalRuling === "Rejected") {
+  if (expired) {
+    await release(challenge, refund(challenge));
+  } else if (finalRuling === "Rejected") {
     await release(challenge, slash(challenge, terms));
   } else if (finalRuling === "Remanded" && !pollId) {
     await release(challenge, refund(challenge));
@@ -109,13 +115,33 @@ export async function settleChallengeBonds(tx: Tx, questionId: string, challenge
   for (const appeal of review.appeals) {
     const bond = escrow.find(b => b.id === appeal.appealBondId && b.bondType === "Appeal" && b.owner === appeal.appellantId &&
       b.challengeAppealId === appeal.id && (pollId ? b.resultChallengeId : b.challengeId) === challengeId);
+    // A remand allows two separate filings. If one timed out earlier,
+    // its owner has already received their own appeal deposit.
+    if (appeal.status === "Expired" && !bond) {
+      const prior = await tx.bond.findFirst({ where: {
+        id: appeal.appealBondId, questionId, challengeAppealId: appeal.id, owner: appeal.appellantId, bondType: "Appeal",
+        status: "Refunded", amountPc: terms.appealBondPc, refundedPc: terms.appealBondPc, settledAt: appeal.refundAt,
+        ...(pollId ? { resultChallengeId: challengeId } : { challengeId })
+      } });
+      requireState(prior, 409, "The earlier refund could not be verified.");
+      continue;
+    }
     requireState(bond && bond.amountPc === terms.appealBondPc, 409, "The appeal bond is not in escrow.");
+    if (expired) {
+      await release(bond, refund(bond));
+      continue;
+    }
     await release(bond, resolveAppealBond(bond, appeal.status, terms));
     if (appeal.status === "Overturned") {
       awards.push({ account: appeal.appellantId, reason: "SuccessfulAppeal", weight: terms.acceptedAmendmentReputation, sourceId: appeal.id });
     }
   }
 
+  if (expired) {
+    // No vote or collection can proceed from a disputed, undecided record.
+    await tx.question.update({ where: { id: questionId }, data: { status: "Expired" } });
+    if (pollId) await tx.result.update({ where: { pollId }, data: { finalStatus: "Expired" } });
+  }
   const data = { finalRuling, settledAt };
   const where = { id: challengeId, settledAt: null };
   const updated = pollId

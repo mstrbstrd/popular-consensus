@@ -1,6 +1,6 @@
 import { JuryTimeline, useSecondsLeft } from "./JuryTimeline";
 import { ArrowRight, ArrowUpRight, CheckCircle2, Download, LockKeyhole, ShieldCheck, Wallet } from "lucide-react";
-import { appealWindowSeconds, cases, cast, councilEscalationSeconds, openingPc, reserveEscalationSeconds, reviewGroups, type CaseStep } from "../src/feed-cast";
+import { appealWindowSeconds, arbitrationDelaySeconds, arbitrationWindowSeconds, cases, cast, councilEscalationSeconds, openingPc, reserveEscalationSeconds, reviewGroups, type CaseStep } from "../src/feed-cast";
 import { balances } from "../src/civic-feed";
 import { liveProfileBadges } from "../src/live-profile-badges";
 import { campaigns, challengeHours, releaseDays, type FundingEvent } from "../src/feed-funding";
@@ -52,8 +52,9 @@ function saveRecord(events: CivicEvent[], status: string, funding: FundingEvent[
     status, unit: "PC", initialPerPerson: openingPc, chainId: directory.chainId, token: directory.tokenAddress,
     treasury: directory.treasuryAddress,
     escrows: reviewGroups.map((g, i) => ({ name: g.name, address: directory.escrowAddresses[i],
-      primaryJurors: g.primaryJurors, reserveJurors: g.reserveJurors, councilHome: g.councilHome, councilJurors: g.councilJurors })),
-    appealWindowSeconds, reserveEscalationSeconds, councilEscalationSeconds,
+      primaryJurors: g.primaryJurors, reserveJurors: g.reserveJurors, councilHome: g.councilHome, councilJurors: g.councilJurors,
+      arbitrationHome: g.arbitrationHome, arbitrator: g.arbitrator })),
+    appealWindowSeconds, reserveEscalationSeconds, councilEscalationSeconds, arbitrationDelaySeconds, arbitrationWindowSeconds,
     crowdfunding: {
       scope: "Separate local demo ledger. Public campaign totals only.",
       clock: "Each time field records when the demo observed an update. Funding deadlines use simulated UTC.",
@@ -80,6 +81,11 @@ function saveRecord(events: CivicEvent[], status: string, funding: FundingEvent[
     events: events.map(e => ({
       time: new Date(e.ts).toISOString(), group: groupOf(e), question: cases[e.caseId].title,
       appealClosesAt: e.appealClosesAt && new Date(e.appealClosesAt).toISOString(),
+      filedAt: e.filedAt && new Date(e.filedAt).toISOString(),
+      arbitrationAt: e.arbitrationAt && new Date(e.arbitrationAt).toISOString(),
+      refundAt: e.refundAt && new Date(e.refundAt).toISOString(),
+      arbitratorAssignedAt: e.arbitratorAssignedAt && new Date(e.arbitratorAssignedAt).toISOString(),
+      decidedAt: e.decidedAt && new Date(e.decidedAt).toISOString(),
       assignedJuror: e.panelSelections ? undefined : step(e).juror,
       panelAssignments: e.panelSelections?.map((hash, i) => ({
         delegate: reviewGroups.find(g => g.name === groupOf(e))!.councilJurors[i], selectionHash: hash
@@ -165,39 +171,96 @@ function appealRecord(events: CivicEvent[], caseId: number) {
   return {
     history, current: history.at(-1)!, original: history.find(e => e.appealClosesAt),
     filed: find("BondedAppeal"), assigned: find("SelectJuror"), clear: find("ClearConflict"),
-    verdict: find("Upheld") ?? find("Overturned"), settled: find("Settle")
+    assignedFinal: find("Arbitrate"), refund: find("Refund"),
+    verdict: find("Upheld") ?? find("Overturned") ?? find("ArbitratorUpheld") ?? find("ArbitratorOverturned"),
+    settled: find("Settle") ?? find("Refund")
   };
 }
 
 export function EscrowStatus({ events, caseId, live }: { events: CivicEvent[]; caseId: number; live: boolean }) {
-  const { original, current, verdict, settled, filed } = appealRecord(events, caseId);
+  const { original, current, verdict, settled, filed, refund } = appealRecord(events, caseId);
   const deadline = original?.appealClosesAt;
   const left = useSecondsLeft(deadline, live && !settled);
   if (!deadline) return null;
   const pending = filed && !verdict;
   const { held } = balances(current.bonds);
   const recipient = settled?.bonds.find(b => b.reward);
-  const status = !live ? "Run stopped before settlement" : left ?
+  const status = refund ? "No decision · No fees or rewards" : !live ? "Run stopped before settlement" : left ?
     (verdict ? "Verdict recorded" : pending ? "Appeal pending" : "Appeal window open") + " · " + left + "s left" :
     pending ? "Window closed · Awaiting verdict" : "Window closed · Awaiting settlement";
   return <div className="trial-hold" data-paid={!!settled}>
     {settled ? <CheckCircle2 size={18} /> : <LockKeyhole size={17} />}
     <div>
-      <b>{settled ? "Settled at " + clock(settled.settledAt!) : held + " PC held in escrow"}</b>
+      <b>{refund ? "155 PC refunded at " + clock(refund.settledAt!) : settled ? "Settled at " + clock(settled.settledAt!) : held + " PC held in escrow"}</b>
       <span>{settled && recipient ? cast[recipient.account].name + " +" + recipient.reward + " PC reward" : status}</span>
       <small>Appeal deadline · {clock(deadline)}
         {settled ? held ? " · " + held + " PC held until voting opens" : " · Escrow cleared" :
-          pending ? " · Funds locked until the juror rules and the window closes" : " · No payouts yet"}</small>
+          pending ? " · Funds locked until settlement or automatic refund" : " · No payouts yet"}</small>
     </div>
   </div>;
+}
+
+function FinalCase({ caseId, events, live, choose }: Pick<View, "events" | "choose"> & { caseId: number; live: boolean }) {
+  const { history, current, filed, assignedFinal, verdict, refund, settled } = appealRecord(events, caseId);
+  const waiting = useSecondsLeft(filed?.arbitrationAt, live && !assignedFinal && !settled);
+  const remaining = useSecondsLeft(filed?.refundAt, live && !verdict && !settled);
+  if (!filed?.arbitrationAt || !filed.refundAt) return null;
+  const plan = cases[caseId];
+  const final = assignedFinal && step(assignedFinal);
+  const clear = final && history.find(e => step(e).op === "ClearConflict" && step(e).actor === final.actor);
+  const council = history.filter(e => e.councilBallot).at(-1)?.councilBallot;
+  const snapshot = balances(current.bonds);
+  const lead = refund ? "Automatic refund" : verdict ? step(verdict).op === "ArbitratorUpheld" ? "Ruling upheld" : "Ruling overturned" :
+    !live ? "Trial stopped" : !remaining ? "Confirming refund" : waiting && !assignedFinal ?
+      "Arbitration in " + waiting + "s" : "Decision due in " + remaining + "s";
+  const cause = council ? "Council split " + council.upheld + "–" + council.overturned :
+    assignedFinal ? "Primary did not respond" : "Waiting for the jury";
+  const detail = refund ? "No decision. All three deposits returned without fees or rewards." :
+    verdict ? step(verdict).detail : !remaining && live ? "The decision period ended. Checking the final receipt." : final ? cast[final.actor].name + (clear ? " cleared the conflict check. Awaiting a ruling." : " accepted the case. Checking conflicts.") :
+    council ? "The third delegate can still break the tie until handoff." : "A missing reviewer cannot extend the deadline.";
+  return <section className="final-case" data-state={refund ? "refunded" : settled ? "settled" : "waiting"} aria-label={plan.arbitrationLabel}>
+    <div className="final-heading"><span>{plan.group}</span><span>{cause}</span></div>
+    <button type="button" className="civic-link" onClick={() => choose(caseId)}>{plan.arbitrationLabel}<ArrowUpRight size={16} /></button>
+    <strong role="status">{lead}</strong>
+    <progress aria-label="Time used in final arbitration" max={arbitrationWindowSeconds}
+      value={refund ? arbitrationWindowSeconds : verdict?.decidedAt ? (verdict.decidedAt - filed.arbitrationAt) / 1000 :
+        !live ? 0 : Math.max(0, arbitrationWindowSeconds - remaining)} />
+    <div className="final-times"><span>Handoff {clock(filed.arbitrationAt)}</span><span>Deadline {clock(filed.refundAt)}</span></div>
+    <p>{verdict && <b>{cast[step(verdict).actor].name} · {clock(verdict.decidedAt!)}<br /></b>}{detail}</p>
+    <div className="final-transfer">
+      <b>{settled ? refund ? snapshot.refunded + " PC refunded" : "Settled · " + snapshot.held + " PC held" :
+        snapshot.held + " PC held in escrow"}</b>
+      {settled ? <>
+        {[...new Set(current.bonds.map(b => b.account))].map(a => {
+          const amount = balances(current.bonds.filter(b => b.account === a));
+          return <div key={a}><span>{cast[a].name}</span><b>{amount.refunded + amount.reward} PC</b></div>;
+        })}
+        <div><span>Treasury</span><b>{snapshot.treasury} PC</b></div>
+        <Receipt event={settled} events={events} />
+      </> : <span>{verdict ? "Verdict recorded. Waiting for settlement." : "No decision in time returns every deposit."}</span>}
+    </div>
+  </section>;
+}
+
+function FinalReview({ events, choose, live }: Pick<View, "events" | "choose"> & { live: boolean }) {
+  const filings = events.filter(e => e.filedAt && cases[e.caseId].arbitrationLabel);
+  if (!filings.length) return null;
+  return <section className="final-review" aria-label="Final arbitration">
+    <h2>Final arbitration</h2>
+    <p className="civic-note">The Mediation Guild reviews cases still open {arbitrationDelaySeconds}s after filing. Its independent arbitrator has {arbitrationWindowSeconds}s to rule. Ordinary appeals allow 72 hours, then 24 hours.</p>
+    <div className="final-compare">
+      {filings.map(f => <FinalCase key={f.caseId} caseId={f.caseId} {...{ events, choose, live }} />)}
+    </div>
+  </section>;
 }
 
 export function Appeals({ events, show, choose, live, highlight }: View & { live: boolean; highlight?: number }) {
   const rank = (e: CivicEvent) => e.caseId === highlight ? 0 : events.some(x => x.caseId === e.caseId && step(x).op === "BondedAppeal") ? 1 : 2;
   const rulings = events.filter(e => e.appealClosesAt).sort((a, b) => rank(a) - rank(b));
   return <>
+    {highlight === undefined && <FinalReview {...{ events, choose, live }} />}
     <h2>Appeals and escrow</h2>
-    <p className="civic-note">Appeals open for {appealWindowSeconds}s. If reserves cannot rule within {councilEscalationSeconds}s, three outside delegates take over. Two matching votes decide the appeal. Settlement follows separately.</p>
+    <p className="civic-note">Appeals open for {appealWindowSeconds}s. After {councilEscalationSeconds}s without a reserve ruling, three outside delegates can hear the case. Two matching votes decide it before the arbitration deadline.</p>
     {!rulings.length && <div className="trial-recent">
       <b>Waiting for the first registry ruling</b>
       <p>Watch the water station and costume swap appeals about a minute in. One group runs out of reserves. The other gets no reply.</p>
@@ -205,7 +268,7 @@ export function Appeals({ events, show, choose, live, highlight }: View & { live
     {rulings.map(original => {
       const { caseId } = original;
       const { history, current, filed, assigned, clear, verdict, settled } = appealRecord(events, caseId);
-      const won = verdict && step(verdict).op === "Overturned";
+      const won = verdict && ["Overturned", "ArbitratorOverturned"].includes(step(verdict).op);
       const group = reviewGroups.find(g => g.name === groupOf(original))!;
       const reviewer = verdict ? step(verdict).actor : group.primaryJurors[0];
       const actor = step(original).actor;

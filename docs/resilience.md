@@ -67,8 +67,8 @@ verified final result or the release deadline. The worker compares each
 published count against the accepted ballots. Reloading cannot trigger a
 second collection.
 
-**Watch the 48-hour challenge period.** Open **Funding** after the
-council decisions. The pizza oven and repair café results are published
+**Watch the 48-hour challenge period.** Open **Funding** after final
+arbitration. The pizza oven and repair café results are published
 one simulated hour after the footbridge poll closes. Each row below takes
 about three seconds in the rehearsal. The API records a real publication,
 challenge, ruling and settlement for the fictional participants.
@@ -104,8 +104,8 @@ API child changes its clock. The server computes spendable balances
 from the stored close and campaign records even if no one is online.
 Outstanding disputes can block finalization but cannot extend a pledge.
 
-At the same time, 21 other accounts handle six submissions in Park Council
-and Festival Crew with outside review from Library Circle. The worker creates the accounts, memberships, moderator
+At the same time, 29 other accounts handle eight submissions in Park Council
+and Festival Crew with outside review from Library Circle and the Mediation Guild. The worker creates the accounts, memberships, moderator
 appointments and rules through the API. A script sets the order and content
 of the decisions. The browser only receives an update after the server
 has processed the action and the worker has checked the stored records.
@@ -118,6 +118,8 @@ has processed the action and the worker has checked the stored records.
 | Quiet hour | Nell’s challenge fails. No appeal arrives. Sana earns 45 PC after the deadline. |
 | Water station | Both primary jurors withdraw. Both reserves also withdraw. The council upholds the ruling 2–1. The full 155 PC stays held until settlement, when Dion earns 95 PC. |
 | Costume swap | The only reserve times out. The council overturns a duplicate claim 2–1. All 155 PC stay held through the deadline. Inez recovers 5 PC and earns 45 PC, then gets her 100 PC back when voting opens. |
+| Stage amplifiers | The third council vote never arrives. An independent arbitrator upholds the misleading wording challenge. June recovers 50 PC and earns 95 PC. |
+| Wildflower strip | The primary does not reply. The final arbitrator misses the deadline. Pia recovers 105 PC and Tom recovers 50 PC. |
 
 **Moderation** follows the latest action. Use **Follow this question** or
 the question selector to keep one history open. Click **Follow live** to
@@ -128,8 +130,9 @@ The group queue limits access to authors and eligible reviewers.
 
 **Appeals** shows each first ruling, the countdown and the reason funds are
 still held. The isolated API and test contracts use 15-second windows.
-The worker waits for both clocks. The API requires the deadline to pass and
-every timely appeal to have a verdict.
+The worker waits for both clocks. A decision alone does not move the funds.
+If an appeal expires, the worker observes the API’s automatic refund before
+submitting the contract transaction that pays the original depositors.
 
 **Watch the water station appeal** about a minute into the trial. A
 status strip stays visible in **Moderation** while other questions move
@@ -138,40 +141,47 @@ you can see each conflict. Select a juror's name to see their group roles.
 
 | Action | What happens |
 | --- | --- |
-| 27–30 | Jo refers the case to Theo. Theo steps aside because his studio worked on the offer. Leah is the next primary juror. |
-| 33 | Leah discloses that she helped Dion check the advertising agreement. Her withdrawal starts the eight-second escalation countdown. The original filing window has already closed. |
-| 34–35 | Mira steps aside from the costume swap appeal. Its reserve wait runs independently. |
-| 37–40 | Mira and Nia both disclose conflicts on the water station case. The 12-second council deadline starts at Mira’s assignment and never restarts. |
-| 41 | Nia is the sole Festival Crew reserve on the costume swap. She does not reply. A second 12-second clock starts. |
-| 43–46 | After the deadline Jo refers the water station to three Library Circle delegates. Eli, Bea and Sol each clear conflicts. |
-| 47 | The Festival Crew reserve times out. Sam refers the costume swap to the outside panel. |
-| 48–51 | Eli votes to uphold. Bea votes to overturn. Sol breaks the tie and upholds the ruling. Jo settles. Dion recovers 50 PC and earns 95 PC. The treasury receives 10 PC. |
-| 52–59 | Each delegate clears conflicts for the costume swap. Eli and Bea split again. Sol votes to overturn. The curator settles and opens voting. |
+| 29–34 | Jo refers the water station case to Theo. He withdraws. Leah is the next primary juror. |
+| 40 | Leah discloses her conflict. The eight-second escalation countdown starts. |
+| 42–44 | Mira steps aside on the costume swap. Its reserve wait runs independently. |
+| 48–53 | Mira and Nia disclose conflicts on the water station. The 12-second council clock starts at Mira’s assignment and never restarts. |
+| 55 | Nia is the only Festival Crew reserve on the costume swap. She does not reply. |
+| 57–60 | Jo refers the water station to three Library Circle delegates. All clear conflicts. |
+| 61 | Sam refers the unanswered costume swap to the outside panel. |
+| 62–66 | Eli and Bea split. Sol upholds the ruling. Jo settles. Dion recovers 50 PC and earns 95 PC. The treasury receives 10 PC. |
+| 68–77 | The costume swap reaches a 1–1 split. Sol votes to overturn. The curator settles and opens voting. |
+| 78–79 | Eli and Bea split again on the amplifier claim. No third vote arrives. |
+| 80–83 | Noor Shah accepts the case, clears conflicts and rules. Settlement follows separately. |
+| 84–86 | Noor accepts the planting case after the primary goes silent but misses the decision deadline. A refund clears escrow. |
 
-Both public groups approved Library Circle before the challenges. Three
-outside delegates hear each case. Two matching votes decide it. Each
-scripted appeal reaches a split and needs its third vote. The API and
-test contract also support an early 2–0 decision. A timeout does not invent a
-conflict disclosure or authorize payment. The referring group’s curator
-requests each handoff. The [ordinary app](question-review.md#standing-appeal-jurors)
-uses the group’s challenge interval at the original ruling, one hour by
-default. The API checks outside membership and disclosures. The trial
-contract enforces the roster, signer and deadlines. One local operator
-controls every fictional identity.
+**[Watch final arbitration](http://127.0.0.1:3000/feed?live=1&review=arbitration#live-reviews).**
+Select **Appeals** to compare the two clocks. Both public groups approved
+Library Circle and the Mediation Guild before any challenge. A council can
+decide with two matching ballots. At 72 seconds from filing the remaining
+authority passes to the first eligible outside arbitrator. The arbitrator
+has 18 seconds. A new assignment cannot reset these deadlines. [Ordinary
+appeals](question-review.md#final-arbitration) use 72 hours and 24 hours.
 
-**Wallets** shows a fresh local Anvil chain. Each of the 21 wallets receives
-150 PC through a transfer from the initial 3,150 PC supply. The worker
-deploys one PCToken and three LiveReviewEscrow contracts. Each deposit requires
+The browser countdown reports time remaining. Only a verified event can
+show a ruling or refund. Inspect the transaction in either card for the
+signer, recipient balances and treasury changes. The automated account
+can only trigger the contract’s fixed transfers. The API checks outside
+membership and disclosures. The contract enforces the roster, signer
+and deadlines. One local operator controls every fictional identity.
+
+**Wallets** shows a fresh local Anvil chain. Each of the 29 wallets receives
+150 PC through a transfer from the initial 4,350 PC supply. The worker
+deploys one PCToken and four LiveReviewEscrow contracts. Each deposit requires
 the payer's balance and an exact allowance. The worker takes the deposit
 before submitting the bonded action to the API. Payouts follow the checked
 API decision. At each step it checks the signer, escrow stage, transfer
 events, wallet balances, treasury and escrow holdings against the registry.
-The completed trial has 35 escrow transactions, 3,130 PC in participant
-wallets, 20 PC in the treasury and no outstanding deposits.
+The completed trial has 53 escrow transactions, 4,320 PC in participant
+wallets, 30 PC in the treasury and no outstanding deposits.
 
 **Save record** downloads the current trial's public wallet addresses,
 transaction references, signer indexes, balance snapshots, appeal deadlines,
-primary, reserve and council rosters, escalation deadlines, timed-out
+primary, reserve, council and arbitrator rosters, handoff and refund deadlines, timed-out
 assignments, settlement times, profile badges, each delegate’s appointment and ballot,
 majority decisions, aggregate funding history and final poll counts as JSON. The roster and
 assignment indexes refer to the same actors as the wallets.
@@ -196,11 +206,11 @@ the final outcome pays. Nell loses both challenges and receives no reward.
 
 | Posted | Returned | Slashed | Rewards from slashes | Treasury from slashes | Still held |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 660 PC | 455 PC | 205 PC | 185 PC | 20 PC | 0 PC |
+| 970 PC | 660 PC | 310 PC | 280 PC | 30 PC | 0 PC |
 
-**People** shows the 21 profiles. Reputation starts at zero. The worker
+**People** shows the 29 profiles. Reputation starts at zero. The worker
 compares stored totals to reputation events. Dion earns 5 points at settlement.
-Jo earns 8 and Sam earns 6. Eli, Bea and Sol each earn 4 for voting on both appeals. Inez
+Jo earns 10 and Sam earns 8. Eli, Bea and Sol each earn 4 for the two council decisions. Noor earns 2 for the final ruling. The expired case earns no outcome points. Inez
 earns 2 for winning hers. Open Eli’s profile after both cases settle for
 **Trusted reviewer** and the Library Circle council badge. Compare Rex’s dated
 disclosure finding with Inez’s successful appeal. [Community badges](question-review.md#community-badges)
@@ -230,7 +240,7 @@ recovers missed events on return. Individual answers and voting credentials
 stay off this stream. After closing, the worker compares each poll's tally
 and acceptance history with the submitted votes and checks the published
 comments against their authors and text. Each review position must agree
-with the question’s treasury ledger and all 59 review actions and all four funding outcomes must complete.
+with the question’s treasury ledger and all 86 review actions and all four funding outcomes must complete.
 All four results appear together
 after the checks and cleanup succeed. The demo operator can still read votes.
 Fictional public participation leaves the visibility rules for real users

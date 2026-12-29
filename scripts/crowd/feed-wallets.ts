@@ -8,11 +8,12 @@ import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import {
   createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, http, isAddressEqual,
-  keccak256, parseAbi, parseEventLogs, stringToHex, type Abi, type Address, type Hash, type Hex, type TransactionReceipt
+  keccak256, parseAbi, parseEventLogs, stringToHex, zeroAddress, type Abi, type Address, type Hash, type Hex, type TransactionReceipt
 } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import {
-  appealWindowSeconds, cases, cast, councilEscalationSeconds, openingPc, reserveEscalationSeconds, reviewGroups, reviewTerms
+  appealWindowSeconds, arbitrationDelaySeconds, arbitrationWindowSeconds, cases, cast, councilEscalationSeconds,
+  openingPc, reserveEscalationSeconds, reviewGroups, reviewTerms
 } from "../../apps/web/src/feed-cast.ts";
 import type { CivicBond, WalletDirectory, WalletSnapshot } from "../../apps/web/src/feed-types.ts";
 import { check, CheckFailed } from "./metrics.ts";
@@ -26,6 +27,12 @@ const escrowAbi = parseAbi([
   "event CouncilScheduled(bytes32 indexed question, uint64 councilAt)",
   "event CouncilAssigned(bytes32 indexed question, address[3] members, address expiredReserve)",
   "event CouncilVoted(bytes32 indexed question, address indexed member, uint8 vote, uint8 uphold, uint8 overturn)",
+  "event ArbitrationScheduled(bytes32 indexed question, address indexed arbitrator, uint64 arbitrationAt, uint64 refundAt)",
+  "event ArbitratorCleared(bytes32 indexed question, address indexed arbitrator)",
+  "event Arbitrated(bytes32 indexed question, address indexed arbitrator, bool overturned)",
+  "event AppealExpired(bytes32 indexed question, address indexed appellant, uint64 refundAt)",
+  "function finalReviews(bytes32) view returns (uint64 arbitrationAt, uint64 refundAt, bool cleared)",
+  "function arbitrator() view returns (address)",
   "function questions(bytes32) view returns (address, address, uint8, uint64, bool)",
   "function assignedJuror(bytes32) view returns (address)",
   "function councilSeats(bytes32,uint256) view returns (address)",
@@ -149,14 +156,26 @@ async function setup(origin: string, chainId: number, signal: AbortSignal): Prom
   const supply = openingPc * cast.length;
   const tokenAddress = await deploy(token, [pc(supply)]);
   const escrowAddresses: Address[] = [];
-  for (const { name, owner, primaryJurors, reserveJurors, councilHome, councilJurors, moderators } of reviewGroups) {
+  for (const { name, owner, primaryJurors, reserveJurors, councilHome, councilJurors, moderators,
+    arbitrationHome, arbitrator } of reviewGroups) {
     if (councilJurors.length) {
       const home = reviewGroups.find(group => group.name === councilHome);
       check(home && home.name !== name && home.owner !== owner && councilJurors.length >= 3 &&
         councilJurors.every(i => !moderators.includes(i)), "wallet-council-home");
     }
-    escrowAddresses.push(await deploy(escrow, [tokenAddress, treasuryAddress, addresses[owner],
-      primaryJurors.map(i => addresses[i]), reserveJurors.map(i => addresses[i]), councilJurors.map(i => addresses[i])]));
+    if (arbitrator !== null) {
+      const home = reviewGroups.find(group => group.name === arbitrationHome);
+      const council = reviewGroups.find(group => group.name === councilHome);
+      check(home && home.name !== name && home.name !== councilHome && home.owner !== owner &&
+        home.owner !== council?.owner && !moderators.includes(arbitrator) && arbitrator !== council?.owner,
+        "wallet-arbitration-home");
+    }
+    const outside = arbitrator === null ? zeroAddress : addresses[arbitrator];
+    const address = await deploy(escrow, [tokenAddress, treasuryAddress, addresses[owner],
+      primaryJurors.map(i => addresses[i]), reserveJurors.map(i => addresses[i]), councilJurors.map(i => addresses[i]), outside]);
+    check(isAddressEqual(await reader.readContract({ address, abi: escrowAbi, functionName: "arbitrator" }), outside),
+      "wallet-arbitrator");
+    escrowAddresses.push(address);
   }
   const info = { chainId, addresses: [...addresses], escrowAddresses: [...escrowAddresses], treasuryAddress, tokenAddress };
   const holders = [...addresses, ...escrowAddresses, treasuryAddress];
@@ -216,11 +235,14 @@ async function setup(origin: string, chainId: number, signal: AbortSignal): Prom
     Sustained: ["rule", 3, 0], Rejected: ["rule", 4, 0], BondedAppeal: ["appeal", 5, reviewTerms.appealBondPc],
     WithdrawJuror: ["withdrawJuror", 5, 0], Escalate: ["escalate", 5, 0], Council: ["conveneCouncil", 5, 0],
     CouncilVote: ["voteCouncil", 5, 0],
-    Upheld: ["uphold", 6, 0], Open: ["open", 7, 0], Overturned: ["overturn", 8, 0], Settle: ["settle", 9, 0]
+    Upheld: ["uphold", 6, 0], Open: ["open", 7, 0], Overturned: ["overturn", 8, 0], Settle: ["settle", 9, 0],
+    ArbitratorUpheld: ["arbitrate", 6, 0], ArbitratorOverturned: ["arbitrate", 8, 0], Refund: ["refundExpired", 10, 0]
   } as const;
   const deadlines = new Map<number, bigint>();
   const escalations = new Map<number, bigint>();
   const councilDeadlines = new Map<number, bigint>();
+  const arbitrationDeadlines = new Map<number, bigint>();
+  const refundDeadlines = new Map<number, bigint>();
   let next = 0;
   async function step(caseId: number, index: number, run: ReadLedger) {
     signal.throwIfAborted();
@@ -231,15 +253,19 @@ async function setup(origin: string, chainId: number, signal: AbortSignal): Prom
     const group = reviewGroups.findIndex(g => g.name === (event.group ?? item.group));
     const address = escrowAddresses[group];
     check(address, "wallet-group");
-    const { primaryJurors, reserveJurors, councilJurors } = reviewGroups[group];
+    const { primaryJurors, reserveJurors, councilJurors, arbitrator } = reviewGroups[group];
     const op = event.op;
     // The withdrawal transaction already advanced the reserve roster. Later
     // API assignments check that transfer of authority without a second tx.
     const prior = item.steps.slice(0, index);
     const nextReserve = op === "Escalate" && prior.some(s => s.op === "Escalate");
     const onCouncil = prior.some(s => s.op === "Council");
+    const finalReview = prior.some(s => s.op === "Arbitrate");
+    const clearance = finalReview && op === "ClearConflict";
+    const verdict = op === "ArbitratorUpheld" || op === "ArbitratorOverturned";
     const voting = onCouncil && (op === "CouncilVote" || op === "Upheld" || op === "Overturned");
-    const plan = !nextReserve && op in plans ? plans[op as keyof typeof plans] : null;
+    const plan = clearance ? ["clearArbitrationConflict", 5, 0] as const :
+      !nextReserve && op in plans ? plans[op as keyof typeof plans] : null;
     const signer = op === "Publish" ? item.steps[0].actor : event.actor;
     const actor = actors[signer];
     const question = keccak256(stringToHex("live-review/" + caseId + "/" + item.title));
@@ -253,7 +279,11 @@ async function setup(origin: string, chainId: number, signal: AbortSignal): Prom
       address, abi: escrowAbi, functionName: "councilVotes", args: [question, actor.address], blockNumber
     });
     check((op !== "CouncilVote" || voting) && voting === (event.vote !== undefined), "wallet-vote-operation");
-    if (onCouncil && (op === "ClearConflict" || voting)) {
+    if (op === "Arbitrate" || clearance || verdict) {
+      check(arbitrator === signer && (op !== "Arbitrate" || (event.juror === signer && !finalReview)) &&
+        (!verdict || finalReview && prior.some(s => s.op === "ClearConflict" && s.actor === signer)),
+        "wallet-arbitrator-selection");
+    } else if (onCouncil && (op === "ClearConflict" || voting)) {
       const position = councilJurors.indexOf(signer);
       check(position >= 0 && position < 3 && isAddressEqual(await seat(position), actor.address) &&
         await ballot() === 0, "wallet-council-member");
@@ -262,21 +292,79 @@ async function setup(origin: string, chainId: number, signal: AbortSignal): Prom
       const juror = op === "SelectJuror" || nextReserve ? event.juror : signer;
       check(juror !== undefined && isAddressEqual(await assigned(), addresses[juror]), "wallet-assignment");
     }
-    if (op === "Settle" || (op === "Escalate" && !nextReserve) || op === "Council") {
+    if (op === "Settle" || (op === "Escalate" && !nextReserve) || op === "Council" || clearance || op === "Refund") {
       // Anvil mines on demand. Wait for the contract's own deadline and
       // refresh a stale head with an empty block, never by advancing its clock.
-      const deadline = (op === "Settle" ? deadlines : op === "Council" ? councilDeadlines : escalations).get(caseId);
+      const councilWait = councilEscalationSeconds + (reserveJurors.length ? 0 : reserveEscalationSeconds);
+      const [schedule, limit] = op === "Refund" ? [refundDeadlines, arbitrationDelaySeconds + arbitrationWindowSeconds] :
+        clearance ? [arbitrationDeadlines, arbitrationDelaySeconds] :
+        op === "Settle" ? [deadlines, appealWindowSeconds] :
+        op === "Council" ? [councilDeadlines, councilWait] : [escalations, reserveEscalationSeconds];
+      const deadline = schedule.get(caseId);
       check(deadline, "wallet-missing-deadline");
       if ((await reader.getBlock()).timestamp < deadline) {
         const remaining = Number(deadline) * 1000 - Date.now();
-        const councilWait = councilEscalationSeconds + (reserveJurors.length ? 0 : reserveEscalationSeconds);
-        const limit = op === "Settle" ? appealWindowSeconds : op === "Council" ? councilWait : reserveEscalationSeconds;
         check(remaining <= (limit + 1) * 1000, "wallet-clock");
         if (remaining >= 0) await pause(remaining + 25, undefined, { signal });
         await test.mine({ blocks: 1 });
         check((await reader.getBlock()).timestamp >= deadline, "wallet-window-open");
       }
       if (op === "Council") check(BigInt(await assigned()) === 0n, "wallet-reserve-expiry");
+    }
+    async function verifyArbitration(tx: TransactionReceipt, logs: TransactionReceipt["logs"], stage: number) {
+      const { blockNumber } = tx;
+      const [block, [starts, expires, cleared], [proposer, challenger, currentStage]] = await Promise.all([
+        reader.getBlock({ blockNumber }),
+        reader.readContract({ address, abi: escrowAbi, functionName: "finalReviews", args: [question], blockNumber }),
+        reader.readContract({ address, abi: escrowAbi, functionName: "questions", args: [question], blockNumber })
+      ]);
+      check(stage === currentStage, "wallet-arbitration-stage");
+      if (op === "BondedAppeal") {
+        const scheduled = parseEventLogs({ logs, abi: escrowAbi, eventName: "ArbitrationScheduled" });
+        const expected = arbitrator === null ? zeroAddress : addresses[arbitrator];
+        check(!arbitrationDeadlines.has(caseId) && !cleared &&
+          starts === block.timestamp + BigInt(arbitrationDelaySeconds) && expires === starts + BigInt(arbitrationWindowSeconds) &&
+          scheduled.length === 1 && scheduled[0].args.question === question &&
+          isAddressEqual(scheduled[0].args.arbitrator, expected) && scheduled[0].args.arbitrationAt === starts &&
+          scheduled[0].args.refundAt === expires, "wallet-arbitration-schedule");
+        arbitrationDeadlines.set(caseId, starts);
+        refundDeadlines.set(caseId, expires);
+        return;
+      }
+      check(starts === arbitrationDeadlines.get(caseId) && expires === refundDeadlines.get(caseId) &&
+        block.timestamp >= starts && BigInt(await assigned(blockNumber)) === 0n, "wallet-arbitration-handoff");
+      // A final ruling is independent of the council. Preserve any partial
+      // tally exactly as cast, including an absent third vote or no panel.
+      await Promise.all(councilJurors.map(async member => {
+        const vote = prior.find(s => s.actor === member && s.vote)?.vote;
+        const recorded = await reader.readContract({ address, abi: escrowAbi, functionName: "councilVotes",
+          args: [question, addresses[member]], blockNumber });
+        check(recorded === (vote === "Upheld" ? 1 : vote === "Overturned" ? 2 : 0), "wallet-preserved-ballots");
+      }));
+      if (op === "Refund") {
+        const expiration = parseEventLogs({ logs, abi: escrowAbi, eventName: "AppealExpired" });
+        const appellant = prior.find(s => s.op === "BondedAppeal")?.actor;
+        check(block.timestamp >= expires && expiration.length === 1 && expiration[0].args.question === question &&
+          expiration[0].args.refundAt === expires && appellant !== undefined &&
+          isAddressEqual(expiration[0].args.appellant, addresses[appellant]), "wallet-expiry");
+        const payouts = transfers(tx);
+        const recipients = [proposer, challenger, addresses[appellant]];
+        const amounts = [reviewTerms.proposalBondPc, reviewTerms.challengeBondPc, reviewTerms.appealBondPc];
+        check(payouts.length === 3 && payouts.every(({ args }, i) => isAddressEqual(args.from, address) &&
+          isAddressEqual(args.to, recipients[i]) && args.value === pc(amounts[i])), "wallet-refund-transfers");
+        return;
+      }
+      check(block.timestamp < expires && cleared && !transfers(tx).length, "wallet-arbitration-window");
+      if (clearance) {
+        const attested = parseEventLogs({ logs, abi: escrowAbi, eventName: "ArbitratorCleared" });
+        check(attested.length === 1 && attested[0].args.question === question &&
+          isAddressEqual(attested[0].args.arbitrator, actor.address), "wallet-arbitration-disclosure");
+      } else {
+        const decided = parseEventLogs({ logs, abi: escrowAbi, eventName: "Arbitrated" });
+        check(decided.length === 1 && decided[0].args.question === question &&
+          isAddressEqual(decided[0].args.arbitrator, actor.address) &&
+          decided[0].args.overturned === (op === "ArbitratorOverturned"), "wallet-arbitration-verdict");
+      }
     }
     async function execute() {
       check(plan, "wallet-operation");
@@ -293,6 +381,7 @@ async function setup(origin: string, chainId: number, signal: AbortSignal): Prom
       }
       const hash = await writer.writeContract({ address, abi: escrow.abi, functionName, account: actor,
         args: voting ? [question, event.vote === "Overturned"] :
+          verdict ? [question, op === "ArbitratorOverturned"] :
           functionName === "rule" ? [question, op === "Sustained"] : [question] });
       const tx = await receipt(hash, actor.address, address);
       if (stake) check(await allowance() === 0n, "wallet-allowance");
@@ -300,6 +389,7 @@ async function setup(origin: string, chainId: number, signal: AbortSignal): Prom
       const events = parseEventLogs({ logs, abi: escrowAbi, eventName: "StageChanged" });
       check(events.length === 1 && events[0].args.question === question && events[0].args.stage === stage &&
         isAddressEqual(events[0].args.actor, actor.address), "wallet-stage");
+      if (op === "BondedAppeal" || clearance || verdict || op === "Refund") await verifyArbitration(tx, logs, stage);
       if (functionName === "rule") {
         const [block, state] = await Promise.all([
           reader.getBlock({ blockNumber: tx.blockNumber }),
@@ -383,9 +473,15 @@ async function setup(origin: string, chainId: number, signal: AbortSignal): Prom
     let action = plan?.[2] ? await execute() : undefined;
     const bonds = await run();
     signal.throwIfAborted();
+    if (op === "Refund") {
+      const held = positions.get(caseId)?.bonds;
+      check(held?.length === 3 && bonds.length === 3 && held.every(deposit =>
+        bonds.some(b => b.type === deposit.type && b.account === deposit.account && b.amount === deposit.amount &&
+          b.refunded === b.amount && b.reward === 0 && b.slashed === 0 && b.treasury === 0)), "wallet-refund-ledger");
+    }
     positions.set(caseId, { group, bonds: bonds.map(b => ({ ...b })) });
     const expected = ledger();
-    if (plan && !plan[2] && op !== "Settle" && op !== "Open") {
+    if (plan && !plan[2] && op !== "Settle" && op !== "Open" && op !== "Refund") {
       check(expected.every((amount, i) => amount === previous[i]), "wallet-early-payout");
     }
     if (plan && !action) action = await execute();

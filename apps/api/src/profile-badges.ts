@@ -64,7 +64,7 @@ export async function publicProfileBadges(
     if (role === "Owner") evidence.push({ kind: "Admin", group });
     else if (role === "Moderator" || community.questionModerators.length) evidence.push({ kind: "Moderator", group });
     if (appealJuror) evidence.push({
-      kind: appealJuror.role === "Council" ? "CouncilJuror" : appealJuror.role === "Reserve" ? "ReserveJuror" : "AppealJuror", group
+      kind: appealJuror.role === "Arbitrator" ? "Arbitrator" : appealJuror.role === "Council" ? "CouncilJuror" : appealJuror.role === "Reserve" ? "ReserveJuror" : "AppealJuror", group
     });
   }
   for (const poll of polls) evidence.push({ kind: "PollAuthor", at: poll.opensAt.getTime() });

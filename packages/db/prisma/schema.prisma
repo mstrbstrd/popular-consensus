@@ -1006,6 +1006,9 @@ model ChallengeAppeal {
   escalationAt      DateTime?
   // One shared deadline for all reserves, when the group prearranged outside review.
   councilAt         DateTime?
+  // Frozen at filing. Pre-upgrade appeals keep their original terms.
+  arbitrationAt     DateTime?
+  refundAt          DateTime?
   status            String           @default("Pending")
   resolutionHash    String?
   resolvedBy        String?
@@ -1018,6 +1021,7 @@ model ChallengeAppeal {
 
   @@index([questionId, createdAt])
   @@index([status, createdAt])
+  @@index([status, refundAt])
   @@index([challengeId, createdAt])
   @@index([resultChallengeId, createdAt])
   @@unique([challengeId, appellantId])
@@ -1033,6 +1037,7 @@ model JurorAssignment {
   challengeAppealId      String?
   jurorId                String
   councilHomeId          String?
+  hearingRole            String?
   // Retain even an invalidated ballot for the audit trail. Only an eligible
   // member of the active panel can contribute to the majority.
   councilVote            String?

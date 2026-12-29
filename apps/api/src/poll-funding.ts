@@ -194,7 +194,8 @@ async function reviewClocks(tx: Tx, polls: ReviewPoll[], now: Date) {
         }
       }
     }
-    const challengeBlockedBy = disputes.some(c => c.ruling === "Pending") ? "Challenge"
+    const challengeBlockedBy = disputes.some(c => c.appeals.some(a => a.status === "Expired")) ? "Expired"
+      : disputes.some(c => c.ruling === "Pending") ? "Challenge"
       : disputes.some(c => c.appeals.some(a => a.status === "Pending")) ? "Appeal"
       : disputes.some(c => c.appealClosesAt && !c.settledAt) ? "Settlement" : null;
     // Apply the minimum even to a still-live publication from before the upgrade.

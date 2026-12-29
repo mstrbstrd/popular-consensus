@@ -11,7 +11,7 @@ function directory(): WalletDirectory {
   return {
     chainId: 17000000,
     addresses: cast.map((_, i) => address(i + 1)),
-    escrowAddresses: [address(101), address(102), address(105)],
+    escrowAddresses: [address(101), address(102), address(105), address(106)],
     treasuryAddress: address(103), tokenAddress: address(104)
   };
 }
@@ -32,8 +32,9 @@ export function civicFixture(startedAt = 0): CivicEvent[] {
     const bonds = positions[caseId];
     const [proposal, challenge, appeal] = bonds;
     const author = cases[caseId].steps[0].actor;
-    const settles = (op === "Escalate" && !deadlines.has(caseId)) || ["Publish", "Challenge", "Sustained", "Rejected", "Open", "Settle", "BondedAppeal", "WithdrawJuror", "Council", "CouncilVote", "Upheld", "Overturned"].includes(op);
-    const review = ["SelectJuror", "WithdrawJuror", "Escalate", "Council", "CouncilVote", "ClearConflict", "Upheld", "Overturned"].includes(op);
+    const final = cases[caseId].steps.slice(0, step).some(s => s.op === "Arbitrate");
+    const settles = (op === "ClearConflict" && final) || op === "Refund" || op.startsWith("Arbitrator") || (op === "Escalate" && !deadlines.has(caseId)) || ["Publish", "Challenge", "Sustained", "Rejected", "Open", "Settle", "BondedAppeal", "WithdrawJuror", "Council", "CouncilVote", "Upheld", "Overturned"].includes(op);
+    const review = op.startsWith("Arbitrat") || op === "Refund" || ["SelectJuror", "WithdrawJuror", "Escalate", "Council", "CouncilVote", "ClearConflict", "Upheld", "Overturned"].includes(op);
     switch (op) {
       case "Publish":
         bonds.push(bond("Proposal", author, 100));
@@ -47,6 +48,8 @@ export function civicFixture(startedAt = 0): CivicEvent[] {
         break;
       case "Sustained":
       case "Rejected":
+      case "ArbitratorUpheld":
+      case "ArbitratorOverturned":
         reputation[actor] += 2;
         break;
       case "Upheld":
@@ -58,8 +61,15 @@ export function civicFixture(startedAt = 0): CivicEvent[] {
         balances[actor] -= 5;
         held += 5;
         break;
+      case "Refund":
+        for (const b of bonds) {
+          b.refunded = b.amount;
+          balances[b.account] += b.amount;
+          held -= b.amount;
+        }
+        break;
       case "Settle":
-        if (caseId === 4) {
+        if (caseId === 4 || caseId === 6) {
           proposal.slashed = 100;
           proposal.treasury = 5;
           challenge.refunded = 50;
@@ -92,7 +102,7 @@ export function civicFixture(startedAt = 0): CivicEvent[] {
         reputation[actor] += 2;
         break;
     }
-    const ts = startedAt + at * reviewIntervalMs;
+    const ts = startedAt + cases[caseId].steps[step].tick * reviewIntervalMs;
     const proof = (n: number) => "sha256:" + n.toString(16).padStart(64, "c");
     const vote = cases[caseId].steps[step].vote;
     const votes = cases[caseId].steps.slice(0, step + 1).filter(s => s.vote);
@@ -102,9 +112,13 @@ export function civicFixture(startedAt = 0): CivicEvent[] {
       caseId, step, ts,
       ...((op === "Sustained" || op === "Rejected") && { appealClosesAt: ts + 15000 }),
       ...(op === "Settle" && { settledAt: ts }),
-      ...(op === "WithdrawJuror" && (actor === 15 || caseId === 5) && { escalatesAt: ts + 8000 }),
+      ...(op === "BondedAppeal" && { filedAt: ts, arbitrationAt: ts + 72000, refundAt: ts + 90000 }),
+      ...(op === "Arbitrate" && { arbitratorAssignedAt: ts }),
+      ...(op.startsWith("Arbitrator") && { decidedAt: ts }),
+      ...(op === "Refund" && { settledAt: startedAt + cases[caseId].steps.find(s => s.op === "BondedAppeal")!.tick * reviewIntervalMs + 90000 }),
+      ...(op === "WithdrawJuror" && (actor === 15 || caseId === 5 || caseId === 6) && { escalatesAt: ts + 8000 }),
       ...(op === "Escalate" && { escalatedAt: ts, councilAt: deadlines.get(caseId) }),
-      ...(op === "Council" && { panelSelections: [proof(at), proof(100 + at), proof(200 + at)], councilAssignedAt: ts, ...(caseId === 5 && { timedOutJuror: 16 }) }),
+      ...(op === "Council" && { panelSelections: [proof(at), proof(100 + at), proof(200 + at)], councilAssignedAt: ts, ...((caseId === 5 || caseId === 6) && { timedOutJuror: 16 }) }),
       bonds: bonds.map(b => ({ ...b })), reputation: [...reputation],
       wallet: {
         balances: [...balances], held, treasury, block,

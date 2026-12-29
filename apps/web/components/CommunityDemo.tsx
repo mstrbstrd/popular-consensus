@@ -3,7 +3,7 @@
 import { readSubmission, submissionRequest, type DemoSubmissionStatus } from "./demo-submission";
 import { DemoBallot, DemoVoteNotice, resultActionError, resultActionHint, useDemoDeadline } from "./DemoBallot";
 import { HelpRequest } from "./HelpRequest";
-import { SettlementPanel, type ReviewChallenge, awaitingSettlement } from "./SettlementPanel";
+import { SettlementPanel, type ReviewChallenge, awaitingSettlement, expiredAppeal } from "./SettlementPanel";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import {
   BuiltInAnswerSchemas,
@@ -386,8 +386,10 @@ export function CommunityDemo() {
   const activeUserIsChallenger = Boolean(pendingChallenge && activeUser?.id === pendingChallenge.challenger);
   const pendingResultChallenge = selected?.poll?.resultChallenges?.find((challenge) => challenge.ruling === "Pending") ?? null;
   const heldResultChallenge = selected?.poll?.resultChallenges?.find(awaitingSettlement);
+  const expiredQuestion = selected?.challenges?.find(expiredAppeal);
+  const expiredResult = selected?.poll?.resultChallenges?.find(expiredAppeal);
   const resultReady = Boolean(
-    selected?.poll?.result && !pendingResultChallenge && !heldResultChallenge &&
+    selected?.poll?.result && !expiredResult && !pendingResultChallenge && !heldResultChallenge &&
       ["Published", "Corrected"].includes(selected.poll.result.finalStatus ?? "Published")
   );
   const canFinalizeResult = resultReady && canCurateSelectedCommunity;
@@ -413,7 +415,9 @@ export function CommunityDemo() {
   const canProposeQuestion = Boolean(
     activeUser && selectedCommunity && (selectedCommunity.visibility === "Public" || selectedCommunity.isMember)
   );
-  const lifecycle = heldChallenge || heldResultChallenge
+  const lifecycle = expiredQuestion?.settledAt || expiredResult?.settledAt
+    ? { label: "Appeal expired", body: "All bonds were refunded without a verdict. The disputed case is closed." }
+    : heldChallenge || heldResultChallenge
     ? { label: "Bonds in escrow", body: heldChallenge
         ? "Voting must wait until a guide settles the question flag."
         : "A guide must settle the result flag before saving the final record." }
@@ -471,7 +475,7 @@ export function CommunityDemo() {
       : ""
     : "Open or select a flag before resolving it.";
   const credentialDisabledReason = activeUser ? "" : "Choose an account before getting a voting pass.";
-  const ballotDisabledReason = selected?.poll
+  const ballotDisabledReason = expiredQuestion || expiredResult ? "The appeal expired without a verdict. The case is closed." : selected?.poll
     ? !isPollOpen
       ? pollStatus === "Closed"
         ? "Voting has ended. No result has been posted."
@@ -661,6 +665,36 @@ export function CommunityDemo() {
   useEffect(() => {
     setCredential(null);
   }, [activeUser?.id, selected?.id, selected?.version, selected?.poll?.id]);
+
+  // The court can settle while a spectator is looking at a case. A timer
+  // can prompt another read, but it must never stand in for the receipt.
+  const waitingForAppeal = !!(heldChallenge?.appealId || heldResultChallenge?.appealId);
+  useEffect(() => {
+    if (!selected?.id || !waitingForAppeal || actionPending) return;
+    const id = selected.id;
+    const url = apiBase + "/questions/" + encodeURIComponent(id) + "?userId=" + encodeURIComponent(activeUser?.id ?? "");
+    const controller = new AbortController();
+    let busy = false;
+    async function check() {
+      if (document.hidden || busy) return;
+      busy = true;
+      try {
+        const response = await fetch(url, { cache: "no-store", signal: controller.signal });
+        if (!response.ok) return;
+        const { question } = await response.json();
+        if (question?.id === id && !controller.signal.aborted)
+          setQuestions(list => list.map(q => q.id === id ? question : q));
+      } catch { /* Retry only the read on reconnection. */ }
+      finally { busy = false; }
+    }
+    const timer = window.setInterval(check, 5000);
+    window.addEventListener("online", check);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      window.removeEventListener("online", check);
+    };
+  }, [selected?.id, activeUser?.id, waitingForAppeal, actionPending]);
 
   async function switchUser(userId: string) {
     setDraft(emptyQuestion);
@@ -1551,7 +1585,7 @@ export function CommunityDemo() {
                 </button>
               </div>
               {reviewHint ? <small className="action-hint">{reviewHint}</small> : null}
-              <SettlementPanel challenge={heldChallenge} canSettle={canCurateSelectedCommunity}
+              <SettlementPanel challenge={heldChallenge ?? expiredQuestion} canSettle={canCurateSelectedCommunity}
                 pending={actionPending} onSettle={() => void runAction(() => settleFlag("question"))} />
             </section>
 
@@ -1637,7 +1671,7 @@ export function CommunityDemo() {
                 </button>
               </div>
               {pendingResultChallenge ? <small className="action-hint">Result flag open: {pendingResultChallenge.reasonCode}</small> : null}
-              <SettlementPanel result challenge={heldResultChallenge} canSettle={canCurateSelectedCommunity}
+              <SettlementPanel result challenge={heldResultChallenge ?? expiredResult} canSettle={canCurateSelectedCommunity}
                 pending={actionPending} onSettle={() => void runAction(() => settleFlag("result"))} />
             </section>
 

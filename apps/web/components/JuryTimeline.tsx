@@ -41,6 +41,11 @@ export function JuryTimeline({ events, caseId, live, show, openAppeal }: Props) 
   const deadline = withdrawals.find(e => e.escalatesAt)?.escalatesAt;
   const escalated = history.find(e => e.escalatedAt);
   const council = history.find(e => e.councilAssignedAt);
+  const handoff = history.find(e => e.arbitratorAssignedAt);
+  const finalRuling = history.find(e => e.decidedAt);
+  const refund = history.find(e => action(e).op === "Refund");
+  const filing = history.find(e => e.filedAt);
+  const finalSeconds = useSecondsLeft(filing?.refundAt, live && !!handoff && !finalRuling && !refund);
   const seconds = useSecondsLeft(deadline, live && !escalated);
   const councilSeconds = useSecondsLeft(escalated?.councilAt, live && !council);
   if (!group.reserveJurors.length || !history.length) return null;
@@ -57,7 +62,9 @@ export function JuryTimeline({ events, caseId, live, show, openAppeal }: Props) 
   const name = current !== undefined ? cast[current].name : "";
   const recused = withdrawals.some(e => action(e).actor === current);
   const exhausted = group.reserveJurors.every(a => withdrawals.some(e => action(e).actor === a));
-  const title = verdict ? "Council " + (action(verdict).op === "Upheld" ? "upheld" : "overturned") + " the ruling · 2–1"
+  const title = refund ? "All deposits refunded" : finalRuling ? "Arbitrator " +
+    (action(finalRuling).op === "ArbitratorUpheld" ? "upheld" : "overturned") + " the ruling" :
+    handoff ? "Final arbitration · " + name : verdict ? "Council " + (action(verdict).op === "Upheld" ? "upheld" : "overturned") + " the ruling · 2–1"
     : split ? "Council split 1–1"
     : council ? votes.length ? "First council vote recorded" : "Three delegates assigned"
     : exhausted ? "All reserves withdrew"
@@ -65,15 +72,16 @@ export function JuryTimeline({ events, caseId, live, show, openAppeal }: Props) 
     : deadline ? "All primary jurors withdrew"
     : withdrawals.length ? withdrawals.length + " of " + group.primaryJurors.length + " primary jurors withdrew"
     : "Primary jury";
-  const status = !live && !paid ? "Review stopped" : paid ? "Settled" : verdict ? "Awaiting settlement"
+  const status = !live && !paid ? "Review stopped" : refund ? "No decision" : paid ? "Settled" :
+    handoff && !finalRuling ? finalSeconds ? finalSeconds + "s until refund" : "Checking refund" : verdict || finalRuling ? "Awaiting settlement"
     : split ? "Deciding vote pending"
     : council ? votes.length ? "Two matching votes needed" :
       cleared.length === 3 ? "All conflicts checked" : cleared.length + " of 3 conflicts checked"
     : escalated ? councilSeconds ? "Council eligible in " + councilSeconds + "s" : "Council eligible · Awaiting assignment"
     : deadline ? seconds ? "Reserve eligible in " + seconds + "s" : "Reserve eligible · Awaiting assignment"
     : current !== undefined && !recused ? "Disclosure pending" : "Assignment pending";
-  const Icon = verdict ? CheckCircle2 : council ? Landmark : deadline ? Clock3 : UsersRound;
-  const phase = verdict ? "decided" : council ? "council" : deadline ? "waiting" : "review";
+  const Icon = verdict || paid ? CheckCircle2 : council ? Landmark : deadline ? Clock3 : UsersRound;
+  const phase = verdict || paid ? "decided" : council ? "council" : deadline ? "waiting" : "review";
   if (openAppeal) return <button type="button" className="jury-strip" onClick={openAppeal} data-phase={phase}>
     <Icon size={18} aria-hidden />
     <span><small>{appellant && cast[action(appellant).actor].name + "’s appeal · "}{group.name} · {held ? held + " PC held" : status}</small>
@@ -88,7 +96,7 @@ export function JuryTimeline({ events, caseId, live, show, openAppeal }: Props) 
         const withdrawal = withdrawals.find(e => action(e).actor === account);
         const active = current === account && !withdrawal;
         const note = withdrawal ? "Withdrew · " + clock(withdrawal.ts) :
-          council?.timedOutJuror === account ? "Timed out" :
+          (handoff && !council && history.some(e => action(e).juror === account)) || council?.timedOutJuror === account ? "Timed out" :
           active ? verdict ? "Ruled" : cleared.length ? "Reviewing" : escalated && !council ? "Awaiting reply" : "Assigned" :
           label === "Reserve jury" ? "On reserve" : "Available";
         return <button type="button" key={account} onClick={() => show(account)} data-active={active}>
@@ -102,6 +110,14 @@ export function JuryTimeline({ events, caseId, live, show, openAppeal }: Props) 
     <div className="jury-state">
       <Icon size={17} aria-hidden /><b>{title}</b><span>{status}</span>
     </div>
+    {filing?.arbitrationAt && filing.refundAt && <div className="jury-clock">
+      <span>Final arbitration · {clock(filing.arbitrationAt)}</span>
+      <span>Refund if undecided · {clock(filing.refundAt)}</span>
+    </div>}
+    {handoff && current !== undefined && <div>
+      <button type="button" className="civic-link" onClick={() => show(current)}>{name} · {group.arbitrationHome} <ArrowUpRight size={15} /></button>
+      <p>{action(handoff).detail} {cleared.some(e => action(e).actor === current) && "Conflict check passed."}</p>
+    </div>}
     {deadline ? <div className="jury-clock">
       <span>Escalation deadline · {clock(deadline)}</span>
       {escalated?.escalatedAt ? <span>Reserve assigned · {clock(escalated.escalatedAt)}</span> :
@@ -132,11 +148,11 @@ export function JuryTimeline({ events, caseId, live, show, openAppeal }: Props) 
             return <button type="button" key={account} onClick={() => show(account)} data-vote={ballot?.ruling}>
               <span>{cast[account].name}</span>
               <b>{ballot ? ballot.ruling === "Upheld" ? "Uphold" : "Overturn" :
-                clear ? "Ready to vote" : council ? "Checking conflicts" : "On standby"}</b>
+                handoff ? "No vote" : clear ? "Ready to vote" : council ? "Checking conflicts" : "On standby"}</b>
             </button>;
           })}
         </div>
-        {council && <p>{verdict ? "Majority reached." : split ? "One vote each way. The last vote decides." :
+        {council && <p>{verdict ? "Majority reached." : handoff ? "Voting ended without a majority." : split ? "One vote each way. The last vote decides." :
           "Two matching votes decide the appeal."} {votes.length > 0 && !paid && "Escrow stays locked."}</p>}
       </div>
       {votes.length > 0 && <details className="trial-receipt">

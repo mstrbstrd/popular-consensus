@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowDownRight, BookOpen, Check, ChevronDown, ChevronUp, MessageCircle, Pizza, Radio, ShieldCheck, Square, Vote, Waves, Wrench } from "lucide-react";
+import { ArrowDownRight, BookOpen, Check, ChevronDown, ChevronUp, MessageCircle, Pizza, Radio, Scale, ShieldCheck, Square, Vote, Waves, Wrench } from "lucide-react";
 import { feedVoters, memberName, topics } from "../src/fictional-feed";
 import { challengeHours, challengeTopic, releaseDays, releaseTopic } from "../src/feed-funding";
 import { cases, cast } from "../src/feed-cast";
@@ -18,7 +18,7 @@ export function useFeedSimulation(onFeed: boolean, focus: boolean) {
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [run, setRun] = useState<FeedRun | null>(null);
   const [visible, setVisible] = useState(focus);
-  const [review, setReview] = useState<{ runId: string; caseId: number | "funding" } | null>(null);
+  const [review, setReview] = useState<{ runId: string; caseId: number | "funding" | "arbitration" } | null>(null);
   const [error, setError] = useState(false);
   const [pending, setPending] = useState(false);
   const latest = useRef<FeedRun | null>(null);
@@ -114,7 +114,7 @@ export function useFeedSimulation(onFeed: boolean, focus: boolean) {
   return {
     enabled, run, visible, error, busy, pending,
     review: run?.id === review?.runId ? review : null,
-    focusReview: (caseId: number | "funding") => run && setReview({ runId: run.id, caseId }),
+    focusReview: (caseId: number | "funding" | "arbitration") => run && setReview({ runId: run.id, caseId }),
     show: () => { hidden.current = ""; setVisible(true); },
     hide: () => { hidden.current = run?.id ?? ""; setVisible(false); },
     start: () => void sync("POST"), stop: () => void sync("DELETE")
@@ -133,10 +133,14 @@ export function FeedControls({ demo }: { demo: Demo }) {
   const oven = run?.funding?.filter(e => e.topic === challengeTopic).at(-1);
   const challenge = reviewCue(oven);
   const ovenCue = challenge ?? (oven?.status === "AwaitingVote" ? "Pizza oven · " + oven.committedPc + " PC reserved · Waiting for publication" : null);
+  const arbitration = run?.civic?.filter(e => cases[e.caseId].arbitrationLabel);
+  const refund = arbitration?.find(e => cases[e.caseId].steps[e.step].op === "Refund");
+  const decided = arbitration?.some(e => e.decidedAt);
+  const showFinal = arbitration?.some(e => e.arbitratorAssignedAt || (e.councilBallot?.upheld && e.councilBallot.overturned));
   const status = run?.status === "passed" ? "Counts checked" : stopping ? "Stopping" :
     run?.status === "failed" ? "Run failed" : run?.status === "cancelled" ? "Stopped" :
     error ? "Reconnecting" : challenge ? "Result review" : campaign?.day !== undefined ? "Checking pledges" :
-    votes === feedVoters ? "Finishing reviews" : "Live simulation";
+    showFinal && !refund ? "Final arbitration" : votes === feedVoters ? "Finishing reviews" : "Live simulation";
   return (
     <section className="feed-hero feed-sim-hero">
       <div className="feed-sim-row">
@@ -164,7 +168,12 @@ export function FeedControls({ demo }: { demo: Demo }) {
           <b>{votes} {votes === 1 ? "vote" : "votes"}</b><b>{comments} {comments === 1 ? "comment" : "comments"}</b>
           {run.civic && <b>{run.civic.length} review {run.civic.length === 1 ? "action" : "actions"}</b>}
         </div>
-        {run.civic && (ovenCue || campaign && campaign.status !== "Open") &&
+        {showFinal && !challenge && <a className="feed-sim-deadline" href="#live-reviews" onClick={() => demo.focusReview("arbitration")}>
+          <Scale size={18} aria-hidden />
+          <span>{refund ? "Final arbitration · One ruling and 155 PC refunded" : decided ? "Final arbitration · One ruling, one appeal pending" : "Final arbitration · Two appeals on the clock"}</span>
+          <b>View Appeals <ArrowDownRight size={15} aria-hidden /></b>
+        </a>}
+        {(!showFinal || refund) && run.civic && (ovenCue || campaign && campaign.status !== "Open") &&
           <a className="feed-sim-deadline" href="#live-reviews" onClick={() => demo.focusReview("funding")}>
             {ovenCue ? <><Pizza size={18} aria-hidden /><span>{ovenCue}</span></> :
               campaign && <><Waves size={18} aria-hidden />
@@ -172,9 +181,9 @@ export function FeedControls({ demo }: { demo: Demo }) {
                   {" · "}{campaign.committedPc} PC {campaign.status === "Released" ? "released" : "reserved"}</span></>}
             <b>View Funding <ArrowDownRight size={15} aria-hidden /></b>
           </a>}
-        <p>Follow council votes in Appeals and the {challengeHours}-hour challenge window in Funding. All accounts and funds are simulated.</p>
+        <p>Follow council votes and final arbitration in Appeals, then the {challengeHours}-hour challenge window in Funding. All accounts and funds are simulated.</p>
       </> :
-        <p>{enabled ? "Watch " + feedVoters + " neighbours vote, fund projects and refer two appeals to a three-member council." :
+        <p>{enabled ? "Watch " + feedVoters + " neighbours vote and fund projects while independent reviewers settle appeals." :
           visible && enabled === false ? "Start the local demo to watch simulated people vote and comment here." :
           "Ask something silly or weigh in on a local issue. Use made-up details in this demo."}</p>}
       {error && <p className="feed-sim-alert" role="alert">Updates interrupted. Reconnecting to the local feed…</p>}

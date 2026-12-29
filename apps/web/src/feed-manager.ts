@@ -48,24 +48,27 @@ function appendReview(events: CivicEvent[], input: Record<string, unknown>) {
       bond.refunded === (returned ? amount : 0) && bond.slashed === (lost ? amount : 0) &&
       bond.treasury === (lost ? rules.protocolFeePc : 0) && bond.reward === earned;
   };
-  const settled = has("Settle");
-  const sustained = settled && has("Sustained") !== has("Overturned");
+  const settled = has("Settle"), expired = has("Refund");
+  const overturned = has("Overturned") || has("ArbitratorOverturned");
+  const upheld = has("Upheld") || has("ArbitratorUpheld");
+  if (expired && (settled || overturned || upheld)) return false;
+  const sustained = settled && has("Sustained") !== overturned;
   const rejected = settled && !sustained;
   if (!matches("Proposal", has("Publish") ? actor("Submit") : undefined, rules.proposalBondPc,
-        has("Open"), sustained, rejected ? rules.failedChallengeProposerRewardPc : 0) ||
+        has("Open") || expired, sustained, rejected ? rules.failedChallengeProposerRewardPc : 0) ||
       !matches("Challenge", actor("Challenge"), rules.challengeBondPc,
-        sustained, rejected, sustained ? rules.successfulChallengeRewardPc : 0) ||
-      !matches("Appeal", actor("BondedAppeal"), rules.appealBondPc, settled && has("Overturned"), settled && has("Upheld"), 0)) return false;
+        sustained || expired, rejected, sustained ? rules.successfulChallengeRewardPc : 0) ||
+      !matches("Appeal", actor("BondedAppeal"), rules.appealBondPc, expired || (settled && overturned), settled && upheld, 0)) return false;
   const current = steps[step];
   const expected = events.at(-1)?.reputation.slice() ?? cast.map(() => 0);
-  if (["Open", "Sustained", "Rejected"].includes(current.op)) expected[current.actor] += rules.jurorRewardWeight;
+  if (["Open", "Sustained", "Rejected", "ArbitratorUpheld", "ArbitratorOverturned"].includes(current.op)) expected[current.actor] += rules.jurorRewardWeight;
   if (current.op === "Upheld" || current.op === "Overturned") {
     for (const voter of steps.filter(s => !!s.vote || s === current)) expected[voter.actor] += rules.jurorRewardWeight;
   }
   if (current.op === "Settle") {
-    if (has("BondedAppeal") && !has("Upheld") && !has("Overturned")) return false;
+    if (has("BondedAppeal") && !upheld && !overturned) return false;
     if (sustained) expected[actor("Challenge")!] += rules.successfulChallengeReputation;
-    if (has("Overturned")) expected[actor("BondedAppeal")!] += rules.acceptedAmendmentReputation;
+    if (overturned) expected[actor("BondedAppeal")!] += rules.acceptedAmendmentReputation;
   }
   if (!expected.every((value, i) => reputation[i] === value)) return false;
   const { slashed, treasury, reward } = balances(positions);

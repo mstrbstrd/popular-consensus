@@ -93,3 +93,31 @@
 .trial-hold div { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 3px 10px; justify-content: space-between; }
 .trial-hold span { font-weight: 650; font-size: 13px; }
 .trial-hold small { width: 100%; color: inherit; }
+
+.final-review { display: grid; min-width: 0; gap: 8px; }
+.final-compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; }
+.final-compare:has(details[open]) { align-items: start; }
+.final-case {
+  --accent: #82520a; --wash: #fff7e5;
+  border: 1px solid var(--rule); border-top: 3px solid var(--accent); border-radius: 14px;
+  display: flex; flex-direction: column; gap: 6px; padding: 13px; min-width: 0;
+}
+.final-case[data-state=settled] { --accent: #11634e; --wash: #e8f8f1; }
+.final-case[data-state=refunded] { --accent: #125e88; --wash: #eaf6ff; }
+.final-heading, .final-times, .final-transfer > div {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 3px 8px;
+}
+.final-heading, .final-times { color: var(--dim); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.final-case button.civic-link { color: var(--ink); font-size: 18px; letter-spacing: -.02em; min-height: 0; padding: 0; }
+.final-case > strong { color: var(--accent); font-size: 15px; font-variant-numeric: tabular-nums; }
+.final-case > progress { width: 100%; height: 6px; border: none; border-radius: 5px; overflow: hidden; background: #e4ebef; }
+.final-case > progress::-webkit-progress-bar { background: #e4ebef; }
+.final-case > progress::-webkit-progress-value { background: var(--accent); }
+.final-case > progress::-moz-progress-bar { background: var(--accent); }
+.final-case p { font-size: 13px; line-height: 1.45; padding: 3px 0 6px; }
+.final-transfer { display: grid; gap: 3px; grid-template-columns: minmax(0,1fr); margin-top: auto; color: var(--accent);
+  background: var(--wash); padding: 10px 12px; border-radius: 10px; font-size: 13px; }
+.final-transfer > b { margin-bottom: 1px; font-size: 14px; }
+.final-transfer .trial-receipt { margin: 2px 0; }
+.final-transfer .trial-receipt summary { color: var(--accent); }
+.final-transfer .trial-receipt svg { flex-shrink: 0; }

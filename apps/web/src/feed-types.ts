@@ -55,6 +55,12 @@ export type CivicEvent = {
   councilAt?: number;
   councilAssignedAt?: number;
   timedOutJuror?: number;
+  /** Immutable filing deadlines, assignment and terminal times from the review API (ms). */
+  filedAt?: number;
+  arbitrationAt?: number;
+  refundAt?: number;
+  arbitratorAssignedAt?: number;
+  decidedAt?: number;
   /** Three appointment proofs in council seat order. */
   panelSelections?: string[];
   /** Independently checked, cumulative, signed votes only. */

@@ -3,7 +3,7 @@ import { PublicApiV0ChallengeAppealsResponseSchema, PublicApiV0CommunityExportRe
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { config } from "./config";
 import { resetDemoData } from "./seed";
-import { buildServer } from "./server";
+import { buildServer, sweepAppealDeadlines } from "./server";
 
 describe.skipIf(process.env.RUN_DB_TESTS !== "true")("standing jurors for bonded appeals", () => {
   const app = buildServer();
@@ -80,6 +80,212 @@ describe.skipIf(process.env.RUN_DB_TESTS !== "true")("standing jurors for bonded
     if (enable) expect((await approve()).statusCode).toBe(200);
     return { home, first, second, third, nominate, approve, add };
   }
+
+  async function guild() {
+    const creatorId = "user-guild_owner", arbitrator = "user-final_hearing";
+    expect((await post("/users", { username: "guild_owner", displayName: "Mediation owner" })).statusCode).toBe(200);
+    const home = (await post("/communities", {
+      name: "Mediation Guild", slug: "mediation-guild", creatorId, description: "A separate public association."
+    })).json().community.id;
+    const appoint = (userId: string, grant = true) =>
+      post("/communities/" + home + "/appeal-jurors", { actor: creatorId, userId, grant, role: "Arbitrator" });
+    const approve = (grant = true) => post("/communities/" + group + "/appeal-council", { actor: owner, homeCommunityId: home, grant });
+    async function add(username: string) {
+      const userId = "user-" + username;
+      expect((await post("/users", { username, displayName: "Independent arbitrator" })).statusCode).toBe(200);
+      expect((await post("/communities/" + home + "/join", { userId })).statusCode).toBe(200);
+      expect((await appoint(userId)).statusCode).toBe(200);
+      return userId;
+    }
+    await add("final_hearing");
+    expect((await approve()).statusCode).toBe(200);
+    return { home, arbitrator, appoint, approve, add };
+  }
+
+  const arbitration = async (id: string, userId: string) =>
+    (await app.inject({ method: "GET", url: "/challenge-appeals/" + id + "/arbitration?userId=" + userId })).json();
+  const refund = (id: string) => post("/challenge-appeals/" + id + "/refund", { actor: challenger });
+  function move(timestamp: number) {
+    if (!vi.isFakeTimers()) vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(timestamp);
+  }
+
+  it("lets only an independent preappointed arbitrator accept a stalled split, disclose and settle the decision", async () => {
+    const { first, second, third, home: councilGroup } = await council();
+    const { home, arbitrator, add } = await guild();
+    const choices = (await app.inject({ method: "GET", url: "/question-reviews?userId=" + owner })).json()
+      .groups.find((g: { id: string }) => g.id === group).councilPartners;
+    expect(choices).toContainEqual({ id: home, name: "Mediation Guild", enabled: true, arbitrators: 1, delegates: 0 });
+    const tied = await add("dual_member");
+    expect((await post("/communities/" + councilGroup + "/join", { userId: tied })).statusCode).toBe(200);
+    await grant();
+    const id = await hearing();
+    const { questionId, challengeId, arbitrationAt, refundAt, createdAt } = await appeal(id);
+    const settle = () => post("/questions/" + questionId + "/challenges/" + challengeId + "/settle", { curator: arbitrator });
+    const start = createdAt.getTime() + 72 * 3600_000, deadline = start + 24 * 3600_000;
+    expect(arbitrationAt?.getTime()).toBe(start);
+    expect(refundAt?.getTime()).toBe(deadline);
+    await reachReserve(id);
+    move((await appeal(id)).councilAt!.getTime());
+    const { assignments } = (await select(id, first)).json();
+    for (const assignment of assignments) expect((await disclose(assignment.id, false, assignment.jurorId)).statusCode).toBe(200);
+    expect((await rule(id, first)).json().appeal.status).toBe("Pending");
+    expect((await rule(id, second, "Overturned")).json().appeal.status).toBe("Pending");
+    move(start - 1);
+    expect((await select(id, arbitrator, arbitrator)).statusCode).toBe(403);
+    expect(await arbitration(id, arbitrator)).toMatchObject({ active: false, eligible: false, canSettle: false });
+    move(start);
+    expect((await rule(id, third)).statusCode).toBe(403);
+    for (const juror of [owner, guide, first, second, third, member, tied]) expect((await select(id, juror, juror)).statusCode).toBe(403);
+    expect(await arbitration(id, arbitrator)).toMatchObject({
+      eligible: true, active: true, status: "Pending", assignment: null, evidence: "A vendor will pay.",
+      appeal: "The vendor only loaned equipment.", resolution: "The vendor is a sponsor."
+    });
+    expect(await arbitration(id, first)).not.toHaveProperty("evidence");
+    const chosen = (await select(id, arbitrator, arbitrator)).json();
+    expect(chosen.selectionArtifact.value).toMatchObject({
+      role: "Arbitrator", homeCommunityId: home, arbitrationAt: arbitrationAt!.toISOString(), refundAt: refundAt!.toISOString()
+    });
+    expect(chosen.selectionArtifact.value.timedOut.map((t: { jurorId: string }) => t.jurorId).sort()).toEqual([first, second, third].sort());
+    expect((await rule(id, arbitrator)).statusCode).toBe(409);
+    expect((await disclose(chosen.assignment.id, false, arbitrator)).statusCode).toBe(200);
+    expect((await settle()).statusCode).toBe(403);
+    move(deadline - 1);
+    expect((await refund(id)).statusCode).toBe(409);
+    const verdict = (await rule(id, arbitrator)).json();
+    expect(verdict.appeal).toMatchObject({ status: "Upheld", resolvedBy: arbitrator });
+    expect(verdict.resolutionArtifact.value).toMatchObject({ role: "Arbitrator", juror: arbitrator, homeCommunityId: home });
+    expect(await arbitration(id, arbitrator)).toMatchObject({ active: false, eligible: false, canSettle: true, resolvedBy: arbitrator });
+    move(deadline);
+    expect((await refund(id)).statusCode).toBe(409);
+    expect((await settle()).json().challenge.finalRuling).toBe("Sustained");
+    expect((await settle()).statusCode).toBe(409);
+    expect((await prisma.reputationEvent.findMany({ where: { sourceId: id } })).map(e => e.account)).toEqual([arbitrator]);
+    const badges = async (userId: string) => (await app.inject({ method: "GET", url: "/profiles/resolve?userId=" + userId })).json().badges;
+    expect(await badges(first)).not.toContainEqual(expect.objectContaining({ label: "Jury service" }));
+    expect(await badges(arbitrator)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ label: "Final arbitrator" }), expect.objectContaining({ label: "Jury service" })
+    ]));
+    expect(await sweepAppealDeadlines()).toEqual({ processed: 0, failed: 0 });
+  });
+
+  it("refunds the original owners exactly once when the arbitrator misses the deadline, even under retries", async () => {
+    const { arbitrator } = await guild();
+    await grant();
+    const id = await hearing();
+    const primary = (await select(id)).json().assignment;
+    await disclose(primary.id, false);
+    const { questionId, challengeId, arbitrationAt, refundAt } = await appeal(id);
+    move(arbitrationAt!.getTime());
+    expect((await rule(id)).statusCode).toBe(403);
+    const chosen = (await select(id, arbitrator, arbitrator)).json();
+    expect(chosen.selectionArtifact.value.timedOut[0].jurorId).toBe(member);
+    await disclose(chosen.assignment.id, false, arbitrator);
+    move(refundAt!.getTime() - 1);
+    expect((await refund(id)).statusCode).toBe(409);
+    expect((await post("/challenge-appeals/" + id + "/refund", { actor: owner, now: refundAt })).statusCode).toBe(400);
+    expect(await sweepAppealDeadlines()).toEqual({ processed: 0, failed: 0 });
+    move(refundAt!.getTime());
+    const [one, two, sweep, late] = await Promise.all([refund(id), refund(id), sweepAppealDeadlines(), rule(id, arbitrator)]);
+    expect([one.statusCode, two.statusCode, late.statusCode, sweep.failed]).toEqual([200, 200, 409, 0]);
+    expect(two.json()).toEqual(one.json());
+    const receipt = one.json();
+    expect(receipt).toMatchObject({
+      appeal: { status: "Expired", resolvedBy: null, resolvedAt: refundAt!.toISOString() },
+      challenge: { id: challengeId, finalRuling: "Expired", settledAt: refundAt!.toISOString() },
+      resolutionArtifact: { hash: receipt.appeal.resolutionHash, value: { status: "Expired", appealId: id, questionId } }
+    });
+    expect(receipt.bonds).toHaveLength(3);
+    for (const bond of receipt.bonds) expect(bond).toMatchObject({
+      status: "Refunded", refundedPc: bond.amountPc, treasuryPc: 0, rewardPc: 0, slashedPc: 0,
+      owner: bond.bondType === "Challenge" ? challenger : owner, settledAt: refundAt!.toISOString()
+    });
+    expect(await prisma.registryEvent.count({ where: { eventType: "ChallengeAppealExpired", subjectId: questionId } })).toBe(1);
+    expect(await prisma.registryEvent.count({ where: { eventType: "BondSettled", subjectId: { in: receipt.bonds.map((b: {id:string}) => b.id) } } })).toBe(3);
+    expect(await prisma.reputationEvent.count({ where: { sourceId: id } })).toBe(0);
+    const path = "/questions/" + questionId;
+    const log = await app.inject({ method: "GET", url: path + "/challenge-appeals" });
+    expect(PublicApiV0ChallengeAppealsResponseSchema.parse(log.json()).appeals[0]).toMatchObject({ status: "Expired" });
+    expect((await app.inject({ method: "GET", url: path })).json().question).toMatchObject({
+      status: "Expired", challenges: [{ appealExpired: true, appealPending: false, appealId: id }]
+    });
+    expect((await post(path + "/accept", { curator: guide })).statusCode).toBe(409);
+    expect((await post(path + "/challenges/" + challengeId + "/settle", { curator: guide })).statusCode).toBe(409);
+    expect((await rule(id, arbitrator)).statusCode).toBe(409);
+  });
+
+  it("keeps the refund deadline through recusal and revocation, and sweeps a missed deadline after downtime", async () => {
+    const { arbitrator, appoint, add } = await guild();
+    const backup = await add("arbitrator_two");
+    await grant();
+    const id = await hearing();
+    const { questionId, arbitrationAt, refundAt } = await appeal(id);
+    const late = await add("late_arbitrator");
+    move(arbitrationAt!.getTime());
+    const selected = (await select(id, arbitrator, arbitrator)).json().assignment;
+    expect((await disclose(selected.id, true, arbitrator)).statusCode).toBe(200);
+    const next = (await select(id, backup, backup)).json().assignment;
+    expect((await disclose(next.id, false, backup)).statusCode).toBe(200);
+    expect((await appoint(backup, false)).statusCode).toBe(200);
+    expect((await rule(id, backup)).statusCode).toBe(403);
+    expect((await select(id, late, late)).statusCode).toBe(403);
+    expect((await appeal(id)).refundAt).toEqual(refundAt);
+    move(refundAt!.getTime() + 7 * 86400_000);
+    expect(await sweepAppealDeadlines()).toEqual({ processed: 1, failed: 0 });
+    expect((await appeal(id)).resolvedAt).toEqual(refundAt);
+    expect(await prisma.bond.count({ where: { questionId, status: "Refunded" } })).toBe(3);
+    expect(await sweepAppealDeadlines()).toEqual({ processed: 0, failed: 0 });
+  });
+
+  it("rejects an arbitrator who joined the original group, without extending review on a replacement", async () => {
+    const { arbitrator, add } = await guild();
+    const backup = await add("replacement_arb");
+    await grant();
+    const id = await hearing();
+    const { arbitrationAt, refundAt } = await appeal(id);
+    move(arbitrationAt!.getTime());
+    const assignment = (await select(id, arbitrator, arbitrator)).json().assignment;
+    expect((await disclose(assignment.id, false, arbitrator)).statusCode).toBe(200);
+    expect((await post("/communities/" + group + "/join", { userId: arbitrator })).statusCode).toBe(200);
+    expect((await rule(id, arbitrator)).statusCode).toBe(403);
+    const replacement = (await select(id, backup, backup)).json().assignment;
+    expect((await disclose(replacement.id, false, backup)).statusCode).toBe(200);
+    const verdict = await rule(id, backup, "Overturned");
+    expect(verdict.json().appeal).toMatchObject({ status: "Overturned", refundAt: refundAt!.toISOString(), resolvedBy: backup });
+    expect(await prisma.jurorAssignment.findUniqueOrThrow({ where: { id: assignment.id } })).toMatchObject({ status: "Ineligible" });
+  });
+
+  it("preserves legacy appeals and ignores sandbox acceleration outside a disposable rehearsal", async () => {
+    await grant();
+    vi.stubEnv("PC_CROWD_SANDBOX", "false");
+    vi.stubEnv("PC_ARBITRATION_DELAY_SECONDS", "5");
+    vi.stubEnv("PC_ARBITRATION_WINDOW_SECONDS", "1");
+    try {
+      const id = await hearing();
+      const { createdAt, refundAt } = await appeal(id);
+      expect(refundAt!.getTime() - createdAt.getTime()).toBe(96 * 3600_000);
+      await prisma.challengeAppeal.update({ where: { id }, data: { arbitrationAt: null, refundAt: null } });
+      move(refundAt!.getTime());
+      expect(await sweepAppealDeadlines()).toEqual({ processed: 0, failed: 0 });
+      expect((await refund(id)).statusCode).toBe(409);
+      expect((await select(id)).statusCode).toBe(200);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("cannot refer a private dispute outside the group and refunds without an eligible arbitrator", async () => {
+    const { arbitrator } = await guild();
+    await grant();
+    const call = await openChallenge("Members");
+    const { id } = (await call()).json().appeal;
+    const { arbitrationAt, refundAt } = await appeal(id);
+    move(arbitrationAt!.getTime());
+    expect((await select(id, arbitrator, arbitrator)).statusCode).toBe(403);
+    expect(await arbitration(id, arbitrator)).not.toHaveProperty("evidence");
+    move(refundAt!.getTime());
+    expect((await post("/challenge-appeals/" + id + "/refund", { actor: arbitrator })).statusCode).toBe(404);
+    expect(await sweepAppealDeadlines()).toEqual({ processed: 1, failed: 0 });
+    expect((await appeal(id)).status).toBe("Expired");
+  });
 
   async function reachReserve(id: string) {
     const assigned = (await select(id)).json().assignment;

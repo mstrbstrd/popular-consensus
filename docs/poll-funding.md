@@ -29,6 +29,8 @@ The server uses the stored result and its publication evidence. It checks the ar
 
 At the end of the review period a curator may finalize if there are no pending challenges, appeals or unsettled bonds. The result remains challengeable until finalization, with one unresolved challenge at a time. Review and finalization use the same question lock. An early attempt returns HTTP 409 and records no finalization or transfer. A browser cannot supply the publication time, winning side or counts. Missing publication evidence or failed verification blocks collection.
 
+If [final arbitration](question-review.md#final-arbitration) ends without a verdict, the review deposits return to the original payers. The disputed result expires and cannot authorize a transfer. A campaign reservation remains separate from those deposits and releases on its existing seven-day schedule.
+
 **Full conditional pledges expire exactly seven days after voting closes.** The server uses the earlier of the recorded `PollClosed` event and the scheduled close saved with the campaign. Early closure moves the release deadline forward. Missing or delayed curator action cannot extend it. If voting closes Monday at 18:00 UTC, a verified decision must occur before 18:00 UTC the following Monday. At that instant all unresolved reservations release, including those awaiting publication, verification, a privacy threshold or a dispute decision. A previously verified decision stands. A later result can still finalize the poll but can never charge the backers.
 
 The seven-day deadline takes priority even if the challenge period ends at the exact same instant. For example, a result published five days after close cannot collect because the earliest possible finalization is already at the release deadline. After release, the funding hold no longer blocks finalization. Pending disputes and bond settlement still matter for the poll itself.
@@ -68,7 +70,7 @@ Funding responses include `campaign`, `wallet`, `canRequirePassingVote`, `canSta
 | `challengeWindowSeconds` | The community review period with the 48-hour minimum. Before publication this is a preview. |
 | `challengeEndsAt` | Earliest possible funding decision in UTC. Null until publication. Collection also requires a decision strictly before `releaseAt`. |
 | `challengeOpen` | True while the minimum review period keeps a full conditional campaign on hold. |
-| `challengeBlockedBy` | `Challenge`, `Appeal` or `Settlement` when that step is unresolved, otherwise null. |
+| `challengeBlockedBy` | `Challenge`, `Appeal` or `Settlement` while unresolved, `Expired` after a missed final ruling, otherwise null. |
 | `releaseAt` | Deadline in UTC for a conditional campaign. Shown before voting closes and adjusted for early closure. Null for goal-only campaigns. |
 | `releasedAt` | Equals `releaseAt` only for `Released` campaigns, regardless of when the next request arrives. |
 

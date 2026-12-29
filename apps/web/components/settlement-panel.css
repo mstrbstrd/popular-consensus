@@ -11,3 +11,45 @@
 }
 .settlement-panel p { margin: 0; font-size: 13px; color: inherit; line-height: 1.5; }
 .settlement-panel button { font-size: 13px; padding: 6px 12px; }
+.settlement-panel[data-refunded] { background: #e6f8f1; color: #075844; border-color: #addfca; }
+.appeal-dates {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 16px;
+  font-size: 13px;
+}
+.appeal-dates time { font-weight: 750; }
+.bonded-appeal {
+  display: grid;
+  gap: 10px;
+  line-height: 1.5;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+  scroll-margin-top: 90px;
+}
+.bonded-appeal::before { background: #6b4ab5; }
+.bonded-appeal p, .bonded-appeal h2 { margin: 0; }
+.appeal-heading, .appeal-heading h2, .appeal-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.appeal-heading { justify-content: space-between; }
+.appeal-heading h2 { font-size: 21px; }
+.appeal-heading span { color: #5f3890; background: #f5efff; padding: 4px 10px; border-radius: 20px; font-size: 13px; font-weight: 750; }
+.bonded-appeal summary { cursor: pointer; color: var(--cyan-ink); font-weight: 750; }
+.bonded-appeal details form { margin-top: 10px; }
+.bonded-appeal form, .bonded-appeal label { display: grid; min-width: 0; gap: 8px; }
+.bonded-appeal label { font-weight: 700; }
+.bonded-appeal textarea, .bonded-appeal select { width: 100%; min-width: 0; font-weight: 500; }
+.bonded-appeal textarea { min-height: 76px; }
+.bonded-appeal button { justify-self: start; padding: 8px 15px; }
+.bonded-appeal button:not(:disabled) { color: #fff; background: #663ea3; border-color: #663ea3; }
+.bonded-appeal .appeal-consent { grid-template-columns: 20px 1fr; font-weight: 550; }
+.appeal-consent input { height: 18px; width: 18px; min-height: 0; margin: 1px 0; }
+.appeal-record { display: grid; gap: 3px; padding: 12px 15px; background: #eff5fb; border-radius: 12px; }
+.appeal-record span { margin-top: 5px; font-weight: 700; font-size: 13px; color: var(--cyan-ink); }
+.appeal-record p { white-space: pre-wrap; }
+.appeal-buttons button + button:not(:disabled) { background: white; color: var(--cyan-ink); border: 1px solid var(--line); box-shadow: none; }
+.bonded-appeal [role="alert"] { color: var(--red); }
+.bonded-appeal [role="status"] { color: #075844; }
+@media (max-width: 600px) {
+  .appeal-dates { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .appeal-dates span + time { margin-bottom: 4px; }
+}

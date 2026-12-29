@@ -43,8 +43,14 @@ function Movement({ events, event }: { events: CivicEvent[]; event: CivicEvent }
       continue;
     }
     const key = field === "posted" ? "amount" : field;
-    const bond = event.bonds.find(b => b[key] > (previous.find(old => old.type === b.type)?.[key] ?? 0));
-    if (bond) notes.push(cast[bond.account].name + (field === "reward" ? " +" : " · ") + value + " PC " + field);
+    const movements = new Map<number, number>();
+    for (const bond of event.bonds) {
+      const change = bond[key] - (previous.find(old => old.type === bond.type)?.[key] ?? 0);
+      if (change > 0) movements.set(bond.account, (movements.get(bond.account) ?? 0) + change);
+    }
+    for (const [account, amount] of movements) {
+      notes.push(cast[account].name + (field === "reward" ? " +" : " · ") + amount + " PC " + field);
+    }
   }
   delta.points.forEach((value, i) => {
     if (value) notes.push(cast[i].name + " +" + value + " reputation");
@@ -83,10 +89,10 @@ function Reviews({ events, book, selected, choose, show, live, appeals }: {
   const group = step.group ?? item.group;
   const history = events.filter(e => e.caseId === current.caseId && e !== current).reverse();
   const fixed = selected !== null;
-  const recused = [...new Set(events.filter(e => cases[e.caseId].steps[e.step].op === "WithdrawJuror" &&
+  const recused = [...new Set(events.filter(e => ["WithdrawJuror", "Arbitrate"].includes(cases[e.caseId].steps[e.step].op) &&
     (!fixed || e.caseId === selected)).map(e => e.caseId))];
   return <>
-    {recused.map(id => <JuryTimeline key={id} events={events} caseId={id} live={live} show={show} openAppeal={() => appeals(id)} />)}
+    {recused.filter(id => fixed || !book.latest.get(id)?.bonds.every(b => b.slashed || b.refunded)).map(id => <JuryTimeline key={id} events={events} caseId={id} live={live} show={show} openAppeal={() => appeals(id)} />)}
     <div className="civic-picker">
       <select aria-label="Follow a question" value={selected ?? ""} onChange={e => choose(e.target.value === "" ? null : Number(e.target.value))}>
         <option value="">{live ? "Follow live reviews" : "Latest review"}</option>
@@ -163,7 +169,7 @@ function People({ book, events, account, show, choose }: {
   const activity = events.filter(e => {
     const action = cases[e.caseId].steps[e.step];
     return action.actor === account || changes(events, e).points[account] ||
-      (action.op === "Settle" && e.bonds.some(b => b.account === account));
+      ((action.op === "Settle" || action.op === "Refund") && e.bonds.some(b => b.account === account));
   }).reverse();
   return <div className="civic-profile">
     <button type="button" className="civic-track" onClick={() => show(null)}><ArrowLeft size={15} /> All people</button>
@@ -183,7 +189,7 @@ function People({ book, events, account, show, choose }: {
       const item = cases[e.caseId], action = item.steps[e.step], points = changes(events, e).points[account];
       const wonAppeal = e.bonds.some(b => b.account === account && b.type === "Appeal" && b.refunded > 0);
       return <button type="button" className="civic-link" key={action.at} onClick={() => choose(e.caseId)}>
-        <span>{action.actor === account ? action.action : !points ? "Bonds settled" : wonAppeal ? "Won an appeal" : "Won a challenge"}{points > 0 && " · +" + points + " points"}
+        <span>{action.actor === account ? action.action : action.op === "Refund" ? "Deposits refunded" : !points ? "Bonds settled" : wonAppeal ? "Won an appeal" : "Won a challenge"}{points > 0 && " · +" + points + " points"}
           <small>{item.title}</small></span><ArrowUpRight size={15} />
       </button>;
     })}
@@ -194,7 +200,7 @@ function People({ book, events, account, show, choose }: {
 const views = [["Moderation", ShieldCheck], ["Appeals", Scale], ["Funding", PiggyBank], ["Wallets", Wallet], ["PC ledger", Coins], ["People", UsersRound]] as const;
 
 export function CivicFeed({ events, status, focus, funding = [], counts }: {
-  events: CivicEvent[]; funding?: FundingEvent[]; counts?: number[][]; status: FeedRun["status"]; focus: { caseId: number | "funding" } | null;
+  events: CivicEvent[]; funding?: FundingEvent[]; counts?: number[][]; status: FeedRun["status"]; focus: { caseId: number | "funding" | "arbitration" } | null;
 }) {
   const [highlight, setHighlight] = useState<number>();
   const [tab, setTab] = useState<typeof views[number][0]>("Moderation");
@@ -224,7 +230,14 @@ export function CivicFeed({ events, status, focus, funding = [], counts }: {
     reveal();
   }
   useEffect(() => {
-    if (focus?.caseId === "funding") setTab("Funding");
+    if (new URLSearchParams(window.location.search).get("review") === "arbitration") {
+      setTab("Appeals");
+      if (window.location.hash === "#live-reviews") document.getElementById("live-reviews")?.scrollIntoView();
+    }
+  }, []);
+  useEffect(() => {
+    if (focus?.caseId === "arbitration") { setTab("Appeals"); setHighlight(undefined); }
+    else if (focus?.caseId === "funding") setTab("Funding");
     else if (focus) choose(focus.caseId);
   }, [focus]);
   return <section id="live-reviews" className="civic" aria-label="Live question review">

@@ -1,7 +1,7 @@
 import { prisma } from "@pc/db";
 import { GovernanceParameterInputSchema } from "@pc/shared";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildServer } from "./server";
+import { buildServer, sweepAppealDeadlines } from "./server";
 import { resetDemoData } from "./seed";
 
 describe.skipIf(process.env.RUN_DB_TESTS !== "true")("deferred challenge settlement", () => {
@@ -129,6 +129,95 @@ describe.skipIf(process.env.RUN_DB_TESTS !== "true")("deferred challenge settlem
     expect((await review.submit()).statusCode).toBe(200);
     expect((await review.settle()).statusCode).toBe(409);
     expect(await prisma.bond.count({ where: { questionId: review.questionId, bondType: "Appeal", status: "Slashed" } })).toBe(2);
+  });
+
+  it("preserves both appeal clocks on remand and returns each deposit once if neither side gets a ruling", async () => {
+    const review = await dispute("Remanded");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(review.close - 5000);
+    const first = (await review.file(proposer)).json().appeal;
+    vi.setSystemTime(review.close - 1000);
+    const second = (await review.file(challenger)).json().appeal;
+    vi.setSystemTime(Date.parse(first.refundAt));
+    expect(await sweepAppealDeadlines()).toEqual({ processed: 1, failed: 0 });
+    expect(await review.read()).toMatchObject({ appealId: second.id, appealPending: true, settledAt: null });
+    const early = (await review.bonds()).filter(b => b.status === "Refunded");
+    expect(early).toHaveLength(1);
+    expect(early[0]).toMatchObject({ challengeAppealId: first.id, owner: proposer, refundedPc: 50 });
+    vi.setSystemTime(Date.parse(second.refundAt));
+    expect(await sweepAppealDeadlines()).toEqual({ processed: 1, failed: 0 });
+    const deposits = await review.bonds();
+    expect(deposits).toHaveLength(4);
+    for (const row of deposits) expect(row).toMatchObject({
+      status: "Refunded", refundedPc: row.amountPc, slashedPc: 0, rewardPc: 0, treasuryPc: 0
+    });
+    expect(await review.read()).toMatchObject({ finalRuling: "Expired", appealPending: false, settledAt: second.refundAt });
+    expect(await prisma.registryEvent.count({
+      where: { subjectId: { in: deposits.map(b => b.id) }, eventType: "BondSettled" }
+    })).toBe(4);
+    expect(await sweepAppealDeadlines()).toEqual({ processed: 0, failed: 0 });
+  });
+
+  it("keeps a longer filing window open after one remand expires, with a neutral outcome for a split record", async () => {
+    const review = await dispute("Remanded");
+    const close = review.close + 120 * 3600_000;
+    // Model the original group's long filing interval without changing the independent arbitration clocks.
+    await prisma.challenge.update({ where: { id: review.challengeId }, data: { appealClosesAt: new Date(close) } });
+    const first = (await review.file(proposer)).json().appeal;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.parse(first.refundAt));
+    expect(await sweepAppealDeadlines()).toEqual({ processed: 1, failed: 0 });
+    expect((await review.settle()).statusCode).toBe(409);
+    expect((await review.bonds()).filter(b => b.status === "Refunded")).toHaveLength(1);
+    vi.setSystemTime(close - 1);
+    const second = (await review.file(challenger)).json().appeal;
+    await decide(second.id, "Upheld");
+    expect((await review.settle()).statusCode).toBe(409);
+    vi.setSystemTime(close);
+    expect(await sweepAppealDeadlines()).toEqual({ processed: 1, failed: 0 });
+    expect(await review.read()).toMatchObject({
+      finalRuling: "Expired", settledAt: new Date(close).toISOString(), appealPending: false
+    });
+    expect((await review.bonds()).filter(b => b.status === "Refunded")).toHaveLength(4);
+    expect((await prisma.challengeAppeal.findUniqueOrThrow({ where: { id: second.id } })).status).toBe("Upheld");
+  });
+
+  it("settles an existing verdict instead of issuing refunds if the curator disappears", async () => {
+    const review = await dispute("Sustained");
+    const { id, refundAt } = (await review.file(proposer)).json().appeal;
+    await decide(id, "Upheld");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.parse(refundAt));
+    expect(await sweepAppealDeadlines()).toEqual({ processed: 1, failed: 0 });
+    expect(await review.read()).toMatchObject({ finalRuling: "Sustained", appealStatus: "Upheld", appealExpired: false });
+    expect(await review.bonds()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ bondType: "Proposal", status: "Slashed" }),
+      expect.objectContaining({ bondType: "Appeal", status: "Slashed" }),
+      expect.objectContaining({ bondType: "Challenge", status: "Refunded", rewardPc: 45 })
+    ]));
+    expect((await review.settle()).statusCode).toBe(409);
+    expect(await sweepAppealDeadlines()).toEqual({ processed: 0, failed: 0 });
+  });
+
+  it("honors an emergency pause on verdict payouts without delaying neutral refunds", async () => {
+    const decided = await dispute("Sustained");
+    const first = (await decided.file(proposer)).json().appeal;
+    await decide(first.id, "Upheld");
+    const unanswered = await dispute("Rejected");
+    const second = (await unanswered.file(challenger)).json().appeal;
+    const pause = await prisma.communityEmergencySuspension.create({ data: {
+      id: "test-pause", communityId, reasonHash: "pause", suspendedBy: proposer
+    } });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.parse(second.refundAt));
+    expect((await sweepAppealDeadlines()).failed).toBe(0);
+    expect((await decided.bonds()).every(b => b.status === "Escrowed")).toBe(true);
+    expect((await unanswered.bonds()).every(b => b.status === "Refunded")).toBe(true);
+    await prisma.communityEmergencySuspension.update({ where: { id: pause.id }, data: {
+      status: "Resolved", resolvedBy: proposer, resolvedAt: new Date()
+    } });
+    expect(await sweepAppealDeadlines()).toEqual({ processed: 1, failed: 0 });
+    expect(await decided.read()).toMatchObject({ finalRuling: "Sustained", appealStatus: "Upheld" });
   });
 
   it("returns principal when a winning proposal has already missed its voting deadline", async () => {

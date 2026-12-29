@@ -2,7 +2,7 @@
 // starts, resets, seeds or stops an existing PostgreSQL cluster.
 import { once } from "node:events";
 import { spawn, fork, type ChildProcess } from "node:child_process";
-import { appealWindowSeconds, councilEscalationSeconds, reserveEscalationSeconds } from "../../apps/web/src/feed-cast.ts";
+import { appealWindowSeconds, arbitrationDelaySeconds, arbitrationWindowSeconds, councilEscalationSeconds, reserveEscalationSeconds } from "../../apps/web/src/feed-cast.ts";
 import { randomBytes } from "node:crypto";
 import { access, chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
@@ -195,6 +195,8 @@ export async function withSandbox<T>(
           PC_BOND_APPEAL_WINDOW_SECONDS: String(appealWindowSeconds),
           PC_RESERVE_ESCALATION_SECONDS: String(reserveEscalationSeconds),
           PC_COUNCIL_ESCALATION_SECONDS: String(councilEscalationSeconds),
+          PC_ARBITRATION_DELAY_SECONDS: String(arbitrationDelaySeconds),
+          PC_ARBITRATION_WINDOW_SECONDS: String(arbitrationWindowSeconds),
           PC_AUTH_ORIGINS: frontendOrigin ?? "", PC_CROWD_SANDBOX: "true", PC_CROWD_API_PORT: String(apiPort) }
       });
       api = child;

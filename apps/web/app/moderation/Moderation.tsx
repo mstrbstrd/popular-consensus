@@ -7,13 +7,14 @@ import { ArrowRight, Check, CircleCheck, CornerUpRight, FlaskConical, Inbox, Ref
 import type { ReviewBoard, ReviewGroup, Submission } from "../../src/moderation-types";
 
 type Role = ReviewGroup["role"] | "Author";
+type Appointment = "appealJuror" | "reserveJuror" | "councilJuror" | "arbitrator";
 type Change =
   | { action: "Publish" | "Redirect" | "Withdraw" }
   | { action: "Appeal" | "Uphold" | "Reopen"; reason: string }
   | { action: "Decline" | "Suggest"; reason: string; code: NonNullable<Submission["code"]>; destinationId?: string }
   | { enabled: boolean; rule: string }
   | { homeCommunityId: string; grant: boolean }
-  | { userId: string; grant: boolean; position: "moderator" | "appealJuror" | "reserveJuror" | "councilJuror" };
+  | { userId: string; grant: boolean; position: "moderator" | Appointment };
 type Write = (id: string, change: Change) => Promise<void>;
 
 const storageKey = "pc.question-review.practice.1";
@@ -137,23 +138,26 @@ function AppealRoster({ group, write }: { group: ReviewGroup; write: Write }) {
   const primary = candidates.filter(m => m.appealJuror && (m.appealJurorRole ?? "Primary") === "Primary").length;
   const reserves = candidates.filter(m => m.appealJurorRole === "Reserve").length;
   const delegates = candidates.filter(m => m.appealJurorRole === "Council").length;
+  const arbitrators = candidates.filter(m => m.appealJurorRole === "Arbitrator").length;
   return <section className="qr-jurors" aria-label="Standing appeal jurors">
     <h3>Standing appeal jurors</h3>
     <p>Appoint jurors before a challenge starts. The earliest eligible appointee hears the appeal and must confirm they have no conflict.</p>
     <p>If all primary jurors withdraw, a reserve can take over after the escalation deadline.</p>
-    {group.councilPartners && <p>Nominate a delegate to hear appeals in other public groups. Delegates cannot hear this group’s appeals.</p>}
+    {group.councilPartners && <p>Nominate delegates and final arbitrators for other public groups. An arbitrator must be independent of both the group and the council hearing the case.</p>}
     {!candidates.length ? <p>Invite a direct member to make an appointment.</p> : <>
       <div className="qr-roster">
         <span>{primary} primary</span>
         <span>{reserves} reserve</span>
         {group.councilPartners && <span>{delegates} {delegates === 1 ? "delegate" : "delegates"}</span>}
+        {group.councilPartners && <span>{arbitrators} {arbitrators === 1 ? "arbitrator" : "arbitrators"}</span>}
       </div>
       <p>Each member can hold one jury role per group. Removing a juror ends their pending assignments.</p>
       {candidates.map(member => {
         const appointed = member.appealJurorRole ?? "Primary";
-        const position = appointed === "Council" ? "councilJuror" : appointed === "Reserve" ? "reserveJuror" : "appealJuror";
+        const position = appointed === "Arbitrator" ? "arbitrator" :
+          appointed === "Council" ? "councilJuror" : appointed === "Reserve" ? "reserveJuror" : "appealJuror";
         const remove = "Remove " + (appointed === "Council" ? "delegate" : appointed.toLowerCase());
-        const change = (position: "appealJuror" | "reserveJuror" | "councilJuror") =>
+        const change = (position: Appointment) =>
           void write(group.id, { userId: member.id, grant: !member.appealJuror, position });
         return <div key={member.id} className="qr-member">
           <b>{member.displayName}{member.appealJuror && <span>{appointed === "Council" ? "Council delegate" : appointed}</span>}</b>
@@ -170,6 +174,9 @@ function AppealRoster({ group, write }: { group: ReviewGroup; write: Write }) {
               {group.councilPartners && member.appealJurorRole === null &&
                 <button type="button" aria-label={"Nominate delegate " + member.displayName}
                   onClick={() => change("councilJuror")}>Nominate delegate</button>}
+              {group.councilPartners && member.appealJurorRole === null &&
+                <button type="button" aria-label={"Nominate arbitrator " + member.displayName}
+                  onClick={() => change("arbitrator")}>Nominate arbitrator</button>}
             </>}
           </div>
         </div>;
@@ -184,12 +191,16 @@ function CouncilPartners({ group, write }: { group: ReviewGroup; write: Write })
   const active = group.councilPartners.filter(p => p.enabled);
   const options = group.councilPartners.filter(p => !p.enabled);
   const choice = options.find(p => p.id === selected);
+  const roles = (p: typeof options[number]) => !p.arbitrators ? "" :
+    [p.delegates && p.delegates + (p.delegates === 1 ? " delegate" : " delegates"),
+      p.arbitrators + (p.arbitrators === 1 ? " arbitrator" : " arbitrators")].filter(Boolean).join(" · ");
   return <section className="qr-jurors" aria-label="Cross-community appeals council">
     <h3>Cross-community appeals council</h3>
     <p>Choose partners before a challenge. If reserves withdraw or miss the council deadline, a curator can refer a public appeal to three outside delegates.</p>
-    <p>Each partner must have a different owner. Delegates cannot belong to this group. Each gets one vote. Two matching votes decide the appeal. A split keeps funds in escrow until the third vote.</p>
+    <p>Each partner must have a different owner. Delegates cannot belong to this group. Two matching votes decide the appeal.</p>
+    <p>Approve a separate partner with an arbitrator for unresolved public appeals. After 72 hours from filing, the arbitrator has 24 hours to decide. If nobody rules, every bond returns to its depositor.</p>
     {active.map(partner => <div key={partner.id} className="qr-member">
-      <b>{partner.name}<span>Partner</span></b>
+      <b>{partner.name}<span>{roles(partner) || "Partner"}</span></b>
       <button type="button" aria-label={"Remove partner " + partner.name}
         onClick={() => void write(group.id, { homeCommunityId: partner.id, grant: false })}>Remove partner</button>
     </div>)}
@@ -203,11 +214,11 @@ function CouncilPartners({ group, write }: { group: ReviewGroup; write: Write })
       <label>Outside group
         <select value={choice?.id ?? ""} onChange={e => select(e.target.value)}>
           <option value="">Choose a partner</option>
-          {options.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+          {options.map(p => <option key={p.id} value={p.id}>{p.name}{roles(p) && " · " + roles(p)}</option>)}
         </select>
       </label>
       <button className="qr-primary" disabled={!choice}>Add partner</button>
-    </form> : !active.length && <p>No partners available yet. Another public group must nominate a delegate first.</p>}
+    </form> : !active.length && <p>No partners available yet. Another public group must nominate a delegate or arbitrator first.</p>}
   </section>;
 }
 
@@ -471,6 +482,7 @@ export function Moderation({ practice, initialSection }: { practice: boolean; in
       else {
         const payload = "userId" in change ? { actor, userId: change.userId, grant: change.grant,
           ...(change.position === "reserveJuror" && { role: "Reserve" }),
+          ...(change.position === "arbitrator" && { role: "Arbitrator" }),
           ...(change.position === "councilJuror" && { role: "Council" }) } :
           "action" in change && change.action === "Appeal" ? { actor, reason: change.reason } : { actor, ...change };
         await request(path(id, change), payload);
@@ -483,6 +495,7 @@ export function Moderation({ practice, initialSection }: { practice: boolean; in
         "enabled" in change ? "Group settings saved." :
         "homeCommunityId" in change ? (change.grant ? "Council partner added for future challenges." : "Council partner removed.") :
         change.position === "moderator" ? "Question moderators updated." :
+        change.position === "arbitrator" ? (change.grant ? "Final arbitrator nominated for other groups." : "Arbitrator removed.") :
         change.position === "councilJuror" ? (change.grant ? "Council delegate nominated for other groups." : "Council delegate removed.") :
         change.position === "reserveJuror" ? (change.grant ? "Reserve juror appointed for future challenges." : "Reserve juror removed.") :
         change.grant ? "Appeal juror appointed for future challenges." : "Appeal juror removed.");

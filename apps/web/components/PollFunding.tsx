@@ -12,7 +12,7 @@ export type FundingReview = {
   challengeWindowSeconds: number;
   challengeEndsAt: string | null;
   challengeOpen: boolean;
-  challengeBlockedBy: "Challenge" | "Appeal" | "Settlement" | null;
+  challengeBlockedBy: "Challenge" | "Appeal" | "Settlement" | "Expired" | null;
   releaseAt: string | null;
 };
 type Campaign = FundingReview & {
@@ -83,6 +83,7 @@ export function releaseFirst(review: FundingReview) {
 const blockReason = {
   Challenge: "A result challenge needs a ruling.",
   Appeal: "An appeal is still open.",
+  Expired: "The appeal ended without a verdict. This result cannot collect pledges.",
   Settlement: "The challenge bonds must settle after the appeal period."
 };
 function fundingHold(review: FundingReview) {
@@ -95,6 +96,10 @@ function fundingHold(review: FundingReview) {
 
 function ChallengePeriod({ review }: { review: FundingReview }) {
   const { publishedAt, challengeEndsAt, challengeOpen, challengeBlockedBy, revised } = review;
+  if (challengeBlockedBy === "Expired") return <div className="fund-review">
+    <strong>{blockReason.Expired}</strong>
+    <small>The appeal bond was refunded. Pledges remain reserved until the separate release deadline.</small>
+  </div>;
   const duration = challengeDuration(review.challengeWindowSeconds);
   if (!publishedAt || !challengeEndsAt) return (
     <p>Every published or revised result gets <b>{duration}</b> for challenges before collection.</p>
@@ -314,7 +319,7 @@ export function PollFunding({ pollId, closesAt, actor, apiCall, onCheck, refresh
               campaign.status === "VoteFailed" ? "Support did not exceed opposition." : "The goal was not met in time."}
               {" "}No credits were withdrawn. All reservations have been released.</p>
           )}
-          {actor && awaiting && campaign.publishedAt && <a className="fund-review-link" href="#result-actions">
+          {actor && awaiting && campaign.publishedAt && blockedBy !== "Expired" && <a className="fund-review-link" href="#result-actions">
             {blockedBy ? "View result actions" : "Review or flag this result"}
           </a>}
           {campaign.resultArtifactHash && <details>

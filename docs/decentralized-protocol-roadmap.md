@@ -132,6 +132,13 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 
 ## Current Focus
 
+### 29 December · Final arbitration and automatic refunds
+
+- [x] Give every new bonded question or result appeal a fixed handoff 72 hours after filing and an automatic refund deadline 24 hours later. End earlier authority at handoff even if the primary is silent, the council has fewer than three seats or no majority, or the curator disappears. Store the deadlines and never restart them on reassignment.
+- [x] Let a [preappointed independent arbitrator](question-review.md#final-arbitration) from a separate public group accept an eligible case without the curator, disclose conflicts and rule before the deadline. Preserve partial council votes. Keep restricted material inside the group.
+- [x] Sweep overdue appeals at startup and while the API runs. Preserve a timely verdict. Otherwise record expiry without a verdict, return the original deposits without a fee or reward and block publication or collection on the expired case. Keep separate filing rights on a remand.
+- [x] In the [live simulation](resilience.md#live-votes-and-comments), compare a final ruling after a 1–1 council split with a silent jury and missed final deadline. Verify each refund against the API ledger and test-chain transfers. Include the clocks, disclosures, ruling or expiry receipt, and wallet changes in the download.
+
 ### 29 December · Mandatory challenge period for conditional pledges
 
 - [x] Require at least [48 hours after publication](poll-funding.md#finalization-and-disputes) to challenge the result of a fully pledged vote-dependent campaign. Start from the server’s publication record. Honor longer community periods. Restart review for a corrected or restored result. A rejection that leaves the count unchanged does not shorten or restart review.
@@ -187,10 +194,10 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 
 **Next decisions for a pilot**
 
-- [ ] Define recovery if a primary goes silent, the council cannot seat three eligible members or reach a majority, or the curator is offline. Escrow remains locked without a decision.
+- [ ] Agree on a recovery policy for legacy appeals filed without deadlines and on whether to allow a new submission after a neutral expiry. A timeout currently closes the disputed item without approving it.
 - [ ] Before real payments, agree on recipients, dispute and refund rules and custody. All current campaigns use demo credits.
 - [ ] Review badge thresholds, correction requests and conduct expiry with pilot groups. Evaluate whether two completed appeals are enough evidence for the reviewer milestone.
-- [ ] Establish separately controlled jurors and custody. Define a fallback for a missing editorial reviewer and earlier appeals without a roster.
+- [ ] Establish separately controlled jurors and custody. Define a fallback for an unavailable reviewer of a free editorial appeal.
 - [ ] Validate other governance settings and design recovery from partial API and chain failures. Funded transfers currently run only on the disposable simulation chain. A mismatch stops the trial and discards its state.
 - [ ] Review consent for private participation rewards across account totals, public events, exports and protocol records. A receipt holder can currently nominate an account without that account opting into public attribution. The live trial creates no participation receipts.
 

@@ -55,7 +55,7 @@ test("the cast is distinct from voters and each moderation step has a qualified 
     for (const account of roster) participants.add(account);
   }
   assert.equal(participants.size, cast.length);
-  assert.equal(schedule.length, 59);
+  assert.equal(schedule.length, 86);
   const next = cases.map(() => 0);
   for (const [index, { caseId, step, event }] of schedule.entries()) {
     assert.equal(event.at, index);
@@ -71,7 +71,9 @@ test("the cast is distinct from voters and each moderation step has a qualified 
         assert.notEqual(event.actor, spec.steps.find(s => s.op === "Decline")?.actor);
       }
     }
-    if (["Sustained", "Rejected", "Open", "Settle", "SelectJuror", "Escalate", "Council"].includes(event.op)) assert.equal(event.actor, group.owner);
+    if (["Sustained", "Rejected", "Open", "Settle", "SelectJuror", "Escalate", "Council"].includes(event.op)) {
+      assert.equal(event.actor, event.op === "Settle" && spec.steps.some(s => s.op === "Arbitrate") ? group.arbitrator : group.owner);
+    }
     const previous = spec.steps.slice(0, step);
     const withdrawals = previous.filter(s => s.op === "WithdrawJuror").map(s => s.actor);
     if (event.op === "SelectJuror") assert.equal(event.juror, group.primaryJurors[withdrawals.length]);
@@ -84,7 +86,8 @@ test("the cast is distinct from voters and each moderation step has a qualified 
       assert.equal(event.juror, group.councilJurors[0]);
     }
     if (["WithdrawJuror", "ClearConflict", "CouncilVote", "Upheld", "Overturned"].includes(event.op)) {
-      if (previous.some(s => s.op === "Council")) {
+      if (previous.some(s => s.op === "Arbitrate")) assert.equal(event.actor, group.arbitrator);
+      else if (previous.some(s => s.op === "Council")) {
         assert.ok(group.councilJurors.includes(event.actor));
         if (event.vote) assert.ok(previous.some(s => s.op === "ClearConflict" && s.actor === event.actor));
       } else assert.equal(event.actor, previous.reverse().find(s => s.juror !== undefined)?.juror);
@@ -94,7 +97,7 @@ test("the cast is distinct from voters and each moderation step has a qualified 
       }
     }
   }
-  assert.deepEqual(cases.map(c => c.steps.at(-1)?.op), ["Open", "Open", "Uphold", "Open", "Settle", "Open"]);
+  assert.deepEqual(cases.map(c => c.steps.at(-1)?.op), ["Open", "Open", "Uphold", "Open", "Settle", "Open", "Settle", "Refund"]);
 });
 
 test("local bond snapshots strip IDs, reject mismatched parties and reconcile the entire paid appeal", () => {
@@ -142,7 +145,7 @@ test("a failed cast setup cannot publish any scripted activity", async () => {
 });
 
 test("all notices agree with the disposable API, original transfer receipts and funded balances", {
-  skip: process.env.RUN_CROWD_SANDBOX_TESTS !== "true", timeout: 120_000
+  skip: process.env.RUN_CROWD_SANDBOX_TESTS !== "true", timeout: 210_000
 }, async () => {
   await withSandbox(async (origin, signal) => {
     const { request, report } = measure(origin, signal);
@@ -150,7 +153,7 @@ test("all notices agree with the disposable API, original transfer receipts and 
     const expected = civicFixture();
     const sent: CivicEvent[] = [];
     // Start in the past to exercise the real HTTP calls without the spectator pacing.
-    await runCases(request, poll.credentialSchemaId, performance.now() - 120_000, signal, async notice => {
+    await runCases(request, poll.credentialSchemaId, performance.now() - 180_000, signal, async notice => {
       const wanted = expected[sent.length];
       const { kind, ...event } = notice;
       assert.equal(kind, "civic");
@@ -159,6 +162,8 @@ test("all notices agree with the disposable API, original transfer receipts and 
       const checked = checkedSettlement(sent, event.caseId, event.step, event.bonds, notice);
       assert.ok(checked);
       const compare = (e: Omit<CivicEvent, "ts">) => ({
+        filedAt: !!e.filedAt, arbitrationAt: !!e.arbitrationAt, refundAt: !!e.refundAt,
+        arbitratorAssignedAt: !!e.arbitratorAssignedAt, decidedAt: !!e.decidedAt,
         panelSelections: e.panelSelections?.length, councilBallot: e.councilBallot && { ...e.councilBallot, hash: !!e.councilBallot.hash }
       });
       assert.deepEqual({ ...event, ...compare(event), wallet: { ...event.wallet, block: 0, tx: !!event.wallet.tx },
@@ -174,8 +179,8 @@ test("all notices agree with the disposable API, original transfer receipts and 
       sent.push({ ...event, ts: Date.now() });
     });
     assert.equal(sent.length, expected.length);
-    assert.equal(sent.filter(e => e.wallet.tx).length, 35);
-    assert.equal(sent.filter(e => e.evidence).length, 25);
+    assert.equal(sent.filter(e => e.wallet.tx).length, 53);
+    assert.equal(sent.filter(e => e.evidence).length, 41);
     assert.equal(report().unexpected, 0);
   });
 });

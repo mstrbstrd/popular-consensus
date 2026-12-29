@@ -100,21 +100,23 @@ If the case reaches an outside council, three delegates hear it together.
    and all deposits remain in place throughout.
 5. If the group arranged outside review before the challenge, an unresolved
    public appeal can go to its partner council after a second deadline.
-   Settlement requires a verdict and the end of the original filing window.
+   A verdict pays out after the original filing window closes. Unanswered
+   appeals follow the [expiry rule](#final-arbitration).
 
 ## Cross-community appeals council
 
 In the [live feed](http://127.0.0.1:3000/feed?live=1), choose **Appeals**.
 Library Circle’s three delegates each check for conflicts and explain
-their vote. Both cases reach a 1–1 split before the deciding ballot.
+their vote. Two cases reach a deciding ballot. The amplifier case stays split.
 
 | Appeal | Why it goes outside | Eli Tran | Bea Ellis | Sol Kim | Result |
 | --- | --- | --- | --- | --- | --- |
 | Water station | Both Park Council reserves withdraw | Uphold | Overturn | Uphold | Sponsorship finding upheld 2–1 |
 | Costume swap | Festival Crew’s reserve misses the deadline | Overturn | Uphold | Overturn | Duplicate finding overturned 2–1 |
+| Stage amplifiers | The reserve is silent | Uphold | Overturn | No vote | The independent arbitrator upholds the challenge |
 
 Each group settles separately. Its 155 test PC stay in escrow through the
-handoff, split and verdict. The curator then settles the final outcome.
+handoff, split and verdict. A separate settlement follows the verdict.
 
 ### Set up a partnership
 
@@ -146,14 +148,14 @@ check before voting. The first two matching votes decide the appeal. A
 2–0 decision closes voting immediately. A 1–1 split requires the third
 vote. Each delegate has one ballot, including when several requests
 arrive at the same time. The server keeps the appeal pending and blocks
-settlement, poll opening and result finalization until the majority rules.
+settlement, poll opening and result finalization while the majority is pending. At the hard deadline the council loses authority.
 
 If a delegate withdraws or loses eligibility before a decision, their
 ballot remains in the audit trail and stops counting. The other eligible
 delegates keep their seats and ballots. The curator fills vacancies in
 order from the original nominees without restarting either deadline.
 Each replacement needs a fresh conflict disclosure. With fewer than three
-eligible delegates, the panel cannot vote and escrow stays locked.
+eligible delegates, the panel cannot vote. The final arbitration clock continues.
 
 Everyone whose ballot counted, including a dissenter, earns service points
 when the majority decides. The **Jury service** or **Trusted reviewer**
@@ -168,7 +170,7 @@ a 2–0 decision receives neither credit.
 | Reserve eligibility | The final eligible primary steps aside | 8 seconds | 1 hour |
 | Council eligibility | The first reserve is assigned, or reserves become eligible if no reserve is available | 12 seconds | 1 hour |
 
-Each ordinary interval uses the group’s `challengeWindowHours` fixed at
+Each of these three intervals uses the group’s `challengeWindowHours` fixed at
 the original ruling. Reserve withdrawals and replacements never restart
 the council clock. Even if all reserves withdraw early, the curator must
 wait until the council deadline. At that instant a reserve loses authority
@@ -177,7 +179,7 @@ can then request a referral. The live trial performs that step automatically.
 
 | API call | Request or evidence |
 | --- | --- |
-| `POST /communities/:id/appeal-jurors` | Send `actor`, `userId`, `grant` and `role`. Choose `Primary` (default), `Reserve` or `Council`. Revoke with the same role and `grant: false`. |
+| `POST /communities/:id/appeal-jurors` | Send `actor`, `userId`, `grant` and `role`. Choose `Primary` (default), `Reserve`, `Council` or `Arbitrator`. Revoke with the same role and `grant: false`. |
 | `POST /communities/:id/appeal-council` | The referring owner sends `actor`, `homeCommunityId` and `grant`. The owner’s `GET /question-reviews` lists `councilPartners`. |
 | `POST /challenge-appeals/:appealId/juror-selection` | The curator sends `selectedBy`, the first eligible unseated `jurorId` and `selectionReason`. Council referrals return `assignments` and `selectionArtifacts` for all newly filled seats. Each selection records the panel, home group, approval, deadlines and prior withdrawals. |
 | `POST /juror-assignments/:assignmentId/conflict-disclosure` | The assigned person supplies `jurorId`, `hasConflict` and `disclosure`. A declared conflict records a withdrawal. |
@@ -198,12 +200,46 @@ the case to the next eligible delegate. The earlier assignment becomes
 `Ineligible` and the withdrawal record says `CouncilEligibilityLost`.
 Both events retain the original disclosures and earn no service points.
 
-Restricted questions and groups without an eligible prearranged council
-keep the local process. No outside reviewer receives private material.
-If delegates run out, a curator is unavailable, a primary is silent, or
-the council cannot reach a majority, the appeal can remain unresolved.
-Escrow stays locked. Earlier cases without a roster still need a recovery policy.
-The simulation uses separate fictional accounts under a single operator.
+## Final arbitration
+
+Every new bonded question or result appeal gets two fixed deadlines at filing.
+Juror withdrawals, replacing a council member, changing the group settings
+and server outages cannot move them.
+
+| Period | Ordinary app | [Live feed](http://127.0.0.1:3000/feed?live=1&review=arbitration#live-reviews) |
+| --- | --- | --- |
+| Primary, reserve and council review | First 72 hours after filing | First 72 seconds |
+| Independent final ruling | Starting at hour 72, strictly before hour 96 | Starting at second 72, strictly before second 90 |
+| Automatic refund if undecided | At hour 96 | At second 90 |
+
+1. Before the challenge, a separate public group’s owner chooses **Nominate arbitrator** in **Group settings**. The referring owner uses **Add partner** to approve that group. Use different owners and a different group from the council. The arbitrator cannot be a party, the original juror, a member of the referring group, a member of the assigned council’s group or a participant in an earlier hearing.
+2. A party eligible to appeal opens the ruling on its question, supplies a reason and confirms the displayed bond. The server freezes `arbitrationAt` and `refundAt` when it accepts the appeal. A primary who never responds, an absent curator and a split or incomplete council all lead to the same deadline.
+3. At handoff the first eligible arbitrator can **Accept final arbitration** without a curator. The server checks preappointment and independence. The reviewer must disclose conflicts before giving a reasoned ruling. A timely decision stands even if another person never requests settlement. Earlier ballots remain visible. A split without a decision earns no council service points.
+4. If nobody rules in time, the appeal expires without a verdict. Each original depositor recovers their principal. Expiry creates no reward, fee, successful appeal or conduct finding. The disputed item cannot proceed to voting or finalization. [Conditional pledges](poll-funding.md#finalization-and-disputes) are separate from review bonds and keep their seven-day release deadline.
+
+The API checks on startup and every 15 seconds while running (every second
+in the simulation). Overdue cases are processed on recovery. Expiry uses the
+stored deadline even if recording the refund happens later. A group emergency
+pause blocks payment of a verdict but cannot block a neutral refund. For
+a remand where both parties may appeal, an expiring appeal's own bond
+can return while the other party still has time to file or obtain a decision.
+Shared deposits wait for the filing window and pending appeals to finish.
+If either appeal expires, the overall outcome is neutral and all remaining
+deposits return, even when the other appeal received a ruling.
+
+Restricted material never goes to an outside reviewer. If no eligible public
+arbitrator can serve, expiry still applies. Legacy appeals with no fixed
+deadlines keep their original terms. Free editorial appeals are unaffected.
+
+| API call | Purpose |
+| --- | --- |
+| `GET /challenge-appeals/:appealId/arbitration?userId=…` | Check eligibility and retrieve evidence for an eligible outside reviewer. |
+| `POST /challenge-appeals/:appealId/juror-selection` | The eligible arbitrator sends their own ID for both `selectedBy` and `jurorId` and a nonempty `selectionReason`. The same conflict disclosure and ruling endpoints apply. |
+| `POST /challenge-appeals/:appealId/refund` | An authorized reader can request an idempotent check after the deadline with `actor`. The server derives all recipients and amounts. |
+
+The live feed uses fictional groups controlled by one operator. Its automated
+account submits the permissionless contract refund after observing the API
+return all three deposits. A contract transfer requires a transaction.
 
 The launcher uses a development API that supports fictional accounts without
 credentials. Use fictional data. Registered accounts need a valid session
@@ -231,7 +267,7 @@ result requires settlement first.
 | `POST /questions/:questionId/challenges/:challengeId/settle` | Settle a question challenge and all its appeal deposits |
 | `POST /polls/:pollId/results/challenges/:challengeId/settle` | Settle a result challenge and all its appeal deposits |
 
-Supply the curator’s account ID in the `curator` field. The API derives the
+Supply the curator’s account ID in the `curator` field. The deciding arbitrator may also settle using their own ID. The API derives the
 outcome and amounts. It rejects a second settlement, premature settlement
 or a filing after the deadline. For a rejected question challenge the
 author’s proposal deposit normally stays held until voting opens. If
@@ -242,8 +278,7 @@ financial rewards wait for settlement.
 The ordinary app records ledger changes. Funded transfers run only on the
 disposable simulation chain for question challenges. Previously paid
 rulings have no appeal deadline and cannot be paid twice. For an appeal
-already pending at upgrade, the old payout stands and the appeal verdict
-settles only its own bond.
+that predates deferred settlement, the old payout stands and the appeal verdict settles only its own bond.
 
 ## Community badges
 

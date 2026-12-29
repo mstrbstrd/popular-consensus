@@ -21,25 +21,41 @@ export const cast: readonly { name: string; role: string; bio: string }[] = [
   { name: "Alma Grant", role: "Group owner", bio: "Coordinates Library Circle and nominates its independent appeals council delegates." },
   { name: "Eli Tran", role: "Council delegate", bio: "Nominated by Library Circle. Has no membership in Park Council or Festival Crew." },
   { name: "Bea Ellis", role: "Council delegate", bio: "Reviews disputes about access and local events on Library Circle’s appeals council." },
-  { name: "Sol Kim", role: "Council delegate", bio: "Library Circle appointed Sol to weigh evidence independently of the groups involved." }
+  { name: "Sol Kim", role: "Council delegate", bio: "Library Circle appointed Sol to weigh evidence independently of the groups involved." },
+  { name: "Luz Porter", role: "Group owner", bio: "Runs the Mediation Guild, separate from the festival, park and appeals council." },
+  { name: "Noor Shah", role: "Independent arbitrator", bio: "Reviews unresolved appeals for the Mediation Guild. Cannot join the original review or the council vote." },
+  { name: "Cal Reed", role: "Sound technician", bio: "Organises the acoustic stage and books local bands." },
+  { name: "June Lin", role: "Programme editor", bio: "Checks festival listings against the signed venue rules." },
+  { name: "Pia Moss", role: "Gardener", bio: "Coordinates planting days around the duck pond." },
+  { name: "Tom Birch", role: "Volunteer", bio: "Checks dates and locations on the park calendar." },
+  { name: "Omar Hill", role: "Appeal juror", bio: "Reviews the guild’s own cases. Has no role in outside arbitration." },
+  { name: "Refund service", role: "Automated account", bio: "Submits a transaction when the deadline passes. The escrow contract fixes every recipient and amount." }
 ];
-const [ada, felix, toby, sana, rex, robin, ana, ivy, dion, nell, jo, sam, mira, inez, theo, leah, nia, alma, eli, bea, sol] = cast.map((_, index) => index);
-const park = "Park Council", festival = "Festival Crew", library = "Library Circle";
+const [ada, felix, toby, sana, rex, robin, ana, ivy, dion, nell, jo, sam, mira, inez, theo, leah, nia, alma, eli, bea, sol,
+  luz, noor, cal, june, pia, tom, omar, keeper] = cast.map((_, index) => index);
+const park = "Park Council", festival = "Festival Crew", library = "Library Circle", guild = "Mediation Guild";
 export const openingPc = 150;
 // Only the disposable review API and its local test contracts use this clock.
 export const appealWindowSeconds = 15;
 export const reserveEscalationSeconds = 8;
 export const councilEscalationSeconds = 12;
+export const arbitrationDelaySeconds = 72;
+export const arbitrationWindowSeconds = 18;
 export const reviewIntervalMs = 2180;
 const delegates = [eli, bea, sol];
 
 export const reviewGroups = [
-  { name: park, owner: jo, primaryJurors: [theo, leah], reserveJurors: [mira, nia], councilHome: library, councilJurors: delegates, moderators: [robin, ana],
+  { name: park, owner: jo, primaryJurors: [theo, leah], reserveJurors: [mira, nia], arbitrationHome: guild, arbitrator: noor,
+    councilHome: library, councilJurors: delegates, moderators: [robin, ana],
     rule: "Ask for a specific change to park facilities or hours. No sales pitches. Send festival ideas to the Festival Crew." },
-  { name: festival, owner: sam, primaryJurors: [mira], reserveJurors: [nia], councilHome: library, councilJurors: delegates, moderators: [ivy],
+  { name: festival, owner: sam, primaryJurors: [mira], reserveJurors: [nia], arbitrationHome: guild, arbitrator: noor,
+    councilHome: library, councilJurors: delegates, moderators: [ivy],
     rule: "Suggest a family-friendly activity for this year’s festival. Give a time and location." },
   { name: library, owner: alma, primaryJurors: [ada], reserveJurors: [] as number[], councilJurors: [] as number[],
-    councilHome: null, moderators: [] as number[], rule: "Provide independent review to neighbouring groups. Disclose every conflict." }
+    arbitrationHome: null, arbitrator: null, councilHome: null, moderators: [] as number[], rule: "Provide independent review to neighbouring groups. Disclose every conflict." },
+  { name: guild, owner: luz, primaryJurors: [omar], reserveJurors: [] as number[], councilJurors: [] as number[],
+    arbitrationHome: null, arbitrator: null, councilHome: null, moderators: [] as number[],
+    rule: "Hear unresolved appeals independently of the original community and council." }
 ];
 
 // Only these two new groups use this split. Each slash is fully accounted
@@ -54,7 +70,8 @@ export type CaseStep = {
   at: number;
   op: "Submit" | "Suggest" | "Redirect" | "Decline" | "Appeal" | "Uphold" | "Reopen" | "Publish" |
       "Challenge" | "Sustained" | "Rejected" | "BondedAppeal" | "SelectJuror" | "WithdrawJuror" | "Escalate" | "Council" |
-      "ClearConflict" | "CouncilVote" | "Upheld" | "Overturned" | "Settle" | "Open";
+      "ClearConflict" | "CouncilVote" | "Upheld" | "Overturned" | "Settle" | "Open" |
+      "Arbitrate" | "ArbitratorUpheld" | "ArbitratorOverturned" | "Refund";
   actor: number;
   action: string;
   stage: string;
@@ -66,6 +83,7 @@ export type CaseStep = {
 };
 
 type FeedCase = {
+  arbitrationLabel?: string;
   title: string;
   group: string;
   disclosure?: string;
@@ -73,9 +91,8 @@ type FeedCase = {
   steps: readonly CaseStep[];
 };
 
-// 'at' orders actions across cases. The worker posts each draft, reason and
-// piece of evidence through the API before announcing its index to viewers.
-export const cases: readonly FeedCase[] = [
+// Times are in review intervals. Half intervals interleave the hearings with the original cases.
+const stories: readonly FeedCase[] = [
   {
     title: "Should we add a bench halfway around the pond?", group: park, steps: [
       { at: 0, op: "Submit", actor: ada, action: "Submitted a question", stage: "In review",
@@ -218,5 +235,75 @@ export const cases: readonly FeedCase[] = [
       { at: 58, op: "Open", actor: sam, action: "Opened the poll", stage: "Open",
         detail: "The costume swap is on the ballot. Inez gets her full proposal bond back." }
     ]
+  },
+  {
+    arbitrationLabel: "Stage amplifiers", title: "Should the acoustic stage allow amplifiers?", group: festival, challengeReason: "MisleadingWording", steps: [
+      { at: 24.5, op: "Submit", actor: cal, action: "Submitted a question", stage: "In review",
+        detail: "Let performers bring battery amps to the east tent. The organisers have already approved a trial." },
+      { at: 25.5, op: "Publish", actor: ivy, action: "Approved the question", stage: "In registry",
+        detail: "The proposal names the stage, equipment and location." },
+      { at: 26.5, op: "Challenge", actor: june, action: "Challenged the approval claim", stage: "Challenged",
+        detail: "The signed permit covers microphones for announcements only. No band has approval for an amplifier." },
+      { at: 28.5, op: "Sustained", actor: sam, action: "Sustained the challenge", stage: "Appeal window",
+        detail: "The organisers agreed to discuss a trial. The question incorrectly claims permission." },
+      { at: 30.5, op: "BondedAppeal", actor: cal, action: "Filed a bonded appeal", stage: "TCR appeal",
+        detail: "The organiser’s email says we can test the speakers. I took that as approval." },
+      { at: 31.5, op: "SelectJuror", actor: sam, juror: mira, action: "Assigned Mira Chen", stage: "Primary jury",
+        detail: "Mira was appointed before June challenged the listing." },
+      { at: 33.5, op: "WithdrawJuror", actor: mira, action: "Withdrew from the appeal", stage: "Primary withdrew",
+        detail: "My company supplies the amplifiers for this stage." },
+      { at: 38.5, op: "Escalate", actor: sam, juror: nia, action: "Assigned Nia Ford", stage: "Awaiting reserve",
+        detail: "The reserve jury can now review the permit." },
+      { at: 47.5, op: "Council", actor: sam, juror: eli, action: "Referred the permit to Library Circle", stage: "Reserve timed out",
+        detail: "Nia has not responded. The three delegates can check the permit and email." },
+      { at: 50.5, op: "ClearConflict", actor: eli, action: "Cleared the conflict check", stage: "Council review",
+        detail: "I have no involvement in the festival or the sound equipment business." },
+      { at: 52.5, op: "ClearConflict", actor: bea, action: "Cleared the conflict check", stage: "Council review",
+        detail: "I have no financial or personal connection to the organisers or musicians." },
+      { at: 54.5, op: "ClearConflict", actor: sol, action: "Cleared the conflict check", stage: "Ready to vote",
+        detail: "I do not work with the venue, suppliers or performers." },
+      { at: 59, op: "CouncilVote", actor: eli, vote: "Upheld", action: "Voted to keep the ruling", stage: "One vote cast",
+        detail: "The permit does not allow amplified music. Approval is still pending." },
+      { at: 60, op: "CouncilVote", actor: bea, vote: "Overturned", action: "Voted to reverse the ruling", stage: "Split 1–1",
+        detail: "I read the organiser’s email as permission for a brief test." },
+      { at: 64, op: "Arbitrate", actor: noor, juror: noor, action: "Took the split appeal", stage: "Final arbitration",
+        detail: "Sol never cast a deciding vote. The council’s time has ended. I will check the permit independently." },
+      { at: 65, op: "ClearConflict", actor: noor, action: "Cleared the final conflict check", stage: "Independent review",
+        detail: "I belong to the Mediation Guild. I have no ties to Festival Crew, Library Circle or either party." },
+      { at: 68, op: "ArbitratorUpheld", actor: noor, action: "Upheld the ruling in arbitration", stage: "Final ruling",
+        detail: "The email permits a sound check before opening. It does not authorise amplified performances during the festival." },
+      { at: 69, op: "Settle", actor: noor, action: "Settled the final ruling", stage: "Settled",
+        detail: "June gets her 50 PC deposit and a 95 PC reward. The treasury receives 10 PC in fees." }
+    ]
+  },
+  {
+    arbitrationLabel: "Wildflower strip", title: "Should we plant a wildflower strip by the pond?", group: park, challengeReason: "Spam", steps: [
+      { at: 29.5, op: "Submit", actor: pia, action: "Submitted a question", stage: "In review",
+        detail: "Plant native flowers along the west bank on the first Saturday in May." },
+      { at: 32.5, op: "Publish", actor: robin, action: "Approved the question", stage: "In registry",
+        detail: "The gardeners have named the planting area and date." },
+      { at: 34.5, op: "Challenge", actor: tom, action: "Flagged a possible duplicate", stage: "Challenged",
+        detail: "The city calendar already lists a planting day at the pond on Saturday." },
+      { at: 35.5, op: "Sustained", actor: jo, action: "Sustained the challenge", stage: "Appeal window",
+        detail: "This looks like the same work on the same day." },
+      { at: 37.5, op: "BondedAppeal", actor: pia, action: "Filed a bonded appeal", stage: "TCR appeal",
+        detail: "The city crew is replacing shrubs on the east bank. Our volunteers are planting flowers on the west bank." },
+      { at: 39.5, op: "SelectJuror", actor: jo, juror: theo, action: "Assigned Theo Brooks", stage: "Primary jury",
+        detail: "Theo will compare the planting plans. The clock continues if the jury or curator goes offline." },
+      { at: 71, op: "Arbitrate", actor: noor, juror: noor, action: "Took the unanswered appeal", stage: "Final arbitration",
+        detail: "Theo did not respond. The fixed deadline lets me take this case without waiting for a curator." },
+      { at: 72, op: "ClearConflict", actor: noor, action: "Cleared the final conflict check", stage: "Awaiting final ruling",
+        detail: "I have no connection to the gardening teams, Park Council or its reviewers. I have requested the planting maps." },
+      { at: 79, op: "Refund", actor: keeper, action: "Returned all three deposits", stage: "Automatically refunded",
+        detail: "No final decision arrived by the deadline. Pia gets 105 PC back and Tom gets 50 PC back. The question expires without a winner." }
+    ]
   }
 ];
+
+// Keep the worker, escrow and web validator on one strict sequence while
+// allowing a countdown to run without generating placeholder events.
+const times = stories.flatMap(c => c.steps.map(step => step.at)).sort((a, b) => a - b);
+export const cases = stories.map(story => ({
+  ...story,
+  steps: story.steps.map(step => ({ ...step, tick: step.at, at: times.indexOf(step.at) }))
+}));

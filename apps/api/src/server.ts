@@ -241,12 +241,14 @@ const DEFAULT_PAGE_LIMIT = 50;
 const MAX_PAGE_LIMIT = 100;
 const CURATOR_ROLES = ["Owner", "Moderator"];
 const appointAppealJuror = z.object({
-  actor: z.string().min(1), userId: z.string().min(1), grant: z.boolean(), role: z.enum(["Primary", "Reserve", "Council"]).optional()
+  actor: z.string().min(1), userId: z.string().min(1), grant: z.boolean(), role: z.enum(["Primary", "Reserve", "Council", "Arbitrator"]).optional()
 }).strict();
 const appealJurorSelection = {
   primaryRule: "first-eligible-standing-juror-before-challenge",
   reserveRule: "first-eligible-reserve-after-escalation",
   councilRule: "first-three-eligible-cross-community-delegates-after-deadline",
+  arbitrationRule: "first-eligible-independent-arbitrator-after-deadline",
+  arbitrationDelayHours: 72, arbitrationWindowHours: 24,
   councilSize: 3,
   councilThreshold: 2,
   councilRequiresPreapprovedPublicPartner: true,
@@ -443,6 +445,21 @@ export function buildServer() {
     return payload;
   });
   const artifactStore = createFileArtifactStorage(config.artifactDir);
+  let deadlineTimer: ReturnType<typeof setInterval> | undefined;
+  let sweep: Promise<void> | undefined;
+  const processDeadlines = () => sweep ??= sweepAppealDeadlines(artifactStore)
+    .then(({ failed }) => { if (failed) app.log.error({ failed }, "Some appeal deadlines need another attempt."); })
+    .catch(() => app.log.error("Could not process appeal deadlines. Will retry."))
+    .finally(() => { sweep = undefined; });
+  app.addHook("onListen", async () => {
+    deadlineTimer = setInterval(processDeadlines, process.env.PC_CROWD_SANDBOX === "true" ? 1000 : 15_000);
+    deadlineTimer.unref();
+    await processDeadlines();
+  });
+  app.addHook("onClose", async () => {
+    clearInterval(deadlineTimer);
+    await sweep;
+  });
   void app.register(cors, { origin: config.corsOrigin, credentials: true });
   // Cross-origin form posts can still reach local reset and demo actor routes without a preflight.
   app.addHook("onRequest", async (request, reply) => {
@@ -1915,7 +1932,9 @@ export function buildServer() {
     };
   });
 
-  const withAppealStatus = { include: { appeals: { select: { status: true, escalationAt: true, councilAt: true } } } } as const;
+  const withAppealStatus = { include: { appeals: { select: {
+    id: true, status: true, resolvedAt: true, escalationAt: true, councilAt: true, arbitrationAt: true, refundAt: true
+  }, orderBy: { createdAt: "asc" } } } } as const;
 
   app.get("/questions", async (request, reply) => {
     const userId = await effectiveViewerId(request);
@@ -2562,7 +2581,7 @@ export function buildServer() {
       ];
       const created = await tx.challengeAppeal.create({
         data: {
-          id: appealId, createdAt,
+          id: appealId, createdAt, ...arbitrationWindow(createdAt),
           questionId,
           targetType: "QuestionChallenge",
           challengeId,
@@ -4309,7 +4328,7 @@ export function buildServer() {
       ];
       const created = await tx.challengeAppeal.create({
         data: {
-          id: appealId, createdAt,
+          id: appealId, createdAt, ...arbitrationWindow(createdAt),
           questionId,
           targetType: "ResultChallenge",
           resultChallengeId: challengeId,
@@ -4348,7 +4367,7 @@ export function buildServer() {
     requireState(actor !== userId, 403, "An owner cannot appoint themselves.");
     return prisma.$transaction(async tx => {
       const group = await lockGroup(tx, communityId);
-      requireState(!grant || role !== "Council" || group.visibility === "Public", 409, "Only public groups can nominate council members.");
+      requireState(!grant || !["Council", "Arbitrator"].includes(role) || group.visibility === "Public", 409, "Only public groups can nominate outside reviewers.");
       requireState(await tx.communityMember.findFirst({
         where: { communityId, ...directMemberWhere(actor), role: "Owner" }
       }), 403, "Only a group owner can change the appeal roster.");
@@ -4365,7 +4384,7 @@ export function buildServer() {
           data: { ...key, role, appointedBy: actor, appointedAt: new Date() }
         });
       } else if (current) {
-        if (current.role !== "Council") {
+        if (!["Council", "Arbitrator"].includes(current.role)) {
           // A revoked, unassigned juror can also be the last eligible juror.
           const pending = await tx.challengeAppeal.findMany({
             where: {
@@ -4385,7 +4404,7 @@ export function buildServer() {
         await tx.appealJuror.deleteMany({ where: key });
         await tx.jurorAssignment.updateMany({
           where: { targetType: "ChallengeAppeal", jurorId: userId, status: "Selected",
-            ...(current.role === "Council" ? { councilHomeId: communityId } : { question: { communityId }, councilHomeId: null }),
+            ...(["Council", "Arbitrator"].includes(current.role) ? { councilHomeId: communityId } : { question: { communityId }, councilHomeId: null }),
             challengeAppeal: { status: "Pending" } },
           data: { status: "Withdrawn" }
         });
@@ -4394,20 +4413,70 @@ export function buildServer() {
     });
   }));
 
+  app.get("/challenge-appeals/:appealId/arbitration", (request, reply) => withReviewErrors(reply, async () => {
+    const { appealId } = request.params as { appealId: string };
+    const query = z.object({ userId: z.string().min(1).optional() }).strict().safeParse(request.query);
+    requireState(query.success, 400, "Check the reviewing account.");
+    const viewer = await reviewActor(request, reply, query.data.userId);
+    if (!viewer) return;
+    const record = await prisma.challengeAppeal.findUnique({ where: { id: appealId }, include: {
+      question: true, challenge: true, resultChallenge: true, jurorAssignments: true
+    } });
+    requireState(record && await canReadQuestion(record.question, viewer), 404, "Appeal not found.");
+    const { status, arbitrationAt, refundAt, resolvedBy } = record;
+    const review = record.challenge ?? record.resultChallenge;
+    const now = new Date();
+    const canSettle = resolvedBy === viewer && !!review?.appealClosesAt && !review.settledAt && now >= review.appealClosesAt &&
+      record.jurorAssignments.some(a => a.jurorId === viewer && a.hearingRole === "Arbitrator" && a.status === "Selected");
+    const active = status === "Pending" && !!arbitrationAt && now >= arbitrationAt && !!refundAt && now < refundAt;
+    const summary = { active, status, arbitrationAt, refundAt, resolvedBy, canSettle };
+    const unavailable = { ...summary, eligible: false, assignment: null };
+    const group = record.question.communityId;
+    if (!active || !review?.resolutionHash || !group) return unavailable;
+    const candidate = await prisma.$transaction(async tx => {
+      await lockGroup(tx, group);
+      const hearing = await readAppealRoster(tx, appealId, group);
+      return hearing && arbitratorFor(tx, hearing);
+    });
+    if (candidate?.candidate?.userId !== viewer) return unavailable;
+    const [appeal, evidence, ruling] = await Promise.all([
+      readChallengeAppealText(record.appealHash, artifactStore),
+      artifactStore.read<{ evidence: string }>(review.evidenceHash),
+      artifactStore.read<{ resolution: string }>(review.resolutionHash)
+    ]);
+    return { ...summary, eligible: true, appeal, evidence: evidence.evidence, resolution: ruling.resolution,
+      assignment: candidate.active && candidate.current ? await hydrateJurorAssignment(candidate.current, artifactStore) : null };
+  }));
+
+  app.post("/challenge-appeals/:appealId/refund", (request, reply) => withReviewErrors(reply, async () => {
+    const { appealId } = request.params as { appealId: string };
+    const parsed = z.object({ actor: z.string().min(1) }).strict().safeParse(request.body);
+    requireState(parsed.success, 400, "Specify the account requesting a refund check.");
+    const actor = await reviewActor(request, reply, parsed.data.actor);
+    if (!actor) return;
+    const record = await prisma.challengeAppeal.findUnique({ where: { id: appealId }, select: { question: true } });
+    requireState(record && await canReadQuestion(record.question, actor), 404, "Appeal not found.");
+    return processAppealDeadline(appealId, artifactStore, true);
+  }));
+
   app.post("/challenge-appeals/:appealId/juror-selection", (request, reply) => withReviewErrors(reply, async () => {
     const { appealId } = request.params as { appealId: string };
     const parsed = selectAppealJuror.safeParse(request.body);
     requireState(parsed.success, 400, "Give a selector, juror and reason for selection.");
     const { selectedBy, jurorId, selectionReason } = parsed.data;
     if (!await reviewActor(request, reply, selectedBy)) return;
-    requireState(selectedBy !== jurorId, 403, "A juror cannot select themselves.");
     const { records, councilAt } = await prisma.$transaction(async tx => {
       const hearing = await lockAppealHearing(tx, appealId, jurorId, true);
-      requireState(await tx.communityMember.findFirst({
-        where: { communityId: hearing.communityId, ...directMemberWhere(selectedBy), role: { in: CURATOR_ROLES } }
-      }), 403, "Only an active group curator can request an appeal assignment.");
+      if (selectedBy === jurorId) {
+        requireState(hearing.role === "Arbitrator", 403, "Only a preselected final arbitrator can accept their own assignment.");
+      } else {
+        requireState(await tx.communityMember.findFirst({
+          where: { communityId: hearing.communityId, ...directMemberWhere(selectedBy), role: { in: CURATOR_ROLES } }
+        }), 403, "Only an active group curator can request an appeal assignment.");
+      }
       requireState(!hearing.assignment, 409, "This appeal already has an assigned juror.");
       const selectedAt = Date.now();
+      requireHearingOpen(hearing.appeal, hearing.role, new Date(selectedAt));
       const councilAt = hearing.role === "Reserve" && !hearing.appeal.councilAt
         ? await startCouncilClock(tx, hearing, selectedAt) : hearing.appeal.councilAt;
       requireState(hearing.role !== "Reserve" || !councilAt || selectedAt < councilAt.getTime(), 409, "The reserve hearing deadline has passed.");
@@ -4427,7 +4496,7 @@ export function buildServer() {
     const assignments = await Promise.all(records.map(r => hydrateJurorAssignment(r.assignment, artifactStore)));
     const selectionArtifacts = records.map(r => r.selectionArtifact);
     return { assignment: assignments[0], selectionArtifact: selectionArtifacts[0], councilAt,
-      ...(assignments[0].councilHomeId && { assignments, selectionArtifacts }) };
+      ...(assignments[0].hearingRole === "Council" && { assignments, selectionArtifacts }) };
   }));
 
   app.post("/juror-assignments/:assignmentId/conflict-disclosure", (request, reply) => withReviewErrors(reply, async () => {
@@ -4454,12 +4523,14 @@ export function buildServer() {
           (current.conflictStatus === "PendingDisclosure" || (current.conflictStatus === "Clear" && input.hasConflict)),
           409, "A disclosure is required once. You may still recuse yourself before ruling.");
         const disclosedAt = new Date();
-        const { escalationAt, councilAt } = parsed.data.hasConflict
+        requireHearingOpen(hearing.appeal, hearing.role, disclosedAt);
+        const { escalationAt, councilAt } = parsed.data.hasConflict && hearing.role !== "Arbitrator"
           ? await escalateAfterWithdrawal(tx, hearing, current.jurorId, disclosedAt)
           : hearing.appeal;
         requireState(hearing.role !== "Reserve" || !councilAt || disclosedAt < councilAt, 409, "The reserve hearing deadline has passed.");
         const disclosure = await discloseJurorConflict(current, parsed.data.hasConflict, parsed.data.disclosure, artifactStore, tx, {
-          disclosedAt, escalationAt, councilAt, role: hearing.role, homeCommunityId: current.councilHomeId
+          disclosedAt, escalationAt, councilAt, role: hearing.role, homeCommunityId: current.councilHomeId,
+          arbitrationAt: hearing.appeal.arbitrationAt, refundAt: hearing.appeal.refundAt
         });
         return { ...disclosure, escalationAt, councilAt };
       });
@@ -4513,6 +4584,8 @@ export function buildServer() {
           role,
           escalationAt: appeal.escalationAt?.toISOString() ?? null,
           councilAt: appeal.councilAt?.toISOString() ?? null,
+          arbitrationAt: appeal.arbitrationAt?.toISOString() ?? null, refundAt: appeal.refundAt?.toISOString() ?? null,
+          ...(role === "Arbitrator" && { homeCommunityId: jurorAssignment.councilHomeId }),
           ...(council ? {
             panel: council.panel, ballots: council.ballots, tally: council.tally, threshold: appealJurorSelection.councilThreshold,
             assignmentHashes: seats.map(s => s.assignment!.selectionHash)
@@ -4569,6 +4642,7 @@ export function buildServer() {
         await ingestProtocolEvent(tx, challengeAppealRuledEvent)
       ];
       const resolvedAt = new Date();
+      requireHearingOpen(appeal, role, resolvedAt);
       requireState(role !== "Reserve" || !appeal.councilAt || resolvedAt < appeal.councilAt,
         409, "This reserve can no longer decide the appeal.");
       const updated = await tx.challengeAppeal.update({
@@ -4641,14 +4715,21 @@ export function buildServer() {
       select: { id: true, communityId: true }
     });
     requireState(question, 404, "Question not found.");
-    if (!await requireCommunityCurator(question.communityId, curator, reply, request)) return;
+    const arbitrated = await prisma.challengeAppeal.findFirst({ where: {
+      questionId: question.id, ...(pollId ? { resultChallengeId: challengeId } : { challengeId }),
+      resolvedBy: curator, status: { in: ["Upheld", "Overturned"] },
+      jurorAssignments: { some: { jurorId: curator, status: "Selected", hearingRole: "Arbitrator" } }
+    } });
+    if (arbitrated) {
+      if (!await reviewActor(request, reply, curator)) return;
+    } else if (!await requireCommunityCurator(question.communityId, curator, reply, request)) return;
     if (!await ensureCommunityProtocolWritable(question.communityId, reply)) return;
     const questionId = question.id;
     return prisma.$transaction(async tx => {
       // Use the same lock order as appeal filing and adjudication.
       if (question.communityId) {
         await tx.$queryRaw`SELECT "id" FROM "Community" WHERE "id" = ${question.communityId} FOR UPDATE`;
-        requireState(await tx.communityMember.findFirst({ where: {
+        requireState(arbitrated || await tx.communityMember.findFirst({ where: {
           communityId: question.communityId, ...directMemberWhere(curator), status: "Active", role: { in: CURATOR_ROLES }
         } }), 403, "Only an active curator can request settlement.");
         requireState(!await tx.communityEmergencySuspension.findFirst({
@@ -4656,18 +4737,7 @@ export function buildServer() {
         }), 423, "This group has paused actions.");
       }
       await tx.$queryRaw`SELECT "id" FROM "Question" WHERE "id" = ${questionId} FOR UPDATE`;
-      const { updated, bonds, released, awards } = await settleChallengeBonds(tx, questionId, challengeId, pollId);
-      for (const bond of released) {
-        const event = await ingestProtocolEvent(tx, prepareProtocolEvent({
-          eventType: "BondSettled", subjectId: bond.id, actor: curator, previousHash: updated.resolutionHash,
-          newHash: hashJson({ challengeId, ruling: updated.finalRuling, settledAt: updated.settledAt!.toISOString(),
-            proposerRewardPc: "proposerRewardPc" in updated ? updated.proposerRewardPc : 0,
-            status: bond.status, refundedPc: bond.refundedPc, slashedPc: bond.slashedPc, treasuryPc: bond.treasuryPc, rewardPc: bond.rewardPc })
-        }));
-        await recordProtocolCommitments(event, tx);
-      }
-      for (const item of awards) await addReputation(item.account, item.reason, item.weight, item.sourceId, tx);
-      return pollId ? { resultChallenge: updated, bonds } : { challenge: updated, bonds };
+      return settleAndRecord(tx, questionId, challengeId, curator, pollId);
     });
   });
   app.post("/questions/:questionId/challenges/:challengeId/settle", settle);
@@ -7387,6 +7457,8 @@ type ChallengeAppealView = {
   appeal: string;
   escalationAt: Date | null;
   councilAt: Date | null;
+  arbitrationAt: Date | null;
+  refundAt: Date | null;
   status: ChallengeAppealStatus;
   resolutionHash: string | null;
   resolution: string | null;
@@ -7404,6 +7476,7 @@ type JurorAssignmentView = {
   challengeAppealId: string | null;
   jurorId: string;
   councilHomeId: string | null;
+  hearingRole: string | null;
   councilVote: string | null;
   councilVoteHash: string | null;
   councilVotedAt: Date | null;
@@ -8456,6 +8529,10 @@ function replayRegistryEvents(events: RegistryEventView[]): ReplayRebuiltState {
         rebuilt.resultFinalStatus = "Corrected";
         rebuilt.resultArtifactHash = event.newHash;
         break;
+      case "ChallengeExpired":
+        rebuilt.questionStatus = "Expired";
+        if (rebuilt.resultFinalStatus) rebuilt.resultFinalStatus = "Expired";
+        break;
       case "ResultFinalized":
         rebuilt.questionStatus = "Finalized";
         rebuilt.resultFinalStatus = "Finalized";
@@ -8647,7 +8724,7 @@ function normalizeModerationAppealStatus(status: string) {
   return "Pending";
 }
 
-type HearingRole = "Primary" | "Reserve" | "Council";
+type HearingRole = "Primary" | "Reserve" | "Council" | "Arbitrator";
 type PriorJuror = { jurorId: string; selectionHash: string; conflictDisclosureHash: string | null };
 type Withdrawal = PriorJuror & { reason?: "CouncilEligibilityLost"; homeCommunityId?: string | null };
 function withdrawalRecord(assignment: PriorJuror & { status: string; councilHomeId: string | null }): Withdrawal {
@@ -8666,11 +8743,167 @@ type JurorTargetContext = {
   standing?: {
     originalJuror: string; originalResolutionHash: string; appointedBy: string; appointedAt: string;
     role: HearingRole; escalationAt: string | null; councilAt: string | null;
+    arbitrationAt: string | null; refundAt: string | null;
     homeCommunityId?: string; approvedBy?: string; approvedAt?: string;
     panel?: string[];
     withdrawals: Withdrawal[]; timedOut: PriorJuror[];
   };
 };
+
+// Process one appeal under the filing/decision lock order. The deadline is
+// effective even after a restart. No API caller supplies the time, verdict,
+// recipient, amount or artifact, and refunds remain possible during a pause.
+async function processAppealDeadline(appealId: string, store: ArtifactStorageAdapter, refundOnly: boolean) {
+  return prisma.$transaction(async tx => {
+    const lookup = await tx.challengeAppeal.findUnique({
+      where: { id: appealId }, select: { questionId: true, question: { select: { communityId: true } } }
+    });
+    requireState(lookup, 404, "Appeal not found.");
+    const { questionId, question: { communityId } } = lookup;
+    if (communityId) await tx.$queryRaw`SELECT "id" FROM "Community" WHERE "id" = ${communityId} FOR UPDATE`;
+    await tx.$queryRaw`SELECT "id" FROM "Question" WHERE "id" = ${questionId} FOR UPDATE`;
+    const appeal = await tx.challengeAppeal.findUniqueOrThrow({ where: { id: appealId },
+      include: { challenge: true, resultChallenge: true } });
+    const original = appeal.challenge ?? appeal.resultChallenge;
+    const { refundAt, arbitrationAt, resultChallenge } = appeal;
+    requireState(original && arbitrationAt && refundAt && new Date() >= refundAt, 409, "The final arbitration deadline has not passed.");
+    requireState(!refundOnly || appeal.status === "Pending" || appeal.status === "Expired", 409, "A verdict already exists.");
+    const actor = "appeal-deadline";
+    const target = resultChallenge ? { resultChallengeId: original.id } : { challengeId: original.id };
+    const waiting = !original.appealClosesAt || new Date() < original.appealClosesAt ||
+      !!await tx.challengeAppeal.findFirst({ where: { ...target, status: "Pending", id: { not: appealId } } });
+    if (appeal.status === "Pending") {
+      requireState(!original.settledAt, 409, "This challenge is already settled.");
+      const receipt = await store.write(withArtifactSchema("challenge-appeal-resolution", {
+        appealId, questionId, ...target, targetType: appeal.targetType, appealHash: appeal.appealHash,
+        arbitrationAt: arbitrationAt.toISOString(), refundAt: refundAt.toISOString(),
+        role: "Arbitrator", status: "Expired", resolution: "The deadline passed without a decision. Return the deposits without fees or awards."
+      }));
+      await storeArtifact(receipt, "challenge-appeal-resolution", tx);
+      await tx.challengeAppeal.update({
+        where: { id: appealId, status: "Pending" },
+        data: { status: "Expired", resolvedAt: refundAt, resolvedBy: null, resolutionHash: receipt.hash }
+      });
+      await tx.jurorAssignment.updateMany({
+        where: { challengeAppealId: appealId, status: "Selected" }, data: { status: "TimedOut" }
+      });
+      const event = await ingestProtocolEvent(tx, prepareProtocolEvent({
+        eventType: "ChallengeAppealExpired", subjectId: questionId, actor, previousHash: appeal.appealHash, newHash: receipt.hash
+      }));
+      await recordProtocolCommitments(event, tx);
+      // Both sides can appeal a remand. Return the elapsed appeal's deposit
+      // now, leaving the other filing its own full time to be heard.
+      if (waiting) {
+        const amount = frozenTerms(original).appealBondPc;
+        const bond = await tx.bond.findFirst({ where: {
+          id: appeal.appealBondId, questionId, challengeAppealId: appealId, ...target,
+          status: "Escrowed", owner: appeal.appellantId, bondType: "Appeal", amountPc: amount
+        } });
+        requireState(bond, 409, "The appeal bond is not in escrow.");
+        await tx.bond.update({ where: { id: bond.id, status: "Escrowed" },
+          data: { status: "Refunded", refundedPc: amount, settledAt: refundAt } });
+        await recordProtocolCommitments(await ingestProtocolEvent(tx, prepareProtocolEvent({
+          eventType: "BondSettled", subjectId: bond.id, actor, previousHash: receipt.hash,
+          newHash: hashJson({ appealId, status: "Refunded", refundedPc: amount, settledAt: refundAt.toISOString() })
+        })), tx);
+      }
+    }
+    // A timely decision can also be settled if its curator disappears.
+    // A deadline never changes a recorded decision into a timeout.
+    if (!original.settledAt && !waiting) {
+      // A pause still blocks verdict payouts. A neutral return of principal
+      // cannot be suspended by a group whose members are parties to the case.
+      const paused = communityId && await tx.communityEmergencySuspension.findFirst({
+        where: { communityId, status: "Active" }, select: { id: true }
+      });
+      if (!paused || await tx.challengeAppeal.findFirst({ where: { ...target, status: "Expired" } })) {
+        await settleAndRecord(tx, questionId, original.id, actor, resultChallenge?.pollId);
+      }
+    }
+    if (!refundOnly) return;
+    const saved = await tx.challengeAppeal.findUniqueOrThrow({ where: { id: appealId } });
+    requireState(saved.status === "Expired" && saved.resolutionHash);
+    const receipt = await store.verify<{resolution: string}>(saved.resolutionHash);
+    requireState(receipt.valid && receipt.value, 409, "The refund receipt could not be verified.");
+    const challenge = resultChallenge
+      ? await tx.resultChallenge.findUniqueOrThrow({ where: { id: original.id } })
+      : await tx.challenge.findUniqueOrThrow({ where: { id: original.id } });
+    const bonds = await tx.bond.findMany({ where: { questionId }, orderBy: { createdAt: "asc" } });
+    return {
+      appeal: toChallengeAppealView(saved, await readChallengeAppealText(saved.appealHash, store), receipt.value.resolution),
+      ...(resultChallenge ? { resultChallenge: challenge } : { challenge }), bonds,
+      resolutionArtifact: { hash: saved.resolutionHash, value: receipt.value }
+    };
+  });
+}
+
+export async function sweepAppealDeadlines(store = createFileArtifactStorage(config.artifactDir)) {
+  const now = new Date();
+  const ready = { settledAt: null, appealClosesAt: { lte: now }, appeals: { none: { status: "Pending" } } };
+  let processed = 0, failed = 0, after: string | undefined;
+  // Keyset pagination allows a malformed record to fail independently, even
+  // across multiple servers. A retry observes any concurrent settlement.
+  for (;;) {
+    const batch: { id: string }[] = await prisma.challengeAppeal.findMany({
+      where: { refundAt: { lte: now }, ...(after && { id: { gt: after } }), OR: [
+        { status: "Pending" }, { challenge: ready }, { resultChallenge: ready }
+      ] },
+      select: { id: true }, orderBy: { id: "asc" }, take: 50
+    });
+    for (const { id } of batch) {
+      try { await processAppealDeadline(id, store, false); processed++; }
+      catch { failed++; }
+    }
+    if (batch.length < 50) return { processed, failed };
+    after = batch[batch.length - 1].id;
+  }
+}
+
+async function settleAndRecord(
+  tx: Prisma.TransactionClient, questionId: string, challengeId: string, curator: string, pollId?: string
+) {
+  const { updated, bonds, released, awards } = await settleChallengeBonds(tx, questionId, challengeId, pollId);
+  if (updated.finalRuling === "Expired") {
+    const event = await ingestProtocolEvent(tx, prepareProtocolEvent({
+      eventType: "ChallengeExpired", subjectId: questionId, actor: curator, previousHash: updated.resolutionHash,
+      newHash: hashJson({ challengeId, pollId: pollId ?? null, settledAt: updated.settledAt!.toISOString(), finalRuling: "Expired" })
+    }));
+    await recordProtocolCommitments(event, tx);
+  }
+  for (const bond of released) {
+    const event = await ingestProtocolEvent(tx, prepareProtocolEvent({
+      eventType: "BondSettled", subjectId: bond.id, actor: curator, previousHash: updated.resolutionHash,
+      newHash: hashJson({ challengeId, ruling: updated.finalRuling, settledAt: updated.settledAt!.toISOString(),
+        proposerRewardPc: "proposerRewardPc" in updated ? updated.proposerRewardPc : 0,
+        status: bond.status, refundedPc: bond.refundedPc, slashedPc: bond.slashedPc, treasuryPc: bond.treasuryPc, rewardPc: bond.rewardPc })
+    }));
+    await recordProtocolCommitments(event, tx);
+  }
+  for (const item of awards) await addReputation(item.account, item.reason, item.weight, item.sourceId, tx);
+  return pollId ? { resultChallenge: updated, bonds } : { challenge: updated, bonds };
+}
+
+function arbitrationWindow(createdAt: Date) {
+  // Only a disposable crowd sandbox can accelerate these independent clocks.
+  const seconds = (name: string, hours: number) => {
+    const override = process.env.PC_CROWD_SANDBOX === "true" && process.env[name];
+    const value = override ? Number(override) : hours * 3600;
+    if (!Number.isSafeInteger(value) || value < 1) throw new Error("Invalid arbitration interval");
+    return value;
+  };
+  const delay = seconds("PC_ARBITRATION_DELAY_SECONDS", appealJurorSelection.arbitrationDelayHours);
+  const window = seconds("PC_ARBITRATION_WINDOW_SECONDS", appealJurorSelection.arbitrationWindowHours);
+  const arbitrationAt = new Date(createdAt.getTime() + delay * 1000);
+  return { arbitrationAt, refundAt: new Date(arbitrationAt.getTime() + window * 1000) };
+}
+
+function requireHearingOpen(
+  appeal: { arbitrationAt: Date | null; refundAt: Date | null }, role: HearingRole, at: Date
+) {
+  requireState(!appeal.refundAt || at < appeal.refundAt, 409, "The final arbitration deadline has passed.");
+  requireState(role === "Arbitrator" || !appeal.arbitrationAt || at < appeal.arbitrationAt,
+    409, "Only the independent arbitrator can decide this appeal now.");
+}
 
 async function lockAppealFiling(
   tx: Prisma.TransactionClient, questionId: string, communityId: string | null,
@@ -8739,6 +8972,20 @@ function councilFor(tx: Prisma.TransactionClient, hearing: AppealHearing) {
   const { question } = hearing.appeal;
   return eligibleCouncil(tx, question.communityId!, question.audience, hearing.first.createdAt,
     hearing.ineligibleActors, directSourceSelection.where);
+}
+
+// An assigned delegate cannot also arbitrate, even after resigning. Neither
+// another member of their council group nor its owner can supply the arbitrator.
+async function arbitratorFor(tx: Prisma.TransactionClient, hearing: AppealHearing) {
+  const prior = hearing.assignments.filter(a => a.hearingRole !== "Arbitrator");
+  const excluded = uniqueStrings([...hearing.ineligibleActors, ...prior.map(a => a.jurorId)]);
+  const priorHomes = uniqueStrings(prior.map(a => a.councilHomeId));
+  const { question } = hearing.appeal;
+  const candidates = await eligibleCouncil(tx, question.communityId!, question.audience, hearing.first.createdAt,
+    excluded, directSourceSelection.where, "Arbitrator", priorHomes);
+  const current = hearing.assignments.find(a => a.hearingRole === "Arbitrator" && a.status === "Selected");
+  const active = current && candidates.find(c => c.communityId === current.councilHomeId && c.userId === current.jurorId);
+  return { candidate: active ?? candidates.find(c => c.userId !== current?.jurorId), current, active };
 }
 
 async function startCouncilClock(tx: Prisma.TransactionClient, hearing: AppealHearing, from: number) {
@@ -8839,6 +9086,7 @@ async function castCouncilBallot(
   requireState(voter?.conflictDisclosureHash && voter.conflictStatus === "Clear", 409, "Clear the conflict check first.");
   requireState(!voter.councilVoteHash, 409, "This delegate already voted on this appeal.");
   const castAt = new Date();
+  requireHearingOpen(appeal, "Council", castAt);
   const ballotArtifact = await artifactStore.write(withArtifactSchema("council-ballot", {
     appealId: appeal.id, questionId: appeal.questionId, appealHash: appeal.appealHash,
     role: "Council", juror: input.juror, homeCommunityId: voter.councilHomeId, panel,
@@ -8885,8 +9133,10 @@ async function lockAppealHearing(tx: Prisma.TransactionClient, appealId: string,
   requireState(hearing, 409, "This hearing is closed or the original ruling is unavailable.");
   const { appeal, eligible, assignments, ineligibleActors, originalJuror, originalResolutionHash } = hearing;
   requireState(jurorId === undefined || !ineligibleActors.includes(jurorId), 403, "Parties, the original juror and conflicted members cannot hear the appeal.");
-  const role: HearingRole = appeal.councilAt && Date.now() >= appeal.councilAt.getTime() ? "Council" :
-    appeal.escalationAt ? "Reserve" : "Primary";
+  const now = new Date();
+  const role: HearingRole = appeal.arbitrationAt && now >= appeal.arbitrationAt ? "Arbitrator" :
+    appeal.councilAt && now >= appeal.councilAt ? "Council" : appeal.escalationAt ? "Reserve" : "Primary";
+  requireHearingOpen(appeal, role, now);
   let assignment = assignments.find(a => a.status === "Selected" && a.conflictStatus !== "ConflictDeclared");
   if (role === "Council" && assignment && !assignment.councilHomeId) {
     // A silent reserve did not declare a conflict. Record the distinction
@@ -8908,20 +9158,41 @@ async function lockAppealHearing(tx: Prisma.TransactionClient, appealId: string,
     }
     assignment = seat.assignment;
   }
-  const next = role === "Council" ? seat?.delegate : eligible.find(member => member.role === role);
+  let arbitrator: CouncilDelegate | undefined;
+  if (role === "Arbitrator") {
+    const { candidate, current, active } = await arbitratorFor(tx, hearing);
+    requireState(candidate && candidate.userId === jurorId, 403, "Only the next independent arbitrator can hear this appeal.");
+    arbitrator = candidate;
+    assignment = active ? current : undefined;
+    if (selecting) {
+      // Retire the previous tier and its votes without erasing its history.
+      for (const previous of assignments) {
+        if (previous.status !== "Selected" || previous === assignment) continue;
+        const { jurorId, selectionHash, conflictDisclosureHash } = previous;
+        const status = previous.hearingRole === "Arbitrator" ? "Ineligible" : "TimedOut";
+        const retired = await tx.jurorAssignment.update({ where: { id: previous.id, status: "Selected" }, data: { status } });
+        if (status === "Ineligible") hearing.withdrawals.push(withdrawalRecord(retired));
+        else hearing.timedOut.push({ jurorId, selectionHash, conflictDisclosureHash });
+        ineligibleActors.push(jurorId);
+      }
+    }
+  }
+  const next = arbitrator ?? (role === "Council" ? seat?.delegate : eligible.find(member => member.role === role));
   requireState(jurorId !== undefined || next, 409, "No eligible juror was appointed before this challenge. No appeal bond was taken.");
   requireState(next && (!jurorId || next.userId === jurorId), 403, "Only the next eligible standing juror can hear this appeal.");
-  requireState(!appeal.escalationAt || Date.now() >= appeal.escalationAt.getTime(), 409, "The reserve jury escalation deadline has not passed.");
+  requireState(role === "Arbitrator" || !appeal.escalationAt || now >= appeal.escalationAt, 409, "The reserve jury escalation deadline has not passed.");
   const target: JurorTargetContext = {
     targetType: "ChallengeAppeal", questionId: appeal.questionId, challengeId: null,
     resultChallengeId: null, challengeAppealId: appealId, targetHash: appeal.appealHash, ineligibleActors,
     standing: { originalJuror, originalResolutionHash, role, escalationAt: appeal.escalationAt?.toISOString() ?? null,
       councilAt: appeal.councilAt?.toISOString() ?? null, timedOut: hearing.timedOut,
+      arbitrationAt: appeal.arbitrationAt?.toISOString() ?? null, refundAt: appeal.refundAt?.toISOString() ?? null,
+      ...(arbitrator && councilNomination(arbitrator)),
       ...(seat && { ...councilNomination(seat.delegate), panel: seats.map(s => s.delegate.userId) }),
       appointedBy: next.appointedBy, appointedAt: next.appointedAt.toISOString(), withdrawals: hearing.withdrawals }
   };
-  requireState(!assignment || (assignment.jurorId === jurorId && assignment.selectedBy !== jurorId &&
-    assignment.councilHomeId === (seat?.delegate.communityId ?? null) &&
+  requireState(!assignment || (assignment.jurorId === jurorId && (role === "Arbitrator" || assignment.selectedBy !== jurorId) &&
+    assignment.councilHomeId === (arbitrator?.communityId ?? seat?.delegate.communityId ?? null) &&
     assignment.targetType === "ChallengeAppeal" && assignment.questionId === appeal.questionId),
     409, "The active assignment does not match this hearing.");
   return { ...hearing, communityId, target, assignment, role, seats };
@@ -8942,6 +9213,7 @@ async function hydrateJurorAssignment(
     challengeAppealId: string | null;
     jurorId: string;
     councilHomeId: string | null;
+    hearingRole: string | null;
     councilVote: string | null;
     councilVoteHash: string | null;
     councilVotedAt: Date | null;
@@ -8974,6 +9246,7 @@ function toJurorAssignmentView(
     challengeAppealId: string | null;
     jurorId: string;
     councilHomeId: string | null;
+    hearingRole: string | null;
     councilVote: string | null;
     councilVoteHash: string | null;
     councilVotedAt: Date | null;
@@ -8997,6 +9270,7 @@ function toJurorAssignmentView(
     challengeAppealId: assignment.challengeAppealId,
     jurorId: assignment.jurorId,
     councilHomeId: assignment.councilHomeId,
+    hearingRole: assignment.hearingRole,
     councilVote: assignment.councilVote,
     councilVoteHash: assignment.councilVoteHash,
     councilVotedAt: assignment.councilVotedAt,
@@ -9033,7 +9307,8 @@ async function createJurorAssignment(
       selectedBy,
       selectionReason,
       ineligibleActors: target.ineligibleActors,
-      selectionRule: target.standing?.role === "Council" ? appealJurorSelection.councilRule :
+      selectionRule: target.standing?.role === "Arbitrator" ? appealJurorSelection.arbitrationRule :
+        target.standing?.role === "Council" ? appealJurorSelection.councilRule :
         target.standing?.role === "Reserve" ? appealJurorSelection.reserveRule :
         target.standing ? appealJurorSelection.primaryRule : "community-curator-with-no-party-conflict",
       ...target.standing,
@@ -9059,7 +9334,7 @@ async function createJurorAssignment(
         resultChallengeId: target.resultChallengeId,
         challengeAppealId: target.challengeAppealId,
         jurorId,
-        councilHomeId: target.standing?.homeCommunityId ?? null,
+        councilHomeId: target.standing?.homeCommunityId ?? null, hearingRole: target.standing?.role ?? null,
         selectedBy,
         selectionHash: selectionArtifact.hash, createdAt: new Date(selectedAt)
       }
@@ -9086,7 +9361,8 @@ async function discloseJurorConflict(
   disclosure: string,
   artifactStore: ArtifactStorageAdapter,
   hearingTx?: Prisma.TransactionClient,
-  appeal?: { disclosedAt: Date; escalationAt: Date | null; councilAt: Date | null; role: HearingRole; homeCommunityId: string | null }
+  appeal?: { disclosedAt: Date; escalationAt: Date | null; councilAt: Date | null; role: HearingRole; homeCommunityId: string | null;
+    arbitrationAt: Date | null; refundAt: Date | null }
 ) {
   const disclosureArtifact = await artifactStore.write(
     withArtifactSchema("juror-conflict-disclosure", {
@@ -9101,7 +9377,8 @@ async function discloseJurorConflict(
       disclosure,
       disclosedAt: appeal?.disclosedAt.getTime() ?? Date.now(),
       ...(appeal && { role: appeal.role, escalationAt: appeal.escalationAt?.toISOString() ?? null,
-        councilAt: appeal.councilAt?.toISOString() ?? null, homeCommunityId: appeal.homeCommunityId })
+        councilAt: appeal.councilAt?.toISOString() ?? null, homeCommunityId: appeal.homeCommunityId,
+        arbitrationAt: appeal.arbitrationAt?.toISOString() ?? null, refundAt: appeal.refundAt?.toISOString() ?? null })
     })
   );
   await storeArtifact(disclosureArtifact, "juror-conflict-disclosure", hearingTx);
@@ -9236,6 +9513,8 @@ async function hydrateChallengeAppeals(
     appealHash: string;
     escalationAt: Date | null;
     councilAt: Date | null;
+    arbitrationAt: Date | null;
+    refundAt: Date | null;
     status: string;
     resolutionHash: string | null;
     resolvedBy: string | null;
@@ -9275,6 +9554,8 @@ function toChallengeAppealView(
     appealHash: string;
     escalationAt: Date | null;
     councilAt: Date | null;
+    arbitrationAt: Date | null;
+    refundAt: Date | null;
     status: string;
     resolutionHash: string | null;
     resolvedBy: string | null;
@@ -9297,6 +9578,8 @@ function toChallengeAppealView(
     appeal: appealText,
     escalationAt: appeal.escalationAt,
     councilAt: appeal.councilAt,
+    arbitrationAt: appeal.arbitrationAt,
+    refundAt: appeal.refundAt,
     status: normalizeChallengeAppealStatus(appeal.status),
     resolutionHash: appeal.resolutionHash,
     resolution: resolutionText,
@@ -9334,6 +9617,7 @@ function normalizeChallengeAppealTargetType(targetType: string): ChallengeAppeal
 }
 
 function normalizeChallengeAppealStatus(status: string): ChallengeAppealStatus {
+  if (status === "Expired") return status;
   if (status === "Upheld" || status === "Overturned") return status;
   return "Pending";
 }
@@ -9592,6 +9876,7 @@ function buildCivicRecordProtocol(
       challengeAppealStatuses: {
         Pending: question.challengeAppeals.filter((appeal) => appeal.status === "Pending").length,
         Upheld: question.challengeAppeals.filter((appeal) => appeal.status === "Upheld").length,
+        Expired: question.challengeAppeals.filter((appeal) => appeal.status === "Expired").length,
         Overturned: question.challengeAppeals.filter((appeal) => appeal.status === "Overturned").length
       },
       jurorConflictStatuses: {
@@ -9646,6 +9931,7 @@ function buildChallengeAppealsProtocol(questionId: string, appeals: ChallengeApp
       appealCount: appeals.length,
       Pending: appeals.filter((appeal) => appeal.status === "Pending").length,
       Upheld: appeals.filter((appeal) => appeal.status === "Upheld").length,
+      Expired: appeals.filter((appeal) => appeal.status === "Expired").length,
       Overturned: appeals.filter((appeal) => appeal.status === "Overturned").length
     },
     authority: {
@@ -11341,6 +11627,7 @@ function buildCommunityExportProtocol(
       challengeAppealStatuses: {
         Pending: challengeAppeals.filter((appeal) => appeal.status === "Pending").length,
         Upheld: challengeAppeals.filter((appeal) => appeal.status === "Upheld").length,
+        Expired: challengeAppeals.filter((appeal) => appeal.status === "Expired").length,
         Overturned: challengeAppeals.filter((appeal) => appeal.status === "Overturned").length
       },
       jurorAssignmentCount: jurorAssignments.length,
@@ -13997,14 +14284,20 @@ function timeMs(value: Date | string | number): number {
   return value instanceof Date ? value.getTime() : new Date(value).getTime();
 }
 
-function withPendingAppeal<T extends { appeals?: { status: string; escalationAt: Date | null; councilAt: Date | null }[] }>(entry: T) {
+function withPendingAppeal<T extends { appeals?: {
+  id: string; status: string; resolvedAt: Date | null; escalationAt: Date | null; councilAt: Date | null;
+  arbitrationAt: Date | null; refundAt: Date | null
+}[] }>(entry: T) {
   const { appeals, ...record } = entry;
   const pending = appeals?.filter(appeal => appeal.status === "Pending") ?? [];
   const escalationAt = pending.reduce<Date | null>((earliest, appeal) =>
     appeal.escalationAt && (!earliest || appeal.escalationAt < earliest) ? appeal.escalationAt : earliest, null);
   const councilAt = pending.reduce<Date | null>((earliest, appeal) =>
     appeal.councilAt && (!earliest || appeal.councilAt < earliest) ? appeal.councilAt : earliest, null);
-  return { ...record, appealPending: pending.length > 0, escalationAt, councilAt };
+  const appeal = pending[0] ?? appeals?.find(a => a.status === "Expired") ?? appeals?.at(-1);
+  return { ...record, appealPending: pending.length > 0, escalationAt, councilAt,
+    appealId: appeal?.id ?? null, arbitrationAt: appeal?.arbitrationAt ?? null, refundAt: appeal?.refundAt ?? null,
+    appealStatus: appeal?.status ?? null, appealResolvedAt: appeal?.resolvedAt ?? null, appealExpired: appeal?.status === "Expired" };
 }
 
 function enrichQuestion<T extends { answerSchemaId: string }>(question: T) {

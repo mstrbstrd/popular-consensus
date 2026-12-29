@@ -165,9 +165,12 @@ separate wait before the first eligible reserve can hear the case.
 For public groups with an approved partner and three eligible delegates,
 a second deadline lets an outside appeals council step in if reserves
 withdraw or fail to rule. Two matching votes decide the case. A 1–1
-split waits for the third vote. Neither deadline releases funds. The first ruling starts an appeal window
-of one hour by default. After it closes and every appeal has a decision,
-a curator can settle the final ruling under **Actions**.
+split waits for the third vote. The first ruling opens a filing window
+of one hour by default. Each new bonded appeal has 72 hours from filing
+for a decision. After that, an [independent arbitrator](docs/question-review.md#final-arbitration)
+from a different approved public group has 24 hours to rule. An unresolved
+appeal expires and the server returns deposits without fees or rewards.
+A timely verdict survives the deadline even if the curator is offline.
 [Try all three roles](http://127.0.0.1:3000/moderation?practice=1) without an
 account, or see [how group review works](docs/question-review.md).
 
@@ -198,11 +201,15 @@ still fails at hour 47. The oven collects 120 PC at hour 48. Open
 100 PC. The library collected at its goal. Follow River Friends through
 day seven to see all 80 PC released before a late result. Only the
 disposable simulation advances its clock.
-In **Moderation**, 21 accounts across three groups
-handle six new questions. About a minute in, select **Appeals**. Watch the
+In **Moderation**, 29 accounts across four groups
+handle eight new questions. About a minute in, select **Appeals**. Watch the
 eight-second reserve countdown, then the separate 12-second council clock.
 Both park reserves withdraw and the festival reserve goes silent. Library
-Circle’s three delegates split 1–1 and decide each appeal 2–1. Inspect locked funds in **Wallets**, compare
+Circle decides two cases 2–1. Then watch [Final arbitration](http://127.0.0.1:3000/feed?live=1&review=arbitration#live-reviews).
+The third council vote never arrives for the stage amplifiers. Noor Shah
+takes the case and upholds the ruling. The wildflower case misses the
+deadline. Pia recovers 105 PC and Tom 50 PC. The local trial shortens the
+two intervals to 72 and 18 seconds. Inspect funds in **Wallets**, compare
 totals in **PC ledger** or open **People**. Look for Eli’s reviewer milestone and
 Inez’s appeal win. Each badge explains what happened and which public group
 granted a role. **Save record** downloads local transaction references,

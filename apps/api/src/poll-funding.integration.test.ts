@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { hashSessionToken, newSessionToken } from "./auth";
 import { config } from "./config";
 import { resetDemoData } from "./seed";
-import { buildServer } from "./server";
+import { buildServer, sweepAppealDeadlines } from "./server";
 
 describe.skipIf(process.env.RUN_DB_TESTS !== "true")("public poll funding", () => {
   const app = buildServer(), poll = "poll-geese-demo", second = "poll-picnic-demo";
@@ -437,6 +437,44 @@ describe.skipIf(process.env.RUN_DB_TESTS !== "true")("public poll funding", () =
     expect((await get()).json().campaign).toMatchObject({
       status: "Funded", resultArtifactHash: ruling === "Sustained" ? initial.resultArtifactHash : decision.json().correctedArtifact.hash
     });
+  });
+
+  it("refunds result appeal bonds without unblocking a disputed conditional payment", async () => {
+    const submit = (url: string, payload: Record<string, unknown>) => app.inject({ method: "POST", url, payload });
+    const group = "/communities/community-vancouver";
+    expect((await submit(group + "/appeal-jurors", { actor: author, userId: amy, grant: true })).statusCode).toBe(200);
+    await conditional();
+    await reserve(amy, 100);
+    expect((await publish(["support"])).statusCode).toBe(200);
+    const releaseAt = (await get()).json().campaign.releaseAt;
+    const id = (await challenge()).json().resultChallenge.id;
+    expect((await rule(id, "Rejected")).statusCode).toBe(200);
+    const target = "results/challenges/" + id;
+    const appeal = (await submit("/polls/" + poll + "/" + target + "/appeals", {
+      appellantId: bob, appeal: "Please verify all published ballots."
+    })).json().appeal;
+    moveClock(Date.parse(appeal.refundAt));
+    expect(await sweepAppealDeadlines()).toEqual({ processed: 1, failed: 0 });
+    const receipt = await submit("/challenge-appeals/" + appeal.id + "/refund", { actor: bob });
+    expect(receipt.json()).toMatchObject({
+      appeal: { status: "Expired", resolvedBy: null },
+      resultChallenge: { id, finalRuling: "Expired", settledAt: appeal.refundAt }
+    });
+    const deposits = await prisma.bond.findMany({ where: { resultChallengeId: id } });
+    expect(deposits).toHaveLength(2);
+    for (const row of deposits) expect(row).toMatchObject({
+      owner: bob, status: "Refunded", refundedPc: row.amountPc, treasuryPc: 0, slashedPc: 0, rewardPc: 0
+    });
+    expect((await coordinate(target + "/settle")).statusCode).toBe(409);
+    expect((await coordinate("finalize")).statusCode).toBe(409);
+    expect((await challenge()).statusCode).toBe(409);
+    expect((await get()).json().campaign).toMatchObject({ challengeBlockedBy: "Expired", releaseAt, collectedPc: 0 });
+    expect((await wallet(amy)).reservedPc).toBe(100);
+    moveClock(Date.parse(releaseAt));
+    expect((await coordinate("finalize")).statusCode).toBe(409);
+    expect((await get()).json().campaign).toMatchObject({ status: "Released", releaseAt, collectedPc: 0 });
+    expect((await wallet(amy)).availablePc).toBe(150);
+    expect((await wallet(author)).balancePc).toBe(150);
   });
 
   it("rolls back result finalization if the persisted count reference differs from the publication", async () => {

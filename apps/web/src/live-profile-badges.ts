@@ -14,6 +14,7 @@ export function liveProfileBadges(events: CivicEvent[], account: number) {
     if (reviewGroups.some(g => g.councilHome === name && g.councilJurors.includes(account))) {
       evidence.push({ kind: "CouncilJuror", group });
     }
+    if (reviewGroups.some(g => g.arbitrationHome === name && g.arbitrator === account)) evidence.push({ kind: "Arbitrator", group });
     if (primaryJurors.includes(account)) evidence.push({ kind: "AppealJuror", group });
     if (reserveJurors.includes(account)) evidence.push({ kind: "ReserveJuror", group });
   }
@@ -23,7 +24,8 @@ export function liveProfileBadges(events: CivicEvent[], account: number) {
     const action = item.steps[step];
     const proposal = bonds.find(b => b.type === "Proposal");
     if (action.op === "Open" && proposal?.account === account) evidence.push({ kind: "PollAuthor", at: ts });
-    if (action.actor === account && (action.vote || action.op === "Upheld" || action.op === "Overturned")) heard.add(caseId);
+    if (action.op === "Arbitrate") heard.delete(caseId);
+    if (action.actor === account && (action.vote || action.op.startsWith("Arbitrator"))) heard.add(caseId);
     if (action.op !== "Settle" || settledAt === undefined) continue;
     if (heard.has(caseId)) evidence.push({ kind: "AppealReview", at: settledAt });
     const name = action.group ?? item.group;

@@ -198,7 +198,7 @@ test("owners nominate a delegate for other groups and approve an outside partner
   const board: ReviewBoard = {
     groups: [{ id: "park", name: "Park Council", role: "Owner", enabled: true, rule: "Access to the park",
       members: [{ id: "theo", displayName: "Theo Brooks", moderator: false, appealJuror: false, appealJurorRole: null }],
-      councilPartners: [{ id: "library", name: "Library Circle", enabled: false }] }],
+      councilPartners: [{ id: "library", name: "Library Circle", enabled: false, delegates: 3, arbitrators: 1 }] }],
     submissions: [], destinations: []
   };
   const headers = {
@@ -233,6 +233,9 @@ test("owners nominate a delegate for other groups and approve an outside partner
   await expect(council).toContainText("miss the council deadline");
   await expect(council).toContainText("three outside delegates");
   await expect(council).toContainText("Two matching votes decide the appeal");
+  await expect(council).toContainText("After 72 hours from filing");
+  await expect(council).toContainText("24 hours to decide");
+  await expect(jurors).toContainText("independent of both");
   await button("Nominate delegate Theo Brooks").click();
   await expect(button("Remove delegate Theo Brooks")).toBeVisible();
   await expect(button("Appoint primary Theo Brooks")).toHaveCount(0);
@@ -242,6 +245,7 @@ test("owners nominate a delegate for other groups and approve an outside partner
   await council.getByLabel("Outside group").selectOption("library");
   await button("Add partner").click();
   await expect(button("Remove partner Library Circle")).toBeVisible();
+  await expect(council).toContainText("3 delegates · 1 arbitrator");
   await page.reload();
   await settings.click();
   await expect(button("Remove partner Library Circle")).toBeVisible();
@@ -249,12 +253,24 @@ test("owners nominate a delegate for other groups and approve an outside partner
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await button("Remove delegate Theo Brooks").click();
   await expect(button("Nominate delegate Theo Brooks")).toBeVisible();
+  await button("Nominate arbitrator Theo Brooks").click();
+  await expect(button("Remove arbitrator Theo Brooks")).toBeVisible();
+  await expect(button("Nominate delegate Theo Brooks")).toHaveCount(0);
+  await expect(jurors).toContainText("1 arbitrator");
+  await page.reload();
+  await settings.click();
+  await expect(jurors).toContainText("1 arbitrator");
+  await button("Remove arbitrator Theo Brooks").click();
+  await expect(button("Nominate arbitrator Theo Brooks")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await button("Remove partner Library Circle").click();
   await expect(button("Add partner")).toBeDisabled();
   expect(writes).toEqual([
     ["appeal-jurors", { actor: "owner", userId: "theo", grant: true, role: "Council" }],
     ["appeal-council", { actor: "owner", homeCommunityId: "library", grant: true }],
     ["appeal-jurors", { actor: "owner", userId: "theo", grant: false, role: "Council" }],
+    ["appeal-jurors", { actor: "owner", userId: "theo", grant: true, role: "Arbitrator" }],
+    ["appeal-jurors", { actor: "owner", userId: "theo", grant: false, role: "Arbitrator" }],
     ["appeal-council", { actor: "owner", homeCommunityId: "library", grant: false }]
   ]);
 });

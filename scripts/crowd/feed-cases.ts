@@ -3,7 +3,7 @@
 import { setTimeout as pause } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import {
-  appealWindowSeconds, cases, cast, councilEscalationSeconds, reserveEscalationSeconds, reviewGroups, reviewIntervalMs, reviewTerms as rules, type CaseStep
+  appealWindowSeconds, arbitrationDelaySeconds, arbitrationWindowSeconds, cases, cast, councilEscalationSeconds, reserveEscalationSeconds, reviewGroups, reviewIntervalMs, reviewTerms as rules, type CaseStep
 } from "../../apps/web/src/feed-cast.ts";
 import type { CivicBond as Bond, CivicEvent } from "../../apps/web/src/feed-types.ts";
 import { liveProfileBadges } from "../../apps/web/src/live-profile-badges.ts";
@@ -21,6 +21,7 @@ type Records = {
   assignmentId?: string; selection?: string; disclosure?: string; ruling?: string;
   appealClosesAt?: number; settledAt?: number; openedAt?: number;
   escalatesAt?: number; escalatedAt?: number; selectedJuror?: number; challengedAt?: number;
+  appealHash?: string; filedAt?: number; arbitrationAt?: number; refundAt?: number; arbitratorAssignedAt?: number; decidedAt?: number;
   councilAt?: number; councilAssignedAt?: number; timedOutJuror?: number;
   withdrawals?: { jurorId: string; selectionHash: string; conflictDisclosureHash: string }[];
 };
@@ -52,11 +53,14 @@ async function prepare(call: Request, credentialSchemaId: string): Promise<Setup
     const members = new Set(cases.flatMap(c => c.steps.filter(s => (s.group ?? c.group) === name).map(s => s.actor)));
     for (const member of [...primaryJurors, ...reserveJurors]) members.add(member);
     const delegates = [...new Set(reviewGroups.filter(g => g.councilHome === name).flatMap(g => g.councilJurors))];
-    for (const member of delegates) members.add(member);
+    const arbitrators = [...new Set(reviewGroups.flatMap(g => g.arbitrationHome === name && g.arbitrator !== null ? [g.arbitrator] : []))];
+    for (const member of [...delegates, ...arbitrators]) members.add(member);
     // A council ruling is made by an outsider. Never auto-join a delegate
     // to the community whose case they will hear.
     const external = reviewGroups[index].councilJurors;
     for (const member of external) members.delete(member);
+    const arbitrator = reviewGroups[index].arbitrator;
+    if (arbitrator !== null) members.delete(arbitrator);
     members.delete(owner);
     for (const member of members) {
       const userId = users[member];
@@ -68,7 +72,7 @@ async function prepare(call: Request, credentialSchemaId: string): Promise<Setup
     }
     // Complete both rosters before the first question. The API selects within
     // each roster by appointment time, then by account ID.
-    for (const [role, roster] of [["Primary", primaryJurors], ["Reserve", reserveJurors], ["Council", delegates]] as const) {
+    for (const [role, roster] of [["Primary", primaryJurors], ["Reserve", reserveJurors], ["Council", delegates], ["Arbitrator", arbitrators]] as const) {
       for (const juror of roster) {
         const userId = id(users[juror]);
         const appointed = await call("appoint", path + "/appeal-jurors", { actor, userId, grant: true, role });
@@ -86,18 +90,20 @@ async function prepare(call: Request, credentialSchemaId: string): Promise<Setup
     check(parameterSet?.id === key && parameterSet.communityId === communityId && parameterSet.status === "Active" &&
       Object.entries(rules).every(([key, value]) => parameterSet[key] === value), "civic-governance");
   }
-  for (const { name, owner, councilHome } of reviewGroups) {
-    if (!councilHome) continue;
-    const homeCommunityId = id(groups.get(councilHome));
-    const link = await call("council-partner", "/communities/" + id(groups.get(name)) + "/appeal-council", {
-      actor: users[owner], homeCommunityId, grant: true
-    });
-    check(link?.grant === true && link.homeCommunityId === homeCommunityId, "civic-council-partner");
+  for (const { name, owner, councilHome, arbitrationHome } of reviewGroups) {
+    for (const home of [councilHome, arbitrationHome]) {
+      if (!home) continue;
+      const homeCommunityId = id(groups.get(home));
+      const link = await call("outside-partner", "/communities/" + id(groups.get(name)) + "/appeal-council", {
+        actor: users[owner], homeCommunityId, grant: true
+      });
+      check(link?.grant === true && link.homeCommunityId === homeCommunityId, "civic-outside-partner");
+    }
   }
   return { groups, users, credentialSchemaId };
 }
 
-async function perform(call: Request, setup: Setup, refs: Records, caseId: number, step: number) {
+async function perform(call: Request, setup: Setup, refs: Records, caseId: number, step: number, signal: AbortSignal) {
   const spec = cases[caseId], { op, actor: account, detail, group = spec.group } = spec.steps[step];
   const actor = setup.users[account], communityId = id(setup.groups.get(group));
   const review = () => `/question-reviews/${id(refs.submissionId)}`;
@@ -182,6 +188,45 @@ async function perform(call: Request, setup: Setup, refs: Records, caseId: numbe
       check(appeal?.questionId === refs.questionId && appeal.challengeId === refs.challengeId &&
         appeal.appellantId === actor && appeal.status === "Pending", "civic-bonded-appeal");
       refs.appealId = id(appeal.id);
+      refs.appealHash = id(appeal.appealHash);
+      refs.filedAt = Date.parse(appeal.createdAt);
+      refs.arbitrationAt = Date.parse(appeal.arbitrationAt);
+      refs.refundAt = Date.parse(appeal.refundAt);
+      check(refs.filedAt < refs.appealClosesAt! && refs.filedAt <= Date.now() &&
+        refs.arbitrationAt === refs.filedAt + arbitrationDelaySeconds * 1000 &&
+        refs.refundAt === refs.arbitrationAt + arbitrationWindowSeconds * 1000, "civic-final-deadlines");
+      break;
+    }
+    case "Arbitrate": {
+      const specGroup = reviewGroups.find(g => g.name === group)!;
+      const home = reviewGroups.find(g => g.name === specGroup.arbitrationHome);
+      check(home && specGroup.arbitrator === account && home.name !== group && home.name !== specGroup.councilHome &&
+        ![...specGroup.primaryJurors, ...specGroup.reserveJurors, ...specGroup.councilJurors, specGroup.owner].includes(account),
+        "civic-arbitrator-role");
+      const { assignment, selectionArtifact } = await call("arbitration", `/challenge-appeals/${id(refs.appealId)}/juror-selection`, {
+        selectedBy: actor, jurorId: actor, selectionReason: detail
+      });
+      const proof = selectionArtifact?.value;
+      const prior = refs.seats ?? [{ account: refs.selectedJuror!, selection: refs.selection!, disclosure: refs.disclosure }];
+      check(assignment?.challengeAppealId === refs.appealId && assignment.jurorId === actor &&
+        assignment.selectedBy === actor && assignment.status === "Selected" && assignment.conflictStatus === "PendingDisclosure" &&
+        assignment.selectionHash === selectionArtifact?.hash && proof?.role === "Arbitrator" &&
+        proof.jurorId === actor && proof.challengeAppealId === refs.appealId &&
+        proof.homeCommunityId === assignment.councilHomeId && proof.homeCommunityId === setup.groups.get(home.name) &&
+        proof.appointedBy === setup.users[home.owner] && proof.approvedBy === setup.users[specGroup.owner] &&
+        Date.parse(proof.appointedAt) < refs.challengedAt! && Date.parse(proof.approvedAt) < refs.challengedAt! &&
+        Date.parse(proof.arbitrationAt) === refs.arbitrationAt && Date.parse(proof.refundAt) === refs.refundAt &&
+        proof.selectedAt === Date.parse(assignment.createdAt) && proof.selectedAt >= refs.arbitrationAt! &&
+        proof.selectedAt < refs.refundAt! && proof.selectedAt <= Date.now(), "civic-arbitration-selection");
+      check(prior.every(entry => proof.timedOut.some((old: any) => old.jurorId === setup.users[entry.account] &&
+        old.selectionHash === entry.selection && (old.conflictDisclosureHash ?? undefined) === entry.disclosure)) &&
+        (!refs.seats || (refs.councilBallot?.upheld === 1 && refs.councilBallot.overturned === 1)), "civic-arbitration-handoff");
+      refs.arbitratorAssignedAt = proof.selectedAt;
+      refs.seats = undefined;
+      refs.selectedJuror = account;
+      refs.assignmentId = id(assignment.id);
+      refs.selection = id(selectionArtifact.hash);
+      refs.disclosure = undefined;
       break;
     }
     case "SelectJuror":
@@ -275,7 +320,7 @@ async function perform(call: Request, setup: Setup, refs: Records, caseId: numbe
       check(assignment?.id === refs.assignmentId && assignment.jurorId === actor &&
         assignment.status === (withdrawing ? "Withdrawn" : "Selected") && assignment.selectionHash === refs.selection &&
         assignment.conflictStatus === (withdrawing ? "ConflictDeclared" : "Clear") &&
-        assignment.conflictDisclosureHash === disclosureArtifact?.hash && proof?.role === (refs.councilAssignedAt ? "Council" : refs.escalatedAt ? "Reserve" : "Primary") &&
+        assignment.conflictDisclosureHash === disclosureArtifact?.hash && proof?.role === (refs.arbitratorAssignedAt ? "Arbitrator" : refs.councilAssignedAt ? "Council" : refs.escalatedAt ? "Reserve" : "Primary") &&
         proof.jurorId === actor && proof.hasConflict === withdrawing && proof.assignmentId === refs.assignmentId &&
         (!refs.councilAt || Date.parse(proof.councilAt) === refs.councilAt) &&
         proof.challengeAppealId === refs.appealId && proof.escalationAt === escalationAt, "civic-disclosure");
@@ -333,9 +378,60 @@ async function perform(call: Request, setup: Setup, refs: Records, caseId: numbe
       refs.ruling = id(resolutionArtifact.hash);
       break;
     }
+    case "ArbitratorUpheld":
+    case "ArbitratorOverturned": {
+      const ruling = op === "ArbitratorUpheld" ? "Upheld" : "Overturned";
+      check(refs.arbitratorAssignedAt && refs.selectedJuror === account && refs.disclosure, "civic-final-disclosure");
+      const { appeal, resolutionArtifact } = await call("arbitrator-ruling", `/challenge-appeals/${id(refs.appealId)}/ruling`, {
+        juror: actor, ruling, resolution: detail
+      });
+      const proof = resolutionArtifact?.value;
+      refs.decidedAt = Date.parse(appeal?.resolvedAt);
+      check(appeal?.id === refs.appealId && appeal.status === ruling && appeal.resolvedBy === actor &&
+        appeal.resolutionHash === resolutionArtifact?.hash && proof?.role === "Arbitrator" &&
+        proof.appealId === refs.appealId && proof.questionId === refs.questionId && proof.challengeId === refs.challengeId &&
+        proof.homeCommunityId === setup.groups.get(id(reviewGroups.find(g => g.name === group)?.arbitrationHome)) &&
+        Date.parse(proof.arbitrationAt) === refs.arbitrationAt && Date.parse(proof.refundAt) === refs.refundAt &&
+        proof.juror === actor && proof.jurorAssignmentId === refs.assignmentId &&
+        proof.conflictDisclosureHash === refs.disclosure && proof.ruling === ruling && proof.resolution === detail &&
+        refs.decidedAt >= refs.arbitratorAssignedAt && refs.decidedAt < refs.refundAt!, "civic-final-ruling");
+      refs.ruling = id(resolutionArtifact.hash);
+      break;
+    }
+    case "Refund": {
+      // The local service submits the permissionless chain transaction. The
+      // same request is a read of the receipt if the API sweep won the race.
+      // Confirm that the server swept this case on its own, before asking
+      // for the idempotent receipt. Never manufacture a refund from a timer.
+      const waitUntil = Date.now() + 8000;
+      for (;;) {
+        const { bonds } = await call("watch-refund", "/registry/bonds");
+        const affected = bonds.filter((b: any) => b.questionId === refs.questionId);
+        if (affected.length === 3 && affected.every((b: any) => b.status === "Refunded")) break;
+        check(Date.now() < waitUntil, "civic-refund-missing");
+        await pause(250, undefined, { signal });
+      }
+      const { appeal, challenge: expired, bonds, resolutionArtifact } = await call("refund",
+        `/challenge-appeals/${id(refs.appealId)}/refund`, { actor });
+      const proof = resolutionArtifact?.value;
+      refs.settledAt = Date.parse(expired?.settledAt);
+      check(appeal?.id === refs.appealId && appeal.status === "Expired" && !appeal.resolvedBy &&
+        appeal.resolutionHash === resolutionArtifact?.hash && proof?.appealId === refs.appealId &&
+        proof.questionId === refs.questionId && proof.status === "Expired" && proof.targetType === "QuestionChallenge" &&
+        proof.challengeId === refs.challengeId && proof.appealHash === refs.appealHash &&
+        Date.parse(proof.refundAt) === refs.refundAt && Date.parse(proof.arbitrationAt) === refs.arbitrationAt &&
+        refs.settledAt === refs.refundAt && Date.parse(appeal.resolvedAt) === refs.refundAt &&
+        expired.id === refs.challengeId && expired.finalRuling === "Expired" && refs.settledAt <= Date.now() &&
+        bonds?.length === 3 && bonds.every((b: any) => b.status === "Refunded" && b.amountPc === b.refundedPc &&
+          b.rewardPc === 0 && b.treasuryPc === 0 && b.slashedPc === 0), "civic-refund");
+      const { question: saved } = await call("expired-question", question());
+      check(saved?.id === refs.questionId && saved.status === "Expired", "civic-refund-state");
+      refs.ruling = id(resolutionArtifact.hash);
+      break;
+    }
     case "Settle": {
       const saved = await call("settle", challenge() + "/settle", { curator: actor });
-      const sustained = spec.steps.some(s => s.op === "Sustained") !== spec.steps.some(s => s.op === "Overturned");
+      const sustained = spec.steps.some(s => s.op === "Sustained") !== spec.steps.some(s => s.op === "Overturned" || s.op === "ArbitratorOverturned");
       refs.settledAt = Date.parse(saved.challenge?.settledAt);
       check(saved.challenge?.id === refs.challengeId && saved.challenge.finalRuling === (sustained ? "Sustained" : "Rejected") &&
         Date.parse(saved.challenge.appealClosesAt) === refs.appealClosesAt && refs.settledAt >= refs.appealClosesAt! &&
@@ -415,10 +511,12 @@ export async function runCases(call: Request, credentialSchemaId: string, start:
   const events: CivicEvent[] = [];
   await withFeedWallets(signal, async wallets => {
     for (const { caseId, step, event } of schedule) {
-      await pause(Math.max(0, start + event.at * reviewIntervalMs - performance.now()), undefined, { signal });
+      await pause(Math.max(0, start + event.tick * reviewIntervalMs - performance.now()), undefined, { signal });
       const record = refs[caseId], spec = cases[caseId];
-      if (event.op === "Settle" || event.op === "Escalate" || event.op === "Council") {
-        const deadline = event.op === "Settle" ? record.appealClosesAt : event.op === "Council" ? record.councilAt : record.escalatesAt;
+      const deadlines = { Settle: record.appealClosesAt, Escalate: record.escalatesAt, Council: record.councilAt,
+        Arbitrate: record.arbitrationAt, Refund: record.refundAt };
+      if (event.op in deadlines) {
+        const deadline = deadlines[event.op as keyof typeof deadlines];
         check(deadline, "civic-missing-deadline");
         while (Date.now() < deadline) {
           await pause(deadline - Date.now(), undefined, { signal });
@@ -426,7 +524,7 @@ export async function runCases(call: Request, credentialSchemaId: string, start:
       }
       let reputation: number[] = [];
       const { bonds, wallet } = await wallets.step(caseId, step, async () => {
-        await perform(call, setup, record, caseId, step);
+        await perform(call, setup, record, caseId, step, signal);
         const [{ bonds: all }, { users }, { totals: scores }] = await Promise.all([
           call("bonds", "/registry/bonds"), call("profiles", "/users"), call("reputation", "/reputation/events")
         ]);
@@ -439,7 +537,7 @@ export async function runCases(call: Request, credentialSchemaId: string, start:
           check(ledger.communityId === group, "civic-ledger-scope");
           checkLedger(ledger.totals, bonds, setup.users, step === spec.steps.length - 1);
         }
-        if (["Sustained", "Rejected", "Open"].includes(event.op)) expected[event.actor] += rules.jurorRewardWeight;
+        if (["Sustained", "Rejected", "Open", "ArbitratorUpheld", "ArbitratorOverturned"].includes(event.op)) expected[event.actor] += rules.jurorRewardWeight;
         if (event.op === "Upheld" || event.op === "Overturned") {
           for (const v of record.votes!) expected[setup.users.indexOf(v.juror)] += rules.jurorRewardWeight;
         }
@@ -459,13 +557,16 @@ export async function runCases(call: Request, credentialSchemaId: string, start:
         });
         return bonds;
       });
-      const evidence = ["SelectJuror", "Escalate", "Council"].includes(event.op) ? record.selection :
+      const evidence = ["SelectJuror", "Escalate", "Council", "Arbitrate"].includes(event.op) ? record.selection :
         event.op === "ClearConflict" || event.op === "WithdrawJuror" ? record.disclosure :
         event.op === "CouncilVote" ? record.councilBallot?.hash :
-        event.op === "Upheld" || event.op === "Overturned" ? record.ruling : undefined;
+        ["Upheld", "Overturned", "ArbitratorUpheld", "ArbitratorOverturned", "Refund"].includes(event.op) ? record.ruling : undefined;
       const notice: CivicNotice = { kind: "civic", caseId, step, bonds, reputation, wallet,
         ...(["Sustained", "Rejected"].includes(event.op) && { appealClosesAt: record.appealClosesAt }),
-        ...(event.op === "Settle" && { settledAt: record.settledAt }),
+        ...(event.op === "BondedAppeal" && { filedAt: record.filedAt, arbitrationAt: record.arbitrationAt, refundAt: record.refundAt }),
+        ...(event.op === "Arbitrate" && { arbitratorAssignedAt: record.arbitratorAssignedAt }),
+        ...(event.op.startsWith("Arbitrator") && { decidedAt: record.decidedAt }),
+        ...((event.op === "Settle" || event.op === "Refund") && { settledAt: record.settledAt }),
         ...(event.op === "WithdrawJuror" && !record.escalatedAt && record.escalatesAt && { escalatesAt: record.escalatesAt }),
         ...(event.op === "Escalate" && { escalatedAt: record.escalatedAt, councilAt: record.councilAt }),
         ...(event.op === "Council" && { councilAssignedAt: record.councilAssignedAt, panelSelections: record.seats!.map(seat => seat.selection) }),

@@ -26,6 +26,7 @@ export const QuestionStatusSchema = z.enum([
   "ResultChallenged",
   "Corrected",
   "Finalized",
+  "Expired",
   "Archived"
 ]);
 
@@ -730,7 +731,7 @@ export const ChallengeSchema = z.object({
 export const ChallengeRulingSchema = z.enum(["Sustained", "Rejected", "Remanded"]);
 
 export const ChallengeAppealTargetTypeSchema = z.enum(["QuestionChallenge", "ResultChallenge"]);
-export const ChallengeAppealStatusSchema = z.enum(["Pending", "Upheld", "Overturned"]);
+export const ChallengeAppealStatusSchema = z.enum(["Pending", "Upheld", "Overturned", "Expired"]);
 export const JurorTargetTypeSchema = z.enum(["QuestionChallenge", "ResultChallenge", "ChallengeAppeal"]);
 export const JurorConflictStatusSchema = z.enum(["PendingDisclosure", "Clear", "ConflictDeclared"]);
 export const JurorAssignmentStatusSchema = z.enum(["Selected", "Withdrawn", "TimedOut", "Ineligible"]);
@@ -749,6 +750,8 @@ export const ChallengeAppealSchema = z
     appeal: z.string().optional(),
     escalationAt: z.union([z.string().datetime(), z.date()]).nullable().optional(),
     councilAt: z.union([z.string().datetime(), z.date()]).nullable().optional(),
+    arbitrationAt: z.union([z.string().datetime(), z.date()]).nullable().optional(),
+    refundAt: z.union([z.string().datetime(), z.date()]).nullable().optional(),
     status: ChallengeAppealStatusSchema,
     resolutionHash: z.string().nullable(),
     resolution: z.string().nullable().optional(),
@@ -769,6 +772,7 @@ export const JurorAssignmentSchema = z
     jurorId: z.string(),
     selectedBy: z.string(),
     councilHomeId: z.string().nullable().optional(),
+    hearingRole: z.enum(["Primary", "Reserve", "Council", "Arbitrator"]).nullable().optional(),
     councilVote: z.enum(["Upheld", "Overturned"]).nullable().optional(),
     councilVoteHash: z.string().nullable().optional(),
     councilVotedAt: z.union([z.string().datetime(), z.date()]).nullable().optional(),
@@ -883,7 +887,7 @@ export const TallyDecryptionShareSchema = z.object({
   submittedAt: z.union([z.number().int(), z.string().datetime(), z.date()])
 });
 
-export const ResultFinalStatusSchema = z.enum(["Published", "Challenged", "Corrected", "Finalized"]);
+export const ResultFinalStatusSchema = z.enum(["Published", "Challenged", "Corrected", "Finalized", "Expired"]);
 
 export const TallyResultSchema = z.object({
   pollId: z.string(),
@@ -1487,7 +1491,7 @@ export const MinimumProtocolCommitments = [
     kind: "ruling",
     subject: "Juror selection, conflict disclosures, question rulings, result rulings, resolution hashes, corrected result artifacts, and settlement effects.",
     description: "Rulings must anchor the selected juror, conflict disclosure, decision, public rationale artifact, and any corrected result commitment.",
-    eventTypes: ["JurorSelected", "JurorConflictDisclosed", "ChallengeRuled", "ResultChallengeRuled", "ResultCorrected", "CouncilBallotCast", "ChallengeAppealRuled"],
+    eventTypes: ["JurorSelected", "JurorConflictDisclosed", "ChallengeRuled", "ResultChallengeRuled", "ResultCorrected", "CouncilBallotCast", "ChallengeAppealRuled", "ChallengeAppealExpired", "ChallengeExpired"],
     requiredHashes: ["selectionHash", "conflictDisclosureHash", "resolutionHash", "ruling", "correctedArtifactHash", "challengeBondId"],
     requiredArtifacts: ["juror-selection", "juror-conflict-disclosure", "question-challenge-resolution", "result-challenge-resolution", "council-ballot", "challenge-appeal-resolution", "result-artifact-correction"],
     replayChecks: ["result-artifact-hash-from-events", "archive-result-artifact-hash", "event-previous-hash-continuity"],
@@ -1667,8 +1671,8 @@ export const CanonicalProtocolModules = [
     id: "ChallengeCourt",
     label: "Challenge and juror court",
     owns: ["challenge openings", "juror assignment", "conflict disclosure", "rulings", "appeals"],
-    transactionTypes: ["openChallenge", "selectJuror", "discloseConflict", "ruleChallenge", "appealRuling", "councilBallotCast", "ruleAppeal"],
-    eventTypes: ["ChallengeOpened", "ResultChallenged", "JurorSelected", "JurorConflictDisclosed", "ChallengeRuled", "ResultChallengeRuled", "ChallengeAppealed", "ResultChallengeAppealed", "CouncilBallotCast", "ChallengeAppealRuled"],
+    transactionTypes: ["openChallenge", "selectJuror", "discloseConflict", "ruleChallenge", "appealRuling", "councilBallotCast", "ruleAppeal", "challengeAppealExpired", "challengeExpired"],
+    eventTypes: ["ChallengeOpened", "ResultChallenged", "JurorSelected", "JurorConflictDisclosed", "ChallengeRuled", "ResultChallengeRuled", "ChallengeAppealed", "ResultChallengeAppealed", "CouncilBallotCast", "ChallengeAppealRuled", "ChallengeAppealExpired", "ChallengeExpired"],
     indexesTo: ["civicRecord", "challengeAppeals", "jurorAssignments", "communityExport"]
   },
   {
@@ -1790,9 +1794,9 @@ export const CanonicalStateMachines = [
     id: "question-lifecycle-v0",
     entity: "Question",
     module: "QuestionRegistry",
-    states: ["Submitted", "Challenged", "Amendment", "Rejected", "Accepted", "Open", "Closed", "ResultPublished", "ResultChallenged", "Corrected", "Finalized", "Archived"],
+    states: ["Submitted", "Challenged", "Amendment", "Rejected", "Accepted", "Open", "Closed", "ResultPublished", "ResultChallenged", "Corrected", "Finalized", "Expired", "Archived"],
     initialState: "Submitted",
-    terminalStates: ["Rejected", "Archived"],
+    terminalStates: ["Rejected", "Expired", "Archived"],
     transitions: [
       { from: "Submitted", to: "Challenged", eventType: "ChallengeOpened", module: "ChallengeCourt", guard: "challenge bond escrowed", writes: ["challengeId", "challengeBondId"] },
       { from: "Submitted", to: "Accepted", eventType: "QuestionAccepted", module: "QuestionRegistry", guard: "curator or recognized policy accepts", writes: ["status"] },
@@ -1802,6 +1806,8 @@ export const CanonicalStateMachines = [
       { from: "Closed", to: "ResultPublished", eventType: "ResultPublished", module: "TallyManager", guard: "tally publication proof verified", writes: ["resultArtifactHash", "tallyProofHash"] },
       { from: "ResultPublished", to: "ResultChallenged", eventType: "ResultChallenged", module: "ChallengeCourt", guard: "result challenge bond escrowed", writes: ["resultChallengeId"] },
       { from: "ResultChallenged", to: "Corrected", eventType: "ResultCorrected", module: "ResultArchive", guard: "challenge or appeal requires correction", writes: ["resultArtifactHash"] },
+      { from: "Challenged", to: "Expired", eventType: "ChallengeExpired", module: "ChallengeCourt", guard: "unresolved question appeal passed the arbitration deadline and deposits were refunded", writes: ["status"] },
+      { from: "ResultChallenged", to: "Expired", eventType: "ChallengeExpired", module: "ChallengeCourt", guard: "unresolved result appeal passed the arbitration deadline and deposits were refunded", writes: ["status", "finalStatus"] },
       { from: "ResultPublished", to: "Finalized", eventType: "ResultFinalized", module: "ResultArchive", guard: "challenge window closed or challenges resolved", writes: ["finalStatus"] },
       { from: "Finalized", to: "Archived", eventType: "QuestionArchived", module: "ResultArchive", guard: "archive manifest verifies", writes: ["archiveHash"] }
     ]
@@ -1845,7 +1851,7 @@ export const CanonicalStateMachines = [
     initialState: "Escrowed",
     terminalStates: ["Settled"],
     transitions: [
-      { from: "Escrowed", to: "Settled", eventType: "BondSettled", module: "StakeManager", guard: "ruling, finalization, or archive settles bond", writes: ["slashedPc", "refundedPc", "rewardPc", "treasuryPc"] }
+      { from: "Escrowed", to: "Settled", eventType: "BondSettled", module: "StakeManager", guard: "ruling, appeal expiry, finalization, or archive settles bond", writes: ["slashedPc", "refundedPc", "rewardPc", "treasuryPc"] }
     ]
   },
   {
