@@ -268,7 +268,7 @@ test("bonded appeals require distinct selection, disclosure and decision evidenc
   for (const [i, { caseId, step, evidence, wallet, reputation }] of reviews.entries()) {
     const { steps } = cases[caseId];
     const { op, actor } = steps[step];
-    if (!["SelectJuror", "ClearConflict", "Upheld", "Overturned"].includes(op)) {
+    if (!["SelectJuror", "WithdrawJuror", "Escalate", "ClearConflict", "Upheld", "Overturned"].includes(op)) {
       assert.equal(evidence, undefined);
       continue;
     }
@@ -295,23 +295,23 @@ test("bonded appeals require distinct selection, disclosure and decision evidenc
       reject(i, { reputation: earlyAward });
     }
   }
-  assert.equal(seen.size, 6);
+  assert.equal(seen.size, 10);
 });
 
 test("civic ledger uses the latest positions per question and the latest reputation across questions", () => {
   const reviews = civicFixture();
   const { latest, bonds, reputation, totals } = ledger(reviews);
-  assert.equal(reviews.length, 40);
+  assert.equal(reviews.length, 44);
   assert.equal(cases.length, 6);
-  assert.equal(cast.length, 14);
+  assert.equal(cast.length, 17);
   assert.equal(latest.size, cases.length);
   assert.equal(bonds.length, 10);
   assert.deepEqual(totals, { posted: 660, refunded: 455, slashed: 205, reward: 185, treasury: 20, held: 0, net: -20 });
-  assert.deepEqual(reputation, [0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 8, 6, 4, 2]);
-  assert.equal(reviews.filter(e => e.wallet.tx).length, 22);
-  assert.deepEqual(reviews.at(-1)?.wallet.balances, [150, 150, 150, 195, 45, 150, 150, 150, 245, 50, 150, 150, 150, 195]);
+  assert.deepEqual(reputation, [0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 8, 6, 4, 2, 0, 0, 0]);
+  assert.equal(reviews.filter(e => e.wallet.tx).length, 25);
+  assert.deepEqual(reviews.at(-1)?.wallet.balances, [150, 150, 150, 195, 45, 150, 150, 150, 245, 50, 150, 150, 150, 195, 150, 150, 150]);
   for (const { wallet } of reviews) {
-    assert.equal(wallet.balances.reduce((a, b) => a + b, 0) + wallet.held + wallet.treasury, 2100);
+    assert.equal(wallet.balances.reduce((a, b) => a + b, 0) + wallet.held + wallet.treasury, 2550);
   }
   assert.deepEqual(latest.get(2)?.bonds, []); // A moderation appeal has no bond.
   assert.deepEqual(balances(bonds.filter(b => b.caseId === 3)), {
@@ -432,4 +432,30 @@ test("payouts require a deadline and an explicit settlement after the window and
     }
     if (verdict) reject(reviews.indexOf(settled), { reputation: reviews[reviews.indexOf(settled) - 1].reputation });
   }
+});
+
+test("both primary jurors must withdraw before reserve selection, without advancing payments", () => {
+  const reviews = civicFixture();
+  const reject = rejectSnapshot(reviews);
+  const indexes = (op: string) => reviews.flatMap((e, i) => cases[e.caseId].steps[e.step].op === op ? [i] : []);
+  const [first, last] = indexes("WithdrawJuror");
+  const [escalate] = indexes("Escalate");
+  const deadline = reviews[last].ts + 8000;
+  assert.equal(reviews[first].escalatesAt, undefined);
+  assert.equal(reviews[last].escalatesAt, deadline);
+  assert.ok(reviews[escalate].escalatedAt! >= deadline);
+  reject(first, { escalatesAt: deadline });
+  reject(last, { escalatedAt: deadline });
+  for (const escalatesAt of [undefined, "8", null, 0, Date.now() + 60_000]) reject(last, { escalatesAt });
+  for (const escalatedAt of [undefined, null, deadline - 1, Date.now() + 60_000]) reject(escalate, { escalatedAt });
+  for (const i of [first, last, escalate]) {
+    const { wallet, bonds } = reviews[i];
+    assert.deepEqual(wallet.balances, reviews[i - 1].wallet.balances);
+    assert.equal(balances(bonds).held, 155);
+    assert.equal(wallet.treasury, 0);
+    reject(i, { evidence: undefined });
+    reject(i, { wallet: { ...wallet, signer: 16 } });
+  }
+  const [verdict] = indexes("Upheld");
+  for (const signer of [14, 15, 16]) reject(verdict, { wallet: { ...reviews[verdict].wallet, signer } });
 });

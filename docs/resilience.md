@@ -47,7 +47,7 @@ community feed and votes. Eighteen people per poll also post a scripted
 comment. Each run shuffles the participants and draws fresh answers
 independently of the comment text.
 
-At the same time, 14 other accounts handle six submissions in Park Council
+At the same time, 17 other accounts handle six submissions in Park Council
 and Festival Crew. The worker creates the accounts, memberships, moderator
 appointments and rules through the API. A script sets the order and content
 of the decisions. The browser only receives an update after the server
@@ -59,7 +59,7 @@ has processed the action and the worker has checked the stored records.
 | Dinosaur parade | Suggested redirect, author consent and a new group’s review |
 | Dog treats | A sales pitch, a decline and a free appeal that fails |
 | Quiet hour | Nell’s challenge fails. No appeal arrives. Sana earns 45 PC after the deadline. |
-| Water station | The deadline passes with 155 PC still held. Mira upholds the disclosure finding. Dion earns 95 PC at settlement. |
+| Water station | Both primary jurors withdraw. The reserve jury takes over after the deadline. The full 155 PC stays held until settlement, when Dion earns 95 PC. |
 | Costume swap | Mira overturns a duplicate claim early. All 155 PC stay held through the deadline. Inez recovers 5 PC and earns 45 PC, then gets her 100 PC back when voting opens. |
 
 **Moderation** follows the latest action. Use **Follow this question** or
@@ -72,29 +72,42 @@ The group queue limits access to authors and eligible reviewers.
 **Appeals** shows each first ruling, the countdown and the reason funds are
 still held. The isolated API and test contracts use 15-second windows.
 The worker waits for both clocks. The API requires the deadline to pass and
-every timely appeal to have a verdict. Park Council's Jo and Festival
-Crew's Sam rule on the challenges. Each forwards the appeal to the first
-eligible member of the group's standing roster. Mira was appointed before
-either challenge. The API records her conflict disclosure, checks the
-assignment and excludes the original juror and parties. Mira signs both
-verdicts from a separate test wallet. The group owners submit separate
-settlement transactions with fixed recipients. In the rehearsal a single
-process controls all identities. [Group settings](question-review.md#standing-appeal-jurors)
-describe appointments, eligibility and recusal.
+every timely appeal to have a verdict.
 
-**Wallets** shows a fresh local Anvil chain. Each of the 14 wallets receives
-150 PC through a transfer from the initial 2,100 PC supply. The worker
+**Watch the water station appeal** about a minute into the trial. A
+status strip stays visible in **Moderation** while other questions move
+forward. Select the strip to open the appeal. In **Why jurors withdrew**
+you can see each conflict. Select a juror's name to see their group roles.
+
+| Action | What happens |
+| --- | --- |
+| 27–30 | Jo refers the case to Theo. Theo steps aside because his studio worked on the offer. Leah is the next primary juror. |
+| 33 | Leah discloses that she helped Dion check the advertising agreement. Her withdrawal starts the eight-second escalation countdown. The original filing window has already closed. |
+| 34–36 | The Festival Crew appeal proceeds separately. Rex’s 155 PC remains in escrow. |
+| 37–39 | After the deadline Jo sends the case to Mira, the earliest eligible reserve. Nia remains on standby. Mira clears conflicts and upholds the finding. |
+| 40 | The curator submits a separate settlement transaction. Dion receives 145 PC including his original deposit. The treasury receives 10 PC. |
+
+Mira was on both rosters before the challenges began. She is a primary
+juror for the Festival Crew and a reserve for the Park Council. The
+simulation uses a single operator for all fictional identities. See
+[Group settings](question-review.md#standing-appeal-jurors) for the
+appointment and recusal rules.
+
+**Wallets** shows a fresh local Anvil chain. Each of the 17 wallets receives
+150 PC through a transfer from the initial 2,550 PC supply. The worker
 deploys one PCToken and two LiveReviewEscrow contracts. Each deposit requires
 the payer's balance and an exact allowance. The worker takes the deposit
 before submitting the bonded action to the API. Payouts follow the checked
 API decision. At each step it checks the signer, escrow stage, transfer
 events, wallet balances, treasury and escrow holdings against the registry.
-The completed trial has 22 escrow transactions, 2,080 PC in participant
+The completed trial has 25 escrow transactions, 2,530 PC in participant
 wallets, 20 PC in the treasury and no outstanding deposits.
 
 **Save record** downloads the current trial's public wallet addresses,
 transaction references, signer indexes, balance snapshots, appeal deadlines,
-settlement times, profile badges and decision artifact hashes as JSON.
+primary and reserve rosters, escalation deadlines, assignment and settlement
+times, profile badges and decision artifact hashes as JSON. The roster and
+assignment indexes refer to the same actors as the wallets.
 The actors array gives the order for the balance
 and reputation arrays, signer indexes and bond owners. Each event's bonds
 describe that question only. Approval and initial funding transactions
@@ -118,7 +131,7 @@ the final outcome pays. Nell loses both challenges and receives no reward.
 | ---: | ---: | ---: | ---: | ---: | ---: |
 | 660 PC | 455 PC | 205 PC | 185 PC | 20 PC | 0 PC |
 
-**People** shows the 14 profiles. Reputation starts at zero. The worker
+**People** shows the 17 profiles. Reputation starts at zero. The worker
 compares stored totals to reputation events. Dion earns 5 points at settlement.
 Jo earns 8 and Sam earns 6. Mira earns 4 for deciding the appeals and Inez
 earns 2 for winning hers. Open Mira’s profile after both cases settle for
@@ -150,7 +163,7 @@ recovers missed events on return. Individual answers and voting credentials
 stay off this stream. After closing, the worker compares each poll's tally
 and acceptance history with the submitted votes and checks the published
 comments against their authors and text. Each review position must agree
-with the question’s treasury ledger and all 40 actions must complete.
+with the question’s treasury ledger and all 44 actions must complete.
 All three results appear together
 after the checks and cleanup succeed. The demo operator can still read votes.
 Fictional public participation leaves the visibility rules for real users

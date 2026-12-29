@@ -46,6 +46,9 @@ export type CivicEvent = {
   /** Server timestamps (ms) only on the first ruling and settlement respectively. */
   appealClosesAt?: number;
   settledAt?: number;
+  /** Server deadlines and actual assignment times for reserve hearings (ms). */
+  escalatesAt?: number;
+  escalatedAt?: number;
   /** Announced once at the first successful funding check. */
   directory?: WalletDirectory;
   /** Selection, disclosure or ruling artifact for the corresponding appeal step. */

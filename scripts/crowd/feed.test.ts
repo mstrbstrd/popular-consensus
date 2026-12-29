@@ -44,8 +44,14 @@ test("verification requires the stored discussion to match every published comme
 test("the cast is distinct from voters and each moderation step has a qualified actor", () => {
   const people = Array.from({ length: 300 }, (_, index) => memberName(index));
   assert.equal(new Set([...people, ...cast.map(p => p.name)]).size, 300 + cast.length);
-  assert.equal(new Set(schedule.map(s => s.event.actor)).size, cast.length);
-  assert.equal(schedule.length, 40);
+  const participants = new Set(schedule.map(s => s.event.actor));
+  for (const group of reviewGroups) {
+    const roster = [...group.primaryJurors, ...group.reserveJurors];
+    assert.equal(new Set(roster).size, roster.length);
+    for (const account of roster) participants.add(account);
+  }
+  assert.equal(participants.size, cast.length);
+  assert.equal(schedule.length, 44);
   const next = cases.map(() => 0);
   for (const [index, { caseId, step, event }] of schedule.entries()) {
     assert.equal(event.at, index);
@@ -61,9 +67,17 @@ test("the cast is distinct from voters and each moderation step has a qualified 
         assert.notEqual(event.actor, spec.steps.find(s => s.op === "Decline")?.actor);
       }
     }
-    if (["Sustained", "Rejected", "Open", "Settle", "SelectJuror"].includes(event.op)) assert.equal(event.actor, group.owner);
-    if (["ClearConflict", "Upheld", "Overturned"].includes(event.op)) {
-      assert.equal(event.actor, group.appealJuror);
+    if (["Sustained", "Rejected", "Open", "Settle", "SelectJuror", "Escalate"].includes(event.op)) assert.equal(event.actor, group.owner);
+    const previous = spec.steps.slice(0, step);
+    const withdrawals = previous.filter(s => s.op === "WithdrawJuror").map(s => s.actor);
+    if (event.op === "SelectJuror") assert.equal(event.juror, group.primaryJurors[withdrawals.length]);
+    if (event.op === "Escalate") {
+      assert.deepEqual(withdrawals, group.primaryJurors);
+      assert.equal(event.juror, group.reserveJurors[0]);
+    }
+    if (["WithdrawJuror", "ClearConflict", "Upheld", "Overturned"].includes(event.op)) {
+      assert.equal(event.actor, previous.reverse().find(s => s.juror !== undefined)?.juror);
+      assert.ok(!withdrawals.includes(event.actor));
       for (const party of spec.steps.filter(s => ["Submit", "Challenge", "Sustained", "BondedAppeal"].includes(s.op))) {
         assert.notEqual(event.actor, party.actor);
       }
@@ -135,15 +149,17 @@ test("all notices agree with the disposable API, original transfer receipts and 
       assert.ok(checked);
       assert.deepEqual({ ...event, wallet: { ...event.wallet, block: 0, tx: !!event.wallet.tx },
         directory: !!event.directory, evidence: !!event.evidence, ts: 0,
+        escalatesAt: !!event.escalatesAt, escalatedAt: !!event.escalatedAt,
         appealClosesAt: !!event.appealClosesAt, settledAt: !!event.settledAt },
       { ...wanted, wallet: { ...wanted.wallet, block: 0, tx: !!wanted.wallet.tx },
         directory: !!wanted.directory, evidence: !!wanted.evidence, ts: 0,
+        escalatesAt: !!wanted.escalatesAt, escalatedAt: !!wanted.escalatedAt,
         appealClosesAt: !!wanted.appealClosesAt, settledAt: !!wanted.settledAt });
       sent.push({ ...event, ts: Date.now() });
     });
     assert.equal(sent.length, expected.length);
-    assert.equal(sent.filter(e => e.wallet.tx).length, 22);
-    assert.equal(sent.filter(e => e.evidence).length, 6);
+    assert.equal(sent.filter(e => e.wallet.tx).length, 25);
+    assert.equal(sent.filter(e => e.evidence).length, 10);
     assert.equal(report().unexpected, 0);
   });
 });

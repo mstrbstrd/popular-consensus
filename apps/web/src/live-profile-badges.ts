@@ -7,11 +7,12 @@ import type { CivicEvent } from "./feed-types";
 export function liveProfileBadges(events: CivicEvent[], account: number) {
   if (!events.length) return [];
   const evidence: ProfileEvidence[] = [];
-  for (const { name, owner, moderators, appealJuror } of reviewGroups) {
+  for (const { name, owner, moderators, primaryJurors, reserveJurors } of reviewGroups) {
     const group = { id: name, name };
     if (owner === account) evidence.push({ kind: "Admin", group });
     if (moderators.includes(account)) evidence.push({ kind: "Moderator", group });
-    if (appealJuror === account) evidence.push({ kind: "AppealJuror", group });
+    if (primaryJurors.includes(account)) evidence.push({ kind: "AppealJuror", group });
+    if (reserveJurors.includes(account)) evidence.push({ kind: "ReserveJuror", group });
   }
   const jurors = new Map<number, number>();
   for (const { caseId, step, bonds, ts, settledAt } of events) {

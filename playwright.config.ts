@@ -31,7 +31,7 @@ export default defineConfig({
       env: {
         DATABASE_URL: database.href, PORT: "4001", HOST: "127.0.0.1", ARTIFACT_DIR: process.cwd() + "/data/e2e-artifacts",
         // Exercise both sides of the real deadline in the isolated browser suite.
-        PC_CROWD_SANDBOX: "true", PC_BOND_APPEAL_WINDOW_SECONDS: "3"
+        PC_CROWD_SANDBOX: "true", PC_BOND_APPEAL_WINDOW_SECONDS: "3", PC_RESERVE_ESCALATION_SECONDS: "4"
       },
       url: "http://127.0.0.1:4001/health",
       reuseExistingServer: false,

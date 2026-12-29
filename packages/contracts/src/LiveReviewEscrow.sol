@@ -28,29 +28,94 @@ contract LiveReviewEscrow {
         bool sustained;
     }
 
+    // Each appeal advances through the preappointed rosters independently.
+    // Both rosters are fixed before any question can be submitted.
+    struct Hearing {
+        uint256 index;
+        uint64 escalationAt;
+        bool escalated;
+    }
+
     uint256 public constant PROPOSAL = 100 ether;
     uint256 public constant CHALLENGE = 50 ether;
     uint256 public constant APPEAL = 5 ether;
     uint256 public constant FEE = 5 ether;
     uint256 public constant APPEAL_WINDOW = 15 seconds;
+    uint256 public constant RESERVE_DELAY = 8 seconds;
 
     PCToken public immutable token;
     address public immutable treasury;
     address public immutable curator;
-    address public immutable appealJuror;
+    address[] public primaryJurors;
+    address[] public reserveJurors;
+    mapping(address => bool) private onRoster;
     mapping(bytes32 => Question) public questions;
+    mapping(bytes32 => Hearing) public hearings;
     uint256 public held;
 
     event StageChanged(bytes32 indexed question, address indexed actor, Stage stage, uint256 held);
+    event JurorWithdrew(bytes32 indexed question, address indexed juror, uint64 escalationAt);
+    event ReserveAssigned(bytes32 indexed question, address indexed juror);
 
-    constructor(PCToken token_, address treasury_, address curator_, address appealJuror_) {
+    constructor(
+        PCToken token_,
+        address treasury_,
+        address curator_,
+        address[] memory primaries,
+        address[] memory reserves
+    ) {
         require(address(token_).code.length > 0 && token_.decimals() == 18, "Review: token");
-        require(treasury_ != address(0) && curator_ != address(0) && appealJuror_ != address(0), "Review: role");
-        require(treasury_ != curator_ && treasury_ != appealJuror_ && curator_ != appealJuror_, "Review: conflict");
+        require(treasury_ != address(0) && curator_ != address(0) && primaries.length > 0, "Review: role");
+        require(treasury_ != curator_, "Review: conflict");
         token = token_;
         treasury = treasury_;
         curator = curator_;
-        appealJuror = appealJuror_;
+        _appoint(primaryJurors, primaries);
+        _appoint(reserveJurors, reserves);
+    }
+
+    function _appoint(address[] storage roster, address[] memory members) private {
+        for (uint256 i; i < members.length; ++i) {
+            address juror = members[i];
+            require(juror != address(0), "Review: role");
+            require(juror != curator && juror != treasury && !onRoster[juror], "Review: conflict");
+            onRoster[juror] = true;
+            roster.push(juror);
+        }
+    }
+
+    function assignedJuror(bytes32 question) public view returns (address) {
+        if (questions[question].stage != Stage.Appealed) return address(0);
+        Hearing storage h = hearings[question];
+        address[] storage roster = h.escalated ? reserveJurors : primaryJurors;
+        return h.index < roster.length ? roster[h.index] : address(0);
+    }
+
+    /// A juror can recuse only themself from their current case. The delay
+    /// starts once, when the last primary withdraws. No funds move.
+    function withdrawJuror(bytes32 question) external {
+        require(msg.sender == assignedJuror(question), "Review: appeal juror");
+        Hearing storage h = hearings[question];
+        ++h.index;
+        if (!h.escalated && h.index == primaryJurors.length) {
+            h.escalationAt = uint64(block.timestamp + RESERVE_DELAY);
+        }
+        emit JurorWithdrew(question, msg.sender, h.escalationAt);
+        emit StageChanged(question, msg.sender, Stage.Appealed, held);
+    }
+
+    /// The curator can trigger the scheduled handoff but cannot select
+    /// another reviewer or resolve the appeal on behalf of the reserve.
+    function escalate(bytes32 question) external {
+        require(msg.sender == curator, "Review: curator");
+        require(questions[question].stage == Stage.Appealed, "Review: stage");
+        Hearing storage h = hearings[question];
+        require(!h.escalated && h.index == primaryJurors.length && reserveJurors.length > 0, "Review: roster");
+        require(block.timestamp >= h.escalationAt, "Review: wait");
+        h.escalated = true;
+        h.index = 0;
+        emit ReserveAssigned(question, reserveJurors[0]);
+        emit StageChanged(question, msg.sender, Stage.Appealed, held);
     }
 
     function propose(bytes32 question) external {
@@ -102,9 +167,9 @@ contract LiveReviewEscrow {
     }
 
     function _decideAppeal(bytes32 question, Stage outcome) private {
-        require(msg.sender == appealJuror, "Review: appeal juror");
         Question storage q = questions[question];
         require(q.stage == Stage.Appealed, "Review: stage");
+        require(msg.sender == assignedJuror(question), "Review: appeal juror");
         q.stage = outcome;
         if (outcome == Stage.Overturned) q.sustained = !q.sustained;
         emit StageChanged(question, msg.sender, q.stage, held);
@@ -144,7 +209,7 @@ contract LiveReviewEscrow {
     }
 
     function _post(uint256 amount) private {
-        require(msg.sender != curator && msg.sender != appealJuror && msg.sender != treasury, "Review: conflict");
+        require(msg.sender != curator && !onRoster[msg.sender] && msg.sender != treasury, "Review: conflict");
         held += amount;
         require(token.transferFrom(msg.sender, address(this), amount), "Review: deposit");
     }

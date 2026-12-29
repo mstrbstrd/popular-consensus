@@ -159,7 +159,7 @@ export function FeedControls({ demo }: { demo: Demo }) {
         </div>
         <p>Fictional accounts and funded test wallets on a local chain. Ballot choices stay off the feed.</p>
       </> :
-        <p>{enabled ? "Watch 300 neighbours vote, follow appeal deadlines and see who earns badges in a two-minute simulation." :
+        <p>{enabled ? "Watch 300 neighbours vote. About a minute in, follow the water station appeal as both jurors withdraw." :
           visible && enabled === false ? "Start the local demo to watch simulated people vote and comment here." :
           "Ask something silly or weigh in on a local issue. Use made-up details in this demo."}</p>}
       {error && <p className="feed-sim-alert" role="alert">Updates interrupted. Reconnecting to the local feed…</p>}

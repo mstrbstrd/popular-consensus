@@ -747,6 +747,7 @@ export const ChallengeAppealSchema = z
     appealedRuling: ChallengeRulingSchema,
     appealHash: z.string(),
     appeal: z.string().optional(),
+    escalationAt: z.union([z.string().datetime(), z.date()]).nullable().optional(),
     status: ChallengeAppealStatusSchema,
     resolutionHash: z.string().nullable(),
     resolution: z.string().nullable().optional(),

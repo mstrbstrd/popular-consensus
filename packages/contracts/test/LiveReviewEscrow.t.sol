@@ -18,6 +18,9 @@ contract LiveReviewEscrowTest {
     address constant CURATOR = address(0x1003);
     address constant JUROR = address(0x1004);
     address constant TREASURY = address(0x1005);
+    address constant SECOND_JUROR = address(0x1100);
+    address constant RESERVE = address(0x1101);
+    address constant SECOND_RESERVE = address(0x1102);
     bytes32 constant Q = keccak256("water");
     bytes32 constant SECOND = keccak256("bench");
     PCToken token;
@@ -25,9 +28,19 @@ contract LiveReviewEscrowTest {
 
     event StageChanged(bytes32 indexed question, address indexed actor, LiveReviewEscrow.Stage stage, uint256 held);
 
+    event JurorWithdrew(bytes32 indexed question, address indexed juror, uint64 escalationAt);
+    event ReserveAssigned(bytes32 indexed question, address indexed juror);
+
+    function _pair(address first, address second) private pure returns (address[] memory roster) {
+        roster = new address[](2);
+        roster[0] = first;
+        roster[1] = second;
+    }
+
     function setUp() public {
         token = new PCToken(1_000 ether);
-        escrow = new LiveReviewEscrow(token, TREASURY, CURATOR, JUROR);
+        escrow =
+            new LiveReviewEscrow(token, TREASURY, CURATOR, _pair(JUROR, SECOND_JUROR), _pair(RESERVE, SECOND_RESERVE));
         token.transfer(AUTHOR, 200 ether);
         token.transfer(CHALLENGER, 200 ether);
     }
@@ -86,14 +99,25 @@ contract LiveReviewEscrowTest {
     }
 
     function testDeploymentRequiresDistinctRoles() public {
+        address[] memory primaries = _pair(JUROR, SECOND_JUROR);
+        address[] memory reserves = _pair(RESERVE, SECOND_RESERVE);
+        address[] memory empty = new address[](0);
         VM.expectRevert("Review: conflict");
-        new LiveReviewEscrow(token, TREASURY, CURATOR, CURATOR);
+        new LiveReviewEscrow(token, TREASURY, CURATOR, _pair(CURATOR, JUROR), reserves);
         VM.expectRevert("Review: conflict");
-        new LiveReviewEscrow(token, TREASURY, TREASURY, JUROR);
+        new LiveReviewEscrow(token, TREASURY, TREASURY, primaries, reserves);
+        VM.expectRevert("Review: conflict");
+        new LiveReviewEscrow(token, TREASURY, CURATOR, primaries, _pair(RESERVE, SECOND_JUROR));
+        VM.expectRevert("Review: conflict");
+        new LiveReviewEscrow(token, TREASURY, CURATOR, _pair(JUROR, JUROR), reserves);
+        VM.expectRevert("Review: conflict");
+        new LiveReviewEscrow(token, TREASURY, CURATOR, primaries, _pair(RESERVE, TREASURY));
         VM.expectRevert("Review: role");
-        new LiveReviewEscrow(token, TREASURY, CURATOR, address(0));
+        new LiveReviewEscrow(token, TREASURY, CURATOR, empty, reserves);
+        VM.expectRevert("Review: role");
+        new LiveReviewEscrow(token, TREASURY, CURATOR, primaries, _pair(RESERVE, address(0)));
         VM.expectRevert("Review: token");
-        new LiveReviewEscrow(PCToken(address(0)), TREASURY, CURATOR, JUROR);
+        new LiveReviewEscrow(PCToken(address(0)), TREASURY, CURATOR, primaries, empty);
     }
 
     function testPostingNeedsAuthorizationAndFunds() public {
@@ -144,7 +168,7 @@ contract LiveReviewEscrowTest {
     }
 
     function testPartiesAndDecisionMakersCannotOverlap() public {
-        address[3] memory reserved = [CURATOR, JUROR, TREASURY];
+        address[6] memory reserved = [CURATOR, JUROR, SECOND_JUROR, RESERVE, SECOND_RESERVE, TREASURY];
         _propose();
         for (uint256 i; i < reserved.length; i++) {
             VM.expectRevert("Review: conflict");
@@ -359,9 +383,135 @@ contract LiveReviewEscrowTest {
         _check(LiveReviewEscrow.Stage.Appealed, 155 ether, 95 ether, 150 ether, 0);
     }
 
+    function _withdrawBoth() private returns (uint64 deadline) {
+        _sustain();
+        _appeal(AUTHOR);
+        require(escrow.assignedJuror(Q) == JUROR, "wrong initial juror");
+        VM.prank(JUROR);
+        escrow.withdrawJuror(Q);
+        require(escrow.assignedJuror(Q) == SECOND_JUROR, "wrong replacement juror");
+        VM.warp(block.timestamp + 2 seconds);
+        deadline = uint64(block.timestamp + 8 seconds);
+        VM.expectEmit(true, true, false, true, address(escrow));
+        emit JurorWithdrew(Q, SECOND_JUROR, deadline);
+        VM.prank(SECOND_JUROR);
+        escrow.withdrawJuror(Q);
+        require(escrow.assignedJuror(Q) == address(0), "reserve too soon");
+        _check(LiveReviewEscrow.Stage.Appealed, 155 ether, 95 ether, 150 ether, 0);
+    }
+
+    function testPrimaryCanWithdrawOnlySelfAndAnotherPrimaryCanStillRule() public {
+        _sustain();
+        _appeal(AUTHOR);
+        address[4] memory other = [CURATOR, AUTHOR, SECOND_JUROR, RESERVE];
+        for (uint256 i; i < other.length; ++i) {
+            VM.expectRevert("Review: appeal juror");
+            VM.prank(other[i]);
+            escrow.withdrawJuror(Q);
+        }
+        VM.prank(JUROR);
+        escrow.withdrawJuror(Q);
+        (, uint64 escalationAt,) = escrow.hearings(Q);
+        require(escalationAt == 0, "primary still eligible");
+        VM.warp(_deadline() + 1 days);
+        VM.expectRevert("Review: roster");
+        VM.prank(CURATOR);
+        escrow.escalate(Q);
+        VM.expectRevert("Review: appeal juror");
+        VM.prank(JUROR);
+        escrow.withdrawJuror(Q);
+        VM.expectRevert("Review: appeal juror");
+        VM.prank(JUROR);
+        escrow.uphold(Q);
+        VM.prank(SECOND_JUROR);
+        escrow.uphold(Q);
+        escrow.settle(Q);
+        _check(LiveReviewEscrow.Stage.Settled, 0, 95 ether, 295 ether, 10 ether);
+    }
+
+    function testEscalationWaitsFromLastWithdrawalAndRejectsSubstitutions() public {
+        uint64 deadline = _withdrawBoth();
+        uint64 appealDeadline = _deadline();
+        VM.warp(deadline - 1);
+        VM.expectRevert("Review: wait");
+        VM.prank(CURATOR);
+        escrow.escalate(Q);
+        VM.warp(deadline);
+        VM.expectRevert("Review: appeal juror");
+        VM.prank(RESERVE);
+        escrow.uphold(Q);
+        VM.expectRevert("Review: curator");
+        VM.prank(RESERVE);
+        escrow.escalate(Q);
+        VM.expectEmit(true, true, false, true, address(escrow));
+        emit ReserveAssigned(Q, RESERVE);
+        VM.prank(CURATOR);
+        escrow.escalate(Q);
+        require(escrow.assignedJuror(Q) == RESERVE && _deadline() == appealDeadline, "wrong reserve or deadline");
+        VM.expectRevert("Review: roster");
+        VM.prank(CURATOR);
+        escrow.escalate(Q);
+        address[4] memory excluded = [JUROR, SECOND_JUROR, CURATOR, SECOND_RESERVE];
+        for (uint256 i; i < excluded.length; ++i) {
+            VM.expectRevert("Review: appeal juror");
+            VM.prank(excluded[i]);
+            escrow.uphold(Q);
+        }
+        VM.prank(RESERVE);
+        escrow.uphold(Q);
+        VM.expectRevert("Review: window open");
+        escrow.settle(Q);
+        VM.warp(appealDeadline);
+        escrow.settle(Q);
+        _check(LiveReviewEscrow.Stage.Settled, 0, 95 ether, 295 ether, 10 ether);
+    }
+
+    function testOverdueAppealStaysLockedThroughReserveRecusalAndOverturn() public {
+        _withdrawBoth();
+        VM.warp(_deadline() + 1 days);
+        VM.expectRevert("Review: stage");
+        escrow.settle(Q);
+        VM.prank(CURATOR);
+        escrow.escalate(Q);
+        VM.prank(RESERVE);
+        escrow.withdrawJuror(Q);
+        require(escrow.assignedJuror(Q) == SECOND_RESERVE, "reserve order");
+        VM.expectRevert("Review: appeal juror");
+        VM.prank(RESERVE);
+        escrow.overturn(Q);
+        VM.expectRevert("Review: stage");
+        escrow.settle(Q);
+        _check(LiveReviewEscrow.Stage.Appealed, 155 ether, 95 ether, 150 ether, 0);
+        VM.prank(SECOND_RESERVE);
+        escrow.overturn(Q);
+        escrow.settle(Q);
+        VM.prank(CURATOR);
+        escrow.open(Q);
+        _check(LiveReviewEscrow.Stage.Open, 0, 245 ether, 150 ether, 5 ether);
+    }
+
+    function testExhaustedReservesCannotRestartTheRosterOrReleaseFunds() public {
+        _withdrawBoth();
+        VM.warp(_deadline());
+        VM.prank(CURATOR);
+        escrow.escalate(Q);
+        VM.prank(RESERVE);
+        escrow.withdrawJuror(Q);
+        VM.prank(SECOND_RESERVE);
+        escrow.withdrawJuror(Q);
+        require(escrow.assignedJuror(Q) == address(0), "unexpected fallback");
+        VM.expectRevert("Review: roster");
+        VM.prank(CURATOR);
+        escrow.escalate(Q);
+        VM.expectRevert("Review: stage");
+        escrow.settle(Q);
+        _check(LiveReviewEscrow.Stage.Appealed, 155 ether, 95 ether, 150 ether, 0);
+    }
+
     function testOtherGroupCuratorHasNoAuthority() public {
         address otherCurator = address(0x1006);
-        LiveReviewEscrow other = new LiveReviewEscrow(token, TREASURY, otherCurator, JUROR);
+        LiveReviewEscrow other =
+            new LiveReviewEscrow(token, TREASURY, otherCurator, _pair(JUROR, SECOND_JUROR), new address[](0));
         _propose();
         VM.expectRevert("Review: curator");
         VM.prank(otherCurator);

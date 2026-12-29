@@ -12,7 +12,7 @@ type Change =
   | { action: "Appeal" | "Uphold" | "Reopen"; reason: string }
   | { action: "Decline" | "Suggest"; reason: string; code: NonNullable<Submission["code"]>; destinationId?: string }
   | { enabled: boolean; rule: string }
-  | { userId: string; grant: boolean; position: "moderator" | "appealJuror" };
+  | { userId: string; grant: boolean; position: "moderator" | "appealJuror" | "reserveJuror" };
 type Write = (id: string, change: Change) => Promise<void>;
 
 const storageKey = "pc.question-review.practice.1";
@@ -126,13 +126,51 @@ function path(id: string, change: Change) {
   }
   const group = "/communities/" + encodeURIComponent(id);
   if ("enabled" in change) return group + "/question-review";
-  return group + (change.position === "appealJuror" ? "/appeal-jurors" : "/question-moderators");
+  return group + (change.position === "moderator" ? "/question-moderators" : "/appeal-jurors");
+}
+
+function AppealRoster({ group, write }: { group: ReviewGroup; write: Write }) {
+  const candidates = group.members.filter(member => typeof member.appealJuror === "boolean");
+  if (!candidates.length && group.members.length) return null;
+  const primary = candidates.filter(m => m.appealJuror && m.appealJurorRole !== "Reserve").length;
+  const reserves = candidates.filter(m => m.appealJurorRole === "Reserve").length;
+  return <section className="qr-jurors" aria-label="Standing appeal jurors">
+    <h3>Standing appeal jurors</h3>
+    <p>Appoint primary and reserve jurors before a challenge starts. The earliest eligible appointee on the primary roster hears the appeal. The parties and the first reviewer cannot decide it.</p>
+    <p>If all eligible primary jurors withdraw, the reserve jury can take over after the escalation deadline. Each juror must confirm they have no conflict. Funds stay in escrow until the appeal is decided and the filing window closes.</p>
+    {!candidates.length ? <p>Invite a direct member to make an appointment.</p> : <>
+      <div className="qr-roster">
+        <span>{primary} primary</span>
+        <span>{reserves} reserve</span>
+      </div>
+      <p>Each member can hold one jury role per group. Removing a juror ends their pending assignments.</p>
+      {candidates.map(member => {
+        const reserve = member.appealJurorRole === "Reserve";
+        const change = (position: "appealJuror" | "reserveJuror") =>
+          void write(group.id, { userId: member.id, grant: !member.appealJuror, position });
+        return <div key={member.id} className="qr-member">
+          <b>{member.displayName}{member.appealJuror && <span>{reserve ? "Reserve" : "Primary"}</span>}</b>
+          <div className="qr-appointments">
+            {member.appealJuror ? <button type="button"
+              aria-label={(reserve ? "Remove reserve " : "Remove primary ") + member.displayName}
+              onClick={() => change(reserve ? "reserveJuror" : "appealJuror")}>
+              {reserve ? "Remove reserve" : "Remove primary"}
+            </button> : <>
+              <button type="button" aria-label={"Appoint primary " + member.displayName}
+                onClick={() => change("appealJuror")}>Appoint primary</button>
+              {member.appealJurorRole === null && <button type="button" aria-label={"Appoint reserve " + member.displayName}
+                onClick={() => change("reserveJuror")}>Appoint reserve</button>}
+            </>}
+          </div>
+        </div>;
+      })}
+    </>}
+  </section>;
 }
 
 function Settings({ group, write, practice }: { group: ReviewGroup; write: Write; practice: boolean }) {
   const [enabled, setEnabled] = useState(group.enabled);
   const [rule, setRule] = useState(group.rule);
-  const candidates = group.members.filter(member => typeof member.appealJuror === "boolean");
   return (
     <details className="qr-settings">
       <summary><Settings2 size={17} /> Group settings</summary>
@@ -158,21 +196,7 @@ function Settings({ group, write, practice }: { group: ReviewGroup; write: Write
           </button>
         </div>
       ))}
-      {!practice && (candidates.length > 0 || !group.members.length) && <section className="qr-jurors" aria-label="Standing appeal jurors">
-        <h3>Standing appeal jurors</h3>
-        <p>Appoint members before a challenge starts. Its bonded appeal goes to the earliest eligible appointee. The original juror and the parties cannot decide it. The new juror must confirm they have no conflict.</p>
-        <p>This role grants no question moderation powers. Removing a juror ends their pending assignments.</p>
-        {!candidates.length && <p>Invite a direct member to make an appointment.</p>}
-        {candidates.map(member => (
-          <div key={member.id} className="qr-member">
-            <b>{member.displayName}</b>
-            <button type="button" aria-label={(member.appealJuror ? "Remove juror " : "Appoint juror ") + member.displayName}
-              onClick={() => void write(group.id, { userId: member.id, grant: !member.appealJuror, position: "appealJuror" })}>
-              {member.appealJuror ? "Remove juror" : "Appoint juror"}
-            </button>
-          </div>
-        ))}
-      </section>}
+      {!practice && <AppealRoster group={group} write={write} />}
     </details>
   );
 }
@@ -401,7 +425,8 @@ export function Moderation({ practice, initialSection }: { practice: boolean; in
     try {
       if (practice) setPractice(rehearse(board, id, change, role));
       else {
-        const payload = "userId" in change ? { actor, userId: change.userId, grant: change.grant } :
+        const payload = "userId" in change ? { actor, userId: change.userId, grant: change.grant,
+          ...(change.position === "reserveJuror" && { role: "Reserve" }) } :
           "action" in change && change.action === "Appeal" ? { actor, reason: change.reason } : { actor, ...change };
         await request(path(id, change), payload);
         if (token !== revision.current) return;
@@ -411,6 +436,7 @@ export function Moderation({ practice, initialSection }: { practice: boolean; in
       }
       setNotice("action" in change ? feedback[change.action] :
         "enabled" in change ? "Group settings saved." : change.position === "moderator" ? "Question moderators updated." :
+        change.position === "reserveJuror" ? (change.grant ? "Reserve juror appointed for future challenges." : "Reserve juror removed.") :
         change.grant ? "Appeal juror appointed for future challenges." : "Appeal juror removed.");
     } catch (e) {
       if (token !== revision.current) return;

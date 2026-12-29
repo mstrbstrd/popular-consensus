@@ -122,11 +122,14 @@ test("owners can set a rule and manage question moderators in one group", async 
   await expect(question(page)).toHaveCount(0);
 });
 
-test("a group owner can appoint and revoke standing appeal jurors separately from question moderators", async ({ page, baseURL }) => {
+test("a group owner can appoint and revoke primary and reserve jurors separately from question moderators", async ({ page, baseURL }) => {
   await page.setViewportSize({ width: 360, height: 820 });
-  const member = { id: "mira", displayName: "Mira Chen", moderator: false, appealJuror: false };
+  const member: ReviewBoard["groups"][number]["members"][number] = {
+    id: "mira", displayName: "Mira Chen", moderator: false, appealJuror: false, appealJurorRole: null
+  };
+  const reserve = { ...member, id: "nia", displayName: "Nia Ford" };
   const board: ReviewBoard = {
-    groups: [{ id: "club", name: "Reading Club", role: "Owner", enabled: true, rule: "Books", members: [member] }],
+    groups: [{ id: "club", name: "Reading Club", role: "Owner", enabled: true, rule: "Books", members: [member, reserve] }],
     submissions: [], destinations: []
   };
   const headers = {
@@ -144,8 +147,10 @@ test("a group owner can appoint and revoke standing appeal jurors separately fro
     const payload = request.postDataJSON();
     writes.push([resource, payload]);
     const field = resource === "appeal-jurors" ? "appealJuror" : "moderator";
-    member[field] = payload.grant;
-    return route.fulfill({ headers, json: { userId: member.id, [field]: payload.grant } });
+    const target = board.groups[0].members.find(row => row.id === payload.userId)!;
+    target[field] = payload.grant;
+    if (field === "appealJuror") target.appealJurorRole = payload.grant ? payload.role ?? "Primary" : null;
+    return route.fulfill({ headers, json: { userId: target.id, [field]: payload.grant } });
   });
   await page.goto("/moderation?group=club");
   await page.getByText("Group settings", { exact: true }).click();
@@ -153,18 +158,33 @@ test("a group owner can appoint and revoke standing appeal jurors separately fro
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await expect(jurors).toContainText("earliest eligible appointee");
   await expect(jurors).toContainText("no conflict");
-  await button("Appoint juror Mira Chen").click();
+  await expect(jurors).toContainText("after the escalation deadline");
+  await button("Appoint primary Mira Chen").click();
   await expect(page.getByRole("status")).toContainText("appointed for future challenges");
-  await expect(button("Remove juror Mira Chen")).toBeVisible();
+  await expect(button("Remove primary Mira Chen")).toBeVisible();
+  await expect(button("Appoint reserve Mira Chen")).toHaveCount(0);
+  await button("Appoint reserve Nia Ford").click();
+  await expect(page.getByRole("status")).toContainText("Reserve juror appointed for future challenges");
+  await expect(button("Remove reserve Nia Ford")).toBeVisible();
+  await expect(button("Appoint primary Nia Ford")).toHaveCount(0);
+  await expect(jurors).toContainText("1 primary");
+  await expect(jurors).toContainText("1 reserve");
+  expect(await jurors.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await button("Appoint Mira Chen").click();
   await expect(button("Remove Mira Chen")).toBeVisible();
-  await button("Remove juror Mira Chen").click();
-  await expect(button("Appoint juror Mira Chen")).toBeVisible();
+  await button("Remove primary Mira Chen").click();
+  await expect(button("Appoint primary Mira Chen")).toBeVisible();
+  await expect(button("Remove reserve Nia Ford")).toBeVisible();
+  await button("Remove reserve Nia Ford").click();
+  await expect(button("Appoint reserve Nia Ford")).toBeVisible();
+  await expect(jurors).toContainText("0 reserve");
   await expect(button("Remove Mira Chen")).toBeVisible();
   expect(writes).toEqual([
     ["appeal-jurors", { actor: "owner", userId: "mira", grant: true }],
+    ["appeal-jurors", { actor: "owner", userId: "nia", grant: true, role: "Reserve" }],
     ["question-moderators", { actor: "owner", userId: "mira", grant: true }],
-    ["appeal-jurors", { actor: "owner", userId: "mira", grant: false }]
+    ["appeal-jurors", { actor: "owner", userId: "mira", grant: false }],
+    ["appeal-jurors", { actor: "owner", userId: "nia", grant: false, role: "Reserve" }]
   ]);
   expect(await jurors.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   expect(await page.evaluate(() => JSON.stringify(sessionStorage))).not.toContain(member.displayName);

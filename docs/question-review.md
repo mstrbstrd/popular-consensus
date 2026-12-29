@@ -67,26 +67,49 @@ of later edits before a real pilot.
 
 ## Standing appeal jurors
 
-In a signed-in group’s **Group settings**, owners can appoint active
-direct members under **Standing appeal jurors**. Appoint more than one
-so a second person can take over after a recusal. This role grants no
-editorial powers. The browser’s practice queue covers free editorial
-appeals. For a demonstration of the bonded flow, use the
-[live feed](resilience.md#live-votes-and-comments) and choose **Appeals**.
+Open **Question review → Group settings → Standing appeal jurors** as
+the group owner. Choose **Appoint primary** or **Appoint reserve** for
+each eligible direct member. Each member can hold one jury role per
+group. A member can serve in a different role in another group. This
+appointment alone grants no editorial powers. The browser's practice
+queue covers free editorial appeals. To see a bonded appeal play out,
+open [the live feed](resilience.md#live-votes-and-comments) and select
+**Appeals**.
 
-For a question or result challenge, the API requires a standing appointment
-that predates the challenge. It excludes the first juror, parties and
-anyone who declared a conflict. A curator can request only the earliest
-eligible appointment, with a user ID tie break. The assigned juror must
-disclose conflicts before ruling. The server checks eligibility again when
-the juror records the appeal decision. Revoking an appointment withdraws its pending assignments.
+The group sets both lists before the challenge. For each question or
+result appeal, the API excludes the first juror, the parties, anyone who
+already withdrew and anyone who joined the roster too late. It checks
+direct active membership, then takes the earliest eligible appointment
+with a user ID tie break. One juror hears each appeal. The group curator
+can forward the case only to that person.
 
-If no eligible juror exists, a new bonded filing fails with HTTP 409
-before the API takes the bond. Later appointments cannot hear earlier
-challenges. Existing appeals without a qualifying reviewer stay on hold,
-including cases where the last eligible appointee withdraws. A fallback
-or migration policy remains open. The local demonstration does not
-establish separate real-world control of these identities.
+1. Filing requires an eligible primary juror. A missing primary stops
+   the filing before the API charges an appeal bond.
+2. An assigned juror declares conflicts before ruling. Declaring a
+   conflict withdraws them from the case while preserving their role
+   for other cases. Removing an appointment ends pending assignments.
+3. As long as another eligible primary remains, that person is next.
+   When the last eligible primary withdraws, the API records a single
+   escalation deadline for that appeal. It uses the challenge interval
+   frozen at the first ruling, one hour by default. The live simulation
+   uses eight seconds. Later changes cannot restart the clock.
+4. At or after that deadline the curator can request the first eligible
+   reserve through the same juror-selection endpoint. The reserve must
+   complete the same conflict check. If that person withdraws, the next
+   eligible reserve can take over without a new wait. The original appeal
+   and all deposits remain in place throughout.
+5. Only a verdict and the end of the original filing window allow
+   settlement. If the reserve list is empty or exhausted, the dispute
+   stays open and the funds stay locked. Neither a late appointment nor
+   the passage of time authorizes a payout. Cases already missing a jury
+   before this upgrade still need a separate recovery policy.
+
+For API clients, the `role` field on
+`POST /communities/:id/appeal-jurors` accepts `Primary` or `Reserve`.
+Omitting it preserves the original primary behavior. Pass the matching
+role when revoking an appointment. The disclosure response includes
+`escalationAt` once the last primary steps aside. The later selection
+record links the earlier withdrawals and conflict disclosures.
 
 The launcher uses a development API that supports fictional accounts without
 credentials. Use fictional data. Registered accounts need a valid session
@@ -132,7 +155,7 @@ settles only its own bond.
 
 Open a public profile, your account, or **People** in the live feed. The
 profile shows current appointments separately for each public group. A
-person can be an admin in one group and an appeal juror in another. Role
+person can be a primary juror in one group and a reserve juror in another. Role
 badges reflect direct active memberships. Revoking a role removes its badge.
 
 | Badge | Evidence |

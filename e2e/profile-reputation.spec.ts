@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { civicFixture } from "./fixtures/feed-fixture";
+import { cases } from "../apps/web/src/feed-cast";
 
 test("profiles show the member’s reputation separately from the viewer’s, without loading event history", async ({ page, baseURL }) => {
   const viewer = { id: "viewer", username: "kai", displayName: "Kai Lee", reputation: 0 };
@@ -53,7 +54,7 @@ test("people earn live badges at settlement and retain public group roles", asyn
   await page.setViewportSize({ width: 360, height: 820 });
   const startedAt = Date.now() - 120000;
   const all = civicFixture(startedAt);
-  let count = 35; // Both verdicts have arrived. Neither appeal has settled.
+  let count = all.findIndex(e => e.caseId === 4 && cases[e.caseId].steps[e.step].op === "Settle");
   await page.route("**/api/simulations/feed*", async route => {
     const query = new URL(route.request().url()).searchParams;
     const civicOffset = query.get("id") === "badges" ? Number(query.get("civicFrom")) : 0;
@@ -79,11 +80,19 @@ test("people earn live badges at settlement and retain public group roles", asyn
   await person(/All people/);
   await person(/Mira Chen/);
   await expect(badges).toContainText("Jury service");
-  await expect(badges).toContainText("Park Council");
-  await expect(badges).toContainText("Festival Crew");
+  await expect(badges.locator(".pc-badge-card").filter({ hasText: "Park Council" })).toContainText("Reserve juror");
+  await expect(badges.locator(".pc-badge-card").filter({ hasText: "Festival Crew" })).toContainText("Appeal juror");
   count = all.length;
   await expect(badges).toContainText("Trusted reviewer");
   await expect(badges).not.toContainText("Jury service");
+  for (const [name, role] of [[/Theo Brooks/, "Appeal juror"], [/Leah Singh/, "Appeal juror"], [/Nia Ford/, "Reserve juror"]] as const) {
+    await person(/All people/);
+    await person(name);
+    await expect(badges).toContainText(role);
+    await expect(badges).toContainText("Park Council");
+    await expect(badges.locator('[data-badge="Achievement"]')).toHaveCount(0);
+    await expect(badges.locator('[data-badge="Conduct"]')).toHaveCount(0);
+  }
   await person(/All people/);
   await person(/Inez Cole/);
   await expect(badges).toContainText("Appeal won");

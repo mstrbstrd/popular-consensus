@@ -5,6 +5,16 @@ describe("community badge milestones", () => {
   const group = { id: "1", name: "Park Council" };
   const day = 86400000;
 
+  it("keeps reserve and primary appointments scoped to each group without awarding service", () => {
+    const other = { id: "2", name: "Festival Crew" };
+    expect(profileBadges([
+      { kind: "ReserveJuror", group }, { kind: "AppealJuror", group: other }
+    ], day)).toMatchObject([
+      { category: "Role", label: "Appeal juror", group: other },
+      { category: "Role", label: "Reserve juror", group }
+    ]);
+  });
+
   it("counts recent findings in their own group and ages each out at 90 days", () => {
     const finding = { kind: "Finding", group, reason: "UndisclosedSponsor", at: day } as const;
     const events = [finding, { ...finding, at: 2 * day }, { ...finding, group: { ...group, id: "2" } }];

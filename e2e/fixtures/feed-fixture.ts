@@ -30,8 +30,8 @@ export function civicFixture(startedAt = 0): CivicEvent[] {
     const bonds = positions[caseId];
     const [proposal, challenge, appeal] = bonds;
     const author = cases[caseId].steps[0].actor;
-    const settles = ["Publish", "Challenge", "Sustained", "Rejected", "Open", "Settle", "BondedAppeal", "Upheld", "Overturned"].includes(op);
-    const review = ["SelectJuror", "ClearConflict", "Upheld", "Overturned"].includes(op);
+    const settles = ["Publish", "Challenge", "Sustained", "Rejected", "Open", "Settle", "BondedAppeal", "WithdrawJuror", "Escalate", "Upheld", "Overturned"].includes(op);
+    const review = ["SelectJuror", "WithdrawJuror", "Escalate", "ClearConflict", "Upheld", "Overturned"].includes(op);
     switch (op) {
       case "Publish":
         bonds.push(bond("Proposal", author, 100));
@@ -94,6 +94,8 @@ export function civicFixture(startedAt = 0): CivicEvent[] {
       caseId, step, ts,
       ...((op === "Sustained" || op === "Rejected") && { appealClosesAt: ts + 15000 }),
       ...(op === "Settle" && { settledAt: ts }),
+      ...(op === "WithdrawJuror" && actor === 15 && { escalatesAt: ts + 8000 }),
+      ...(op === "Escalate" && { escalatedAt: ts }),
       bonds: bonds.map(b => ({ ...b })), reputation: [...reputation],
       wallet: {
         balances: [...balances], held, treasury, block,

@@ -39,6 +39,20 @@ describe.skipIf(process.env.RUN_DB_TESTS !== "true")("public profile badges", ()
     expect(await badges(resident)).toEqual([]);
   });
 
+  it("shows reserve appointments only while the public group role is active", async () => {
+    const appoint = (grant: boolean) => app.inject({ method: "POST", url: "/communities/" + group + "/appeal-jurors",
+      payload: { actor: owner, userId: resident, grant, role: "Reserve" } });
+    expect((await appoint(true)).statusCode).toBe(200);
+    expect(await badges(resident)).toMatchObject([
+      { category: "Role", label: "Reserve juror", group: { id: group, name: "Neighbourhood Square" } }
+    ]);
+    await prisma.community.update({ where: { id: group }, data: { visibility: "Private" } });
+    expect(await badges(resident)).toEqual([]);
+    await prisma.community.update({ where: { id: group }, data: { visibility: "Public" } });
+    expect((await appoint(false)).statusCode).toBe(200);
+    expect(await badges(resident)).toEqual([]);
+  });
+
   it("waits for settlement, excludes overturned findings and never reveals restricted outcomes", async () => {
     const id = "profile-test";
     const decision = new Date(Date.now() - 2000);

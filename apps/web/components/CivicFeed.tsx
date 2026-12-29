@@ -9,6 +9,7 @@ import "./civic-feed.css";
 import { BadgePreview, ProfileBadges } from "./ProfileBadges";
 import { liveProfileBadges } from "../src/live-profile-badges";
 import { Appeals, EscrowStatus, Receipt, Wallets } from "./FeedSettlement";
+import { JuryTimeline } from "./JuryTimeline";
 
 type Book = ReturnType<typeof ledger>;
 type Select = (index: number) => void;
@@ -80,7 +81,10 @@ function Reviews({ events, book, selected, choose, show, live, appeals }: {
   const group = step.group ?? item.group;
   const history = events.filter(e => e.caseId === current.caseId && e !== current).reverse();
   const fixed = selected !== null;
+  const recusal = events.find(e => cases[e.caseId].steps[e.step].op === "WithdrawJuror" &&
+    (!fixed || e.caseId === selected));
   return <>
+    {recusal && <JuryTimeline events={events} caseId={recusal.caseId} live={live} show={show} openAppeal={appeals} />}
     <div className="civic-picker">
       <select aria-label="Follow a question" value={selected ?? ""} onChange={e => choose(e.target.value === "" ? null : Number(e.target.value))}>
         <option value="">{live ? "Follow live reviews" : "Latest review"}</option>
@@ -98,7 +102,7 @@ function Reviews({ events, book, selected, choose, show, live, appeals }: {
       <Action key={step.at} event={current} events={events} show={show} />
     </div>
     <EscrowStatus events={events} caseId={current.caseId} live={live} />
-    {events.some(e => e.appealClosesAt) && <button type="button" className="civic-track" onClick={appeals}>
+    {!recusal && events.some(e => e.appealClosesAt) && <button type="button" className="civic-track" onClick={appeals}>
       <Scale size={15} /> Compare appeal windows and payouts
     </button>}
     {!fixed ? <button type="button" className="civic-track" onClick={() => choose(current.caseId)}>
@@ -226,7 +230,8 @@ export function CivicFeed({ events, status, focus }: {
         <div key={title}><dt>{title}</dt><dd>{value} <small>PC</small></dd></div>)}
     </dl>
     <div className="civic-content">
-      {tab === "Moderation" && <Reviews {...{ events, book, selected, choose, show, live }} appeals={() => setTab("Appeals")} />}
+      {tab === "Moderation" && <Reviews {...{ events, book, selected, choose, show, live }}
+        appeals={() => { setTab("Appeals"); reveal(); }} />}
       {tab === "Appeals" && <Appeals {...{ events, show, choose, live }} />}
       {tab === "Wallets" && <Wallets {...{ events, show, choose, status }} />}
       {tab === "PC ledger" && <Registry {...{ book, show, choose }} />}

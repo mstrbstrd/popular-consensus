@@ -132,6 +132,12 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 
 ## Current Focus
 
+### 29 December · Reserve jury after the last withdrawal
+
+- [x] Let a group owner appoint primary and reserve jurors before a challenge. Separate the roles in group settings, public profiles and exported review records. Require a qualified primary before charging a bond.
+- [x] Start one persistent escalation deadline when the last eligible primary steps aside. After the deadline, require the earliest eligible reserve to clear conflicts before deciding. Keep the same appeal, evidence and deposits.
+- [x] Rehearse [two jurors withdrawing](resilience.md#live-votes-and-comments) with signed actions and a live countdown. Verify the 155 PC hold through the handoff and verdict. The reserve who stays on standby receives no service points.
+
 ### 29 December · Escrow through appeal and community badges
 
 - [x] Hold disputed bonds and outcome rewards through the appeal window and every timely appeal. Record the terms at the first ruling and settle the final outcome once. Apply the rule to the API’s question and result challenges and to the live simulation’s funded question escrows.
@@ -154,7 +160,7 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 
 **Next decisions for a pilot**
 
-- [ ] Decide how a group can find a replacement when every eligible appeal juror withdraws. Funds currently remain locked while an appeal is unresolved. Define who can trigger settlement if curators go offline.
+- [ ] Define a remedy if the preappointed reserve jury also runs out or the curator is offline. Funds remain locked while a case is unresolved. Decide what to do if a selected juror stops responding without formally withdrawing.
 - [ ] Review badge thresholds, correction requests and conduct expiry with pilot groups. Evaluate whether two completed appeals are enough evidence for the reviewer milestone.
 - [ ] Establish separately controlled jurors and custody. Define a fallback for a missing editorial reviewer and earlier appeals without a roster.
 - [ ] Validate other governance settings and design recovery from partial API and chain failures. Funded transfers currently run only on the disposable simulation chain. A mismatch stops the trial and discards its state.

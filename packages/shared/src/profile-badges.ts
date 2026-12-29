@@ -1,7 +1,7 @@
 // A public projection of current roles and recorded outcomes. Never used
 // for access control, voting weight or settlement.
 type Group = { id: string; name: string };
-type Role = "Admin" | "Moderator" | "AppealJuror";
+type Role = "Admin" | "Moderator" | "AppealJuror" | "ReserveJuror";
 type Achievement = "PollAuthor" | "ChallengeWon" | "AppealWon" | "AppealReview";
 export type ProfileEvidence =
   | { kind: Role; group: Group }
@@ -21,7 +21,8 @@ export type ProfileBadge = {
 const roles = {
   Admin: ["Group admin", "Owns this group and manages its review settings."],
   Moderator: ["Moderator", "Can review questions in this group."],
-  AppealJuror: ["Appeal juror", "Appointed to hear bonded appeals after a conflict check."]
+  AppealJuror: ["Appeal juror", "Appointed to hear bonded appeals after a conflict check."],
+  ReserveJuror: ["Reserve juror", "Can hear an appeal after the primary jurors withdraw, the escalation deadline passes and conflicts are checked."]
 } as const;
 const achievements = {
   PollAuthor: ["Poll author", "Public questions that reached a vote."],

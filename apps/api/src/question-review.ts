@@ -134,7 +134,7 @@ export function registerQuestionReview(app: FastifyInstance, hooks: Hooks) {
         where: { id }, select: {
           membershipSources: { where: hooks.source, select: { userId: true } },
           memberships: { where: { role: "Member", status: "Active" }, select: {
-            user: { select: { id: true, displayName: true } }, appealJuror: { select: { userId: true } }
+            user: { select: { id: true, displayName: true } }, appealJuror: { select: { role: true } }
           } },
           questionModerators: { select: { userId: true } }
         }
@@ -142,7 +142,9 @@ export function registerQuestionReview(app: FastifyInstance, hooks: Hooks) {
       const direct = new Set(roster?.membershipSources.map(m => m.userId));
       const assigned = new Set(roster?.questionModerators.map(m => m.userId));
       const members = (roster?.memberships ?? []).filter(m => direct.has(m.user.id))
-        .map(({ user, appealJuror }) => ({ ...user, moderator: assigned.has(user.id), appealJuror: !!appealJuror }));
+        .map(({ user, appealJuror }) => ({
+          ...user, moderator: assigned.has(user.id), appealJuror: !!appealJuror, appealJurorRole: appealJuror?.role ?? null
+        }));
       return { id, name, role: owner ? "Owner" : "Moderator", members,
         enabled: reviewPolicy?.enabled ?? false, rule: reviewPolicy?.rule ?? "" };
     }));

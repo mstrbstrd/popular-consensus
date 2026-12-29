@@ -1,0 +1,52 @@
+.jury-timeline, .civic .jury-strip {
+  --jury-accent: #304f8d;
+  --jury-bg: #eef4ff;
+  --jury-line: #d2def6;
+  color: var(--jury-accent);
+  background: var(--jury-bg);
+  border: 1px solid var(--jury-line);
+  border-radius: 13px;
+  padding: 11px 13px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.civic [data-phase=waiting] { --jury-bg: #f6f1ff; --jury-accent: #5b328c; --jury-line: #e1d0f7; }
+.civic [data-phase=decided] { --jury-bg: #edf9f5; --jury-accent: #115d4c; --jury-line: #c5e8de; }
+.civic button.jury-strip, .jury-state, .jury-clock, .jury-list button, .jury-strip > span:last-child {
+  display: flex;
+  align-items: center;
+  gap: 5px 9px;
+  flex-wrap: wrap;
+  text-align: left;
+}
+.civic button.jury-strip { padding-block: 9px; }
+.civic button.jury-strip:hover:not(:disabled) { border-color: var(--jury-accent); background: var(--jury-bg); }
+.jury-strip small, .jury-strip strong { display: block; color: inherit; }
+.jury-strip small { font-weight: 600; }
+.jury-strip > span:last-child, .jury-state > span { margin-left: auto; font-weight: 740; }
+.jury-timeline > p, .jury-clock { margin-top: 4px; font-size: 12px; }
+.jury-clock { justify-content: space-between; }
+.jury-rosters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin-top: 8px; }
+.jury-list { display: grid; background: white; border-radius: 9px; padding: 8px 10px 4px; }
+.jury-list strong { color: #384e61; font-size: 12px; margin-bottom: 2px; }
+.civic .jury-list button {
+  justify-content: space-between;
+  font-size: 13px;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  color: var(--blue);
+  padding: 4px 0;
+  line-height: 1.3;
+}
+.civic .jury-list button + button { border-top: 1px solid #e6edf2; }
+.jury-list button:hover span { text-decoration: underline; }
+.jury-list button[data-active=true] small { color: #105e49; font-weight: 750; }
+.jury-list button small { font-weight: 500; font-size: 12px; }
+.jury-timeline > .trial-receipt summary { color: var(--jury-accent); }
+@media (max-width: 645px) {
+  .jury-rosters { grid-template-columns: minmax(0, 1fr); }
+  .jury-strip > span:last-child, .jury-state > span { margin-left: 0; }
+  .jury-state, .civic button.jury-strip { display: grid; grid-template-columns: 18px minmax(0, 1fr); }
+  .jury-strip > span:last-child, .jury-state > span { grid-column: 2; }
+}

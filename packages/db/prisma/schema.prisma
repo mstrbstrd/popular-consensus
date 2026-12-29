@@ -227,6 +227,7 @@ model CommunityMember {
 model AppealJuror {
   communityId String
   userId      String
+  role        String   @default("Primary")
   appointedBy String
   appointedAt DateTime @default(now())
   membership  CommunityMember @relation(fields: [communityId, userId], references: [communityId, userId], onDelete: Cascade)
@@ -943,6 +944,8 @@ model ChallengeAppeal {
   appealBondId      String
   appealedRuling    String
   appealHash        String
+  // Set once, on the withdrawal of the last eligible primary.
+  escalationAt      DateTime?
   status            String           @default("Pending")
   resolutionHash    String?
   resolvedBy        String?

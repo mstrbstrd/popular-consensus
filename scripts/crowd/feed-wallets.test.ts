@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { appealWindowSeconds, cases, cast, openingPc, reviewGroups } from "../../apps/web/src/feed-cast.ts";
+import { appealWindowSeconds, cases, cast, openingPc, reserveEscalationSeconds, reviewGroups } from "../../apps/web/src/feed-cast.ts";
 import type { WalletSnapshot } from "../../apps/web/src/feed-types.ts";
 import { civicFixture } from "../../e2e/fixtures/feed-fixture.ts";
 import { withFeedWallets } from "./feed-wallets.ts";
@@ -29,6 +29,8 @@ test("real PC transfers match every balance, group escrow, juror and appeal outc
     const appeals = new Set<string>();
     const rulings = new Map<number, number>();
     const settlements = new Set<number>();
+    const withdrawals: number[] = [];
+    let lastWithdrawal = 0, escalated = false;
     let previous: WalletSnapshot | undefined;
     let block = 0;
     for (const event of civicFixture()) {
@@ -51,11 +53,25 @@ test("real PC transfers match every balance, group escrow, juror and appeal outc
         if (block) assert.equal(wallet.block, block);
       }
       if (current.op === "Sustained" || current.op === "Rejected") rulings.set(caseId, started);
-      if (["Sustained", "Rejected", "Upheld", "Overturned"].includes(current.op)) {
+      if (["Sustained", "Rejected", "WithdrawJuror", "Escalate", "Upheld", "Overturned"].includes(current.op)) {
         assert.ok(previous && wallet.tx);
         assert.deepEqual(wallet.balances, previous.balances);
         assert.equal(wallet.treasury, previous.treasury);
         assert.equal(wallet.held, previous.held);
+      }
+      const group = reviewGroups.find(g => g.name === item.group)!;
+      if (current.op === "WithdrawJuror") {
+        assert.equal(wallet.signer, group.primaryJurors[withdrawals.length]);
+        withdrawals.push(wallet.signer!);
+        lastWithdrawal = started;
+      }
+      if (current.op === "Escalate") {
+        assert.equal(wallet.signer, group.owner);
+        assert.equal(current.juror, group.reserveJurors[0]);
+        assert.deepEqual(withdrawals, group.primaryJurors);
+        assert.ok(Date.now() - lastWithdrawal >= (reserveEscalationSeconds - 1) * 1000);
+        assert.equal(escalated, false);
+        escalated = true;
       }
       if (current.op === "Settle") {
         // Block timestamps have whole-second precision. No simulated time skips.
@@ -65,8 +81,9 @@ test("real PC transfers match every balance, group escrow, juror and appeal outc
         settlements.add(caseId);
       }
       if (current.op === "Upheld" || current.op === "Overturned") {
-        const group = reviewGroups.find(g => g.name === item.group)!;
-        assert.equal(wallet.signer, group.appealJuror);
+        const usedReserve = item.steps.some(s => s.op === "Escalate");
+        assert.equal(wallet.signer, usedReserve ? group.reserveJurors[0] : group.primaryJurors[0]);
+        assert.ok(!withdrawals.includes(wallet.signer!));
         assert.notEqual(wallet.signer, group.owner);
         assert.notEqual(wallet.signer, item.steps[0].actor);
         assert.notEqual(wallet.signer, item.steps.find(s => s.op === "Challenge")!.actor);
@@ -76,6 +93,8 @@ test("real PC transfers match every balance, group escrow, juror and appeal outc
       block = wallet.block;
     }
     assert.deepEqual(settlements, new Set(rulings.keys()));
+    assert.equal(escalated, true);
+    assert.equal(withdrawals.length, 2);
     assert.equal(settlements.size, 3);
     assert.equal(previous?.held, 0);
     assert.equal(previous?.treasury, 20);

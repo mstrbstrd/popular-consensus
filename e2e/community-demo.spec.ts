@@ -141,25 +141,48 @@ test("a cleared question flag holds voting until a guide settles after the appea
 
 test("a timely appeal holds the question bonds even after the window closes", async ({ page, request }) => {
   await resetPracticeData(request);
-  expect((await request.post("http://127.0.0.1:4001/communities/community-vancouver/appeal-jurors", {
+  const origin = "http://127.0.0.1:4001";
+  const group = origin + "/communities/community-vancouver";
+  expect((await request.post(group + "/appeal-jurors", {
     data: { actor: "demo-proposer", userId: "demo-resident", grant: true }
   })).ok()).toBe(true);
-  const base = "http://127.0.0.1:4001/questions/question-geese-demo/challenges";
+  const reserve = await request.post(origin + "/users", { data: { username: "reserve_reviewer", displayName: "Nia Ford" } });
+  expect(reserve.ok()).toBe(true);
+  const userId = (await reserve.json()).user.id;
+  expect((await request.post(group + "/join", { data: { userId } })).ok()).toBe(true);
+  expect((await request.post(group + "/appeal-jurors", {
+    data: { actor: "demo-proposer", userId, grant: true, role: "Reserve" }
+  })).ok()).toBe(true);
+  const base = origin + "/questions/question-geese-demo/challenges";
   const posted = await request.post(base, { data: { challenger: "demo-challenger" } });
   expect(posted.ok()).toBe(true);
   const challenge = base + "/" + (await posted.json()).challenge.id;
   expect((await request.post(challenge + "/ruling", { data: {
     juror: "demo-curator", ruling: "Rejected", resolution: "The wording is clear enough to vote."
   } })).ok()).toBe(true);
-  expect((await request.post(challenge + "/appeals", { data: {
+  const filed = await request.post(challenge + "/appeals", { data: {
     appellantId: "demo-challenger", appeal: "The text still omits when the seat becomes available."
+  } });
+  expect(filed.ok()).toBe(true);
+  const appeal = origin + "/challenge-appeals/" + (await filed.json()).appeal.id;
+  const nominate = (jurorId: string) => request.post(appeal + "/juror-selection", { data: {
+    selectedBy: "demo-curator", jurorId, selectionReason: "Refer to the next eligible reviewer."
+  } });
+  const selected = await nominate("demo-resident");
+  expect(selected.ok()).toBe(true);
+  const assignment = (await selected.json()).assignment.id;
+  expect((await request.post(origin + "/juror-assignments/" + assignment + "/conflict-disclosure", { data: {
+    jurorId: "demo-resident", hasConflict: true, disclosure: "I work with the challenger."
   } })).ok()).toBe(true);
   await page.goto("/testing");
   await switchAccount(page, "Demo Challenger");
   await expect(page.getByText(/An appeal still needs a decision/)).toBeVisible();
+  await expect(page.getByText(/No eligible primary jurors remain/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Settle question bonds" })).toHaveCount(0);
   await switchAccount(page, "Demo Curator");
   await expect(page.getByText(/Appeals closed at/)).toBeVisible();
+  await expect(page.getByText(/The reserve escalation deadline passed at/)).toBeVisible();
+  expect((await nominate(userId)).ok()).toBe(true);
   await expect(page.getByRole("button", { name: "Settle question bonds" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Open voting" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Flag question" })).toBeDisabled();
