@@ -7,7 +7,7 @@ import { feedVoters, memberName, topics } from "../src/fictional-feed";
 import { challengeHours, challengeTopic, releaseDays, releaseTopic } from "../src/feed-funding";
 import { cases, cast } from "../src/feed-cast";
 import { FundingProgress, reviewCue } from "./FeedFunding";
-import { deliveryCopy } from "./FeedDelivery";
+import { deliveryCopy, deviceCopy } from "./FeedDelivery";
 import { CivicFeed, CastFace } from "./CivicFeed";
 import type { FeedEvent, FeedRun, FeedState } from "../src/feed-types";
 import "./feed-simulation.css";
@@ -19,7 +19,7 @@ export function useFeedSimulation(onFeed: boolean, focus: boolean) {
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [run, setRun] = useState<FeedRun | null>(null);
   const [visible, setVisible] = useState(focus);
-  const [review, setReview] = useState<{ runId: string; caseId: number | "funding" | "arbitration" | "resubmission" | "messages" } | null>(null);
+  const [review, setReview] = useState<{ runId: string; caseId: number | "funding" | "arbitration" | "resubmission" | "messages" | "devices" } | null>(null);
   const [error, setError] = useState(false);
   const [pending, setPending] = useState(false);
   const latest = useRef<FeedRun | null>(null);
@@ -76,6 +76,7 @@ export function useFeedSimulation(onFeed: boolean, focus: boolean) {
       setError(false);
       if (writing || next?.id !== previous?.id || next?.events.length !== previous?.events.length ||
           next?.status !== previous?.status || next?.opened.length !== previous?.opened.length ||
+          next?.devices?.length !== previous?.devices?.length ||
           next?.delivery?.length !== previous?.delivery?.length || next?.funding?.length !== previous?.funding?.length || next?.civic?.length !== previous?.civic?.length) setRun(next);
     } catch {
       if (request.current === controller) setError(true);
@@ -115,7 +116,7 @@ export function useFeedSimulation(onFeed: boolean, focus: boolean) {
   return {
     enabled, run, visible, error, busy, pending,
     review: run?.id === review?.runId ? review : null,
-    focusReview: (caseId: number | "funding" | "arbitration" | "resubmission" | "messages") => run && setReview({ runId: run.id, caseId }),
+    focusReview: (caseId: number | "funding" | "arbitration" | "resubmission" | "messages" | "devices") => run && setReview({ runId: run.id, caseId }),
     show: () => { hidden.current = ""; setVisible(true); },
     hide: () => { hidden.current = run?.id ?? ""; setVisible(false); },
     start: () => void sync("POST"), stop: () => void sync("DELETE")
@@ -130,6 +131,7 @@ export function FeedControls({ demo }: { demo: Demo }) {
   const stopping = run?.status === "stopping";
   const votes = run?.events.filter(e => e.kind === "vote").length ?? 0;
   const comments = (run?.events.length ?? 0) - votes;
+  const device = run?.devices?.at(-1);
   const delivery = run?.delivery?.at(-1);
   const campaign = run?.funding?.filter(e => e.topic === releaseTopic).at(-1);
   const oven = run?.funding?.filter(e => e.topic === challengeTopic).at(-1);
@@ -171,6 +173,11 @@ export function FeedControls({ demo }: { demo: Demo }) {
           <b>{votes} {votes === 1 ? "vote" : "votes"}</b><b>{comments} {comments === 1 ? "comment" : "comments"}</b>
           {run.civic && <b>{run.civic.length} review {run.civic.length === 1 ? "action" : "actions"}</b>}
         </div>
+        {device && !delivery && busy && <a className="feed-sim-deadline" href="#live-reviews" onClick={() => demo.focusReview("devices")}>
+          <LockKeyhole size={18} aria-hidden />
+          <span>Devices · {deviceCopy[device.stage][0]}</span>
+          <ArrowDownRight size={16} aria-hidden />
+        </a>}
         {delivery && delivery.stage !== "cleared" && busy && <a className="feed-sim-deadline" href="#live-reviews" onClick={() => demo.focusReview("messages")}>
           <LockKeyhole size={18} aria-hidden />
           <span>Messages · {deliveryCopy[delivery.stage][0]}</span>
@@ -224,12 +231,15 @@ function note(event: FeedEvent) {
   return topics[event.topic].comments[event.line!];
 }
 
-export function FeedActivity({ run, onReview }: { run: FeedRun; onReview: (caseId: number | "messages") => void }) {
+export function FeedActivity({ run, onReview }: { run: FeedRun; onReview: (caseId: number | "messages" | "devices") => void }) {
   const [filter, setFilter] = useState("All activity");
   const recent = [
     ...(filter === "Reviews" ? [] : run.events.filter(e => filter !== "Comments" || e.kind === "comment")),
     ...(filter === "Comments" ? [] : run.civic ?? []),
-    ...(filter === "All activity" ? run.delivery ?? [] : [])
+    ...(filter === "All activity" ? [
+      ...(run.delivery ?? []).map(e => ({ ...e, trial: "messages" as const })),
+      ...(run.devices ?? []).map(e => ({ ...e, trial: "devices" as const }))
+    ] : [])
   ].sort((a, b) => b.ts - a.ts).slice(0, 6);
   return (
     <section className="feed-sim-activity panel" aria-label="Recent simulated activity">
@@ -240,9 +250,9 @@ export function FeedActivity({ run, onReview }: { run: FeedRun; onReview: (caseI
       </div>
       <ol>{recent.map(event => {
         if ("stage" in event) {
-          return <li key={event.stage}><a href="#live-reviews" onClick={() => onReview("messages")}>
+          return <li key={event.stage}><a href="#live-reviews" onClick={() => onReview(event.trial)}>
             <span className="feed-face tone-3"><LockKeyhole size={16} aria-hidden /></span>
-            <span><b>{deliveryCopy[event.stage][0]}</b><small>Message simulation · <Stamp ts={event.ts} /></small></span>
+            <span><b>{event.trial === "devices" ? deviceCopy[event.stage][0] : deliveryCopy[event.stage][0]}</b><small>Message simulation · <Stamp ts={event.ts} /></small></span>
           </a></li>;
         }
         if ("caseId" in event) {
@@ -327,7 +337,7 @@ function PollPost({ run, topic }: { run: FeedRun; topic: number }) {
 export function FeedPosts({ run, focus }: { run: FeedRun; focus: Demo["review"] }) {
   return (
     <section className="post-list feed-sim-posts" aria-label="Simulated polls">
-      {run.civic && <CivicFeed key={run.id} delivery={run.delivery} counts={run.counts} funding={run.funding} events={run.civic} status={run.status} focus={focus} />}
+      {run.civic && <CivicFeed key={run.id} devices={run.devices} delivery={run.delivery} counts={run.counts} funding={run.funding} events={run.civic} status={run.status} focus={focus} />}
       {!run.opened.length && active(run) && <p role="status">Opening {topics.length} temporary polls…</p>}
       {run.opened.map(topic => <PollPost key={topic} run={run} topic={topic} />)}
     </section>

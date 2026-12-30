@@ -51,8 +51,10 @@ rules. Private messages and chat requests do not appear in the public feed.
 
 1. Sign in to different accounts in two separate browser profiles. Each
    person opens [Offline messages](http://127.0.0.1:3000/inbox?tab=messages&mode=offline),
-   chooses **Offline retention** and selects **Enable offline messages**.
-   Use a trusted browser. Each account has one registered browser.
+   chooses **Offline retention** and selects **Create recovery code**.
+   Save this code somewhere separate, such as a password manager. Confirm
+   **I saved my recovery code**, then choose **Enable offline messages**.
+   The app shows the code only during setup.
 2. The recipient can close the page. The sender searches for their handle,
    selects **Write message** and chooses **Disappear after**. The maximum
    length is 2,000 characters. The API permits 30 new deliveries per sender
@@ -66,6 +68,34 @@ rules. Private messages and chat requests do not appear in the public feed.
    **Disable offline messages** also removes the registration. Live P2P stays
    available. Blocking a member clears just the conversation with that member
    and prevents future contact in either mode.
+
+### Link or recover devices
+
+Use **Settings → Linked devices** to check your browsers, their short IDs,
+link dates and numbers of remaining one-time keys. Separate profiles on
+one computer count as different devices. Each account can have five.
+Start by signing in to the same account on the new browser and opening
+[Offline messages](http://127.0.0.1:3000/inbox?tab=messages&mode=offline).
+
+| Situation | Action | Effect |
+| --- | --- | --- |
+| Adding another browser | Enter the saved code and select **Link this device**. | Existing browsers stay linked. New messages reach all linked browsers, including the sender’s. |
+| One device lost | On a remaining device, select **Revoke** for the missing browser in Settings and confirm. | Its server copies and unused keys are removed. Remaining devices keep their copies. |
+| Replacing all devices | On a fresh browser, enter the saved code, select **Recover and replace devices** and confirm **Revoke and recover**. | The account keeps its messaging identity. All previous devices lose future delivery. The replacement starts with an empty history. |
+| Lost recovery code | Use a still-linked device to read remaining mail. If needed, disable offline messages, then enroll again. | Disabling permanently retires that identity and removes the shared history for both sides. Contacts must verify the new identity. |
+| Earlier single-browser enrollment | Read unexpired mail in the original browser. To upgrade, disable offline messages, then opt in again. | This is an explicit reset. Older mail has no one-time keys and cannot be restored after reset. |
+
+A recovery code authorizes devices **only with a signed-in account**.
+It cannot log you in. The code opens an encrypted backup of the account
+signing key locally. It does not recover old message keys, device keys,
+trusted contact fingerprints or prior conversations. A wrong code fails
+locally. Recheck contact fingerprints on each new browser.
+
+Revocation stops future deliveries to an endpoint. It cannot erase
+information someone saved or terminate the account’s login session.
+A closed or disconnected device drops revoked keys on its next successful
+sync. If the code itself is compromised, simply replacing devices leaves
+that code valid. Disable and enroll again to create a new identity and code.
 
 ### When messages disappear
 
@@ -104,23 +134,44 @@ isolated browser tests use accelerated timers. Normal inboxes use real time.
   connection, session expiry or after 30 minutes. The client keeps up
   to 200 messages in memory during a session. Either person can still
   copy messages or capture the screen.
-- For offline mail, the browser stores a non-extractable P-256 ECDH
-  private key in IndexedDB. It derives a per-message AES-256-GCM key with
-  HKDF-SHA-256. Message authentication includes the random ID, both member
-  IDs, both key fingerprints, direction and requested lifetime. The
-  service supplies acceptance and expiry times. It stores encrypted
-  envelopes and sees public keys, participants, size, timing and retention
-  settings. An unlinked digest of the random delivery ID remains for up to
-  30 days plus cleanup time to reject repeat submissions.
-- The browser remembers the first key it sees for each contact. There is no
-  independent key directory, forward secrecy or recovery of a lost key.
-  Clearing site data loses access. To replace the browser, disable offline
-  messages in **Settings**, then opt in again. This removes existing
-  messages. Remote revocation cannot erase keys already held on another
-  device. A compromised device or modified client could read messages.
-- Use fictional accounts for testing. The local operator controls both
-  the app and its authentication service. Verification covers two local
-  browser contexts and does not establish production security.
+- The server sees participant identifiers, public keys, sizes, times,
+  device membership and retention settings. It holds ciphertext and an
+  encrypted identity backup while the account is enrolled. An unlinked
+  digest of the random delivery ID remains for up to 30 days plus cleanup
+  time. Separate unlinked digests of account, device and one-time public
+  key IDs are retained indefinitely to prevent their reuse.
+- Each browser remembers the first messaging identity it sees per contact.
+  There is no independently verified directory. The local operator serves
+  the client code and authentication service. Use fictional accounts.
+  These implementation checks do not establish production security.
+
+### Forward secrecy for offline delivery
+
+The browser generates a random 32-byte recovery code. It wraps the P-256
+account signing key with AES-256-GCM under that secret. It uses the account
+key to certify independent device signing keys. Each device signs a pool of
+one-time P-256 receiving keys. Enrollment supplies 32. Open the inbox on a
+device when it has fewer than 12 left to trigger replenishment. If one
+device runs out, sending pauses until it reconnects or is removed.
+
+For every device on both sides, the sender creates a fresh ephemeral ECDH
+key pair, derives a separate AES-256-GCM key with HKDF-SHA-256 and signs
+the encrypted copy. The authenticated context includes both identities,
+the device IDs, the one-time key ID, the message ID and requested lifetime.
+The sender drops the ephemeral private keys. The service accepts all copies
+together and consumes each selected public key once. A stale set fails
+without partial delivery.
+
+After successful decryption the browser atomically discards the matching
+private delivery key and stores a separately encrypted local copy until
+expiry or deletion. This limits what a later loss of long-term signing
+keys can reveal about recorded deliveries. A device that has yet to process
+a message may still hold its one-time key. A compromised browser can read
+locally retained history. Browser storage does not guarantee physical
+erasure. This design has no continuous ratchet or automatic recovery after
+a device compromise. See the [X3DH discussion of key deletion](https://signal.org/docs/specifications/x3dh/#receiving-the-initial-message)
+for background on one-time keys. This prototype uses its own signed
+per-device format and needs independent review.
 
 ## API and tests
 
@@ -131,17 +182,22 @@ to `settings`, `read` and `block` to update preferences, read markers and
 blocks. The `chats`, `chats/:id/answer` and `chats/:id/close` routes
 manage temporary connection setup. The live chat API has no message body field.
 
-The offline mailbox is `GET /inbox/offline`. Under `/inbox/offline`, POST
-to `enable`, `retention`, `delete` or `disable` to manage delivery. The
+Read a linked device’s encrypted copies using
+`GET /inbox/offline?deviceId=…`. Without a device ID the V2 route returns
+registration and recovery data with an empty message list. A peer ID
+also requests available signed destination keys. Under `/inbox/offline`,
+POST to `enable`, `link`, `revoke`, `prekeys`, `retention`, `delete` or
+`disable` to manage delivery. The
 `messages` endpoint accepts encrypted envelopes, with strict validation
 and both parties’ current key IDs. Resending an identical envelope returns
 the same live receipt. Changed or deleted deliveries cannot be reused during
 the retry window.
 
-The database tests in `apps/api/src/inbox.integration.test.ts` exercise
+The database tests in `apps/api/src/inbox.integration.test.ts` and
+`apps/api/src/offline-devices.integration.test.ts` exercise
 permissions and cleanup. The two-account Chromium test in
 `e2e/inbox.spec.ts` uses temporary sign-in sessions and a real peer
 connection. Additional browser checks cover missed mail, expiry during
-a disconnect, a second browser without the private key and explicit
-approval of a changed key. Run these suites on isolated databases. Their fixtures reset
+a disconnect, linking and revoking browsers, incorrect codes, recovery
+without old mail and explicit approval of a changed identity. Run these suites on isolated databases. Their fixtures reset
 demo data.

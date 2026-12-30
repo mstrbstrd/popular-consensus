@@ -1,28 +1,14 @@
-import { createHash, ECDH } from "node:crypto";
 import { prisma, type OfflineMessage, type Prisma } from "@pc/db";
 import type { FastifyInstance } from "fastify";
-import { z } from "zod";
+import type { z } from "zod";
 import { config } from "./config";
-import { actor, contactable, person, personId, withInboxLock } from "./inbox-contacts";
+import { contactable, person, withInboxLock } from "./inbox-contacts";
+import { checkRoster, consume, lockMail, roster, targets, unlinked } from "./offline-devices";
+import { digest, type retentionInput, type disableInput, type deleteInput, type messageInput } from "./offline-wire";
 import { requireState } from "./question-review";
 
 type Tx = Prisma.TransactionClient;
-const hours = z.literal([1, 24, 168, 720]);
-export const keyId = z.string().regex(/^[a-f0-9]{64}$/);
-const clientId = z.uuidv4().lowercase();
-const base64url = (min: number, max: number) => z.string().min(min).max(max)
-  .refine(value => Buffer.from(value, "base64url").toString("base64url") === value);
-const deviceRequest = actor.extend({ keyId });
-export const enableInput = deviceRequest.extend({ publicKey: base64url(87, 87), retentionHours: hours.default(24) });
-export const retentionInput = deviceRequest.extend({ retentionHours: hours });
-export const disableInput = deviceRequest;
-export const deleteInput = deviceRequest.extend({ clientId: clientId.optional() });
-export const messageInput = actor.extend({
-  clientId, senderId: personId, recipientId: personId, senderKeyId: keyId, recipientKeyId: keyId,
-  ttlHours: hours, iv: base64url(16, 16), ciphertext: base64url(23, 10_688)
-});
-
-export const deviceFields = { publicKey: true, keyId: true, retentionHours: true } as const;
+export const deviceFields = { version: true, publicKey: true, keyId: true, retentionHours: true } as const;
 export const contactFields = { ...person, offline: { select: deviceFields } };
 type Contact = Prisma.UserAccountGetPayload<{ select: typeof contactFields }>;
 const changed = "The offline key changed. Refresh your inbox before continuing.";
@@ -39,44 +25,8 @@ export function timersMs(): Record<number, number> {
     : { 1: 3600_000, 24: 86400_000, 168: 7 * 86400_000, 720: 30 * 86400_000 };
 }
 
-function validDevice(data: { publicKey: string; keyId: string }) {
-  const bytes = Buffer.from(data.publicKey, "base64url");
-  if (bytes[0] !== 4 || createHash("sha256").update(bytes).digest("hex") !== data.keyId) return false;
-  try {
-    const canonical = ECDH.convertKey(bytes, "prime256v1");
-    return Buffer.isBuffer(canonical) && bytes.equals(canonical);
-  } catch {
-    return false;
-  }
-}
-
-export function enable({ actor: userId, ...data }: z.infer<typeof enableInput>) {
-  requireState(validDevice(data), 400, "Check the offline public key.");
-  return withInboxLock([userId], async tx => {
-    const user = await tx.userAccount.findFirst({
-      where: { id: userId, authControllers: { some: {} } },
-      select: { inboxSettings: { select: { allowMessages: true } } }
-    });
-    requireState(user && user.inboxSettings?.allowMessages !== false, 403, "Allow messages before enabling offline delivery.");
-    // A repeated enable may acknowledge the same key, never replace or change it.
-    const created = await tx.offlineDevice.createMany({ data: [{ userId, ...data }], skipDuplicates: true });
-    if (!created.count) {
-      const device = await tx.offlineDevice.findUnique({ where: { userId } });
-      requireState(device?.keyId === data.keyId && device.retentionHours === data.retentionHours, 409, changed);
-    }
-    return { ok: true };
-  });
-}
-
 const involving = (id: string) => ({ OR: [{ senderId: id }, { recipientId: id }] });
 
-// Opposite endpoints may revoke or shorten at the same time. Cascading
-// deletes otherwise visit sent / received rows in opposite orders.
-async function lockMail(tx: Tx, userId: string) {
-  await tx.$queryRaw`SELECT "clientId" FROM "OfflineMessage"
-    WHERE "senderId" = ${userId} OR "recipientId" = ${userId}
-    ORDER BY "clientId" FOR UPDATE`;
-}
 export async function clearPair(tx: Tx, a: string, b: string) {
   await lockMail(tx, a);
   return tx.offlineMessage.deleteMany({ where: {
@@ -84,18 +34,19 @@ export async function clearPair(tx: Tx, a: string, b: string) {
   } });
 }
 
-export async function revoke(tx: Tx, userId: string, expectedKeyId?: string | null) {
+export async function revoke(tx: Tx, userId: string, expectedKeyId?: string | null, expectedDeviceIds?: string[]) {
   const device = await tx.offlineDevice.findUnique({ where: { userId } });
   if (!device) return;
   requireState(device.keyId === expectedKeyId, 409, changed);
+  await checkRoster(tx, userId, expectedDeviceIds);
   await lockMail(tx, userId);
   // Both sender and recipient foreign keys cascade to the shared envelope.
   await tx.offlineDevice.delete({ where: { userId } });
 }
 
-export function disable({ actor: userId, keyId }: z.infer<typeof disableInput>) {
+export function disable({ actor: userId, keyId, expectedDeviceIds }: z.infer<typeof disableInput>) {
   return withInboxLock([userId], async tx => {
-    await revoke(tx, userId, keyId);
+    await revoke(tx, userId, keyId, expectedDeviceIds);
     return { ok: true };
   });
 }
@@ -130,24 +81,48 @@ export function setRetention({ actor: userId, keyId, retentionHours }: z.infer<t
   });
 }
 
-function presented(row: OfflineMessage, me: Contact, peer: Contact) {
+function header(row: OfflineMessage, me: Contact, peer: Contact) {
   const [sender, recipient] = me.id === row.senderId ? [me.offline!, peer.offline!] : [peer.offline!, me.offline!];
   return {
-    ...row, senderKeyId: sender.keyId, recipientKeyId: recipient.keyId, senderPublicKey: sender.publicKey,
-    recipientPublicKey: recipient.publicKey, peer
+    clientId: row.clientId, senderId: row.senderId, recipientId: row.recipientId, ttlHours: row.ttlHours,
+    senderKeyId: sender.keyId, recipientKeyId: recipient.keyId, createdAt: row.createdAt, expiresAt: row.expiresAt,
+    ...(row.senderDeviceId && { senderDeviceId: row.senderDeviceId })
   };
 }
 
-// Read all contacts and mail from one snapshot. A concurrent revoke / re-enable
-// cannot attach a replacement key to ciphertext from a previous registration.
-export function mailbox(userId: string, peerId?: string) {
+const parcelFields = { deviceId: true, prekeyId: true, iv: true, ephemeral: true, ciphertext: true, signature: true } as const;
+type Delivery = OfflineMessage & { parcels?: Prisma.OfflineParcelGetPayload<{ select: typeof parcelFields }>[] };
+function presented(row: Delivery, me: Contact, peer: Contact) {
+  const [sender, recipient] = me.id === row.senderId ? [me.offline!, peer.offline!] : [peer.offline!, me.offline!];
+  const base = { ...header(row, me, peer), senderPublicKey: sender.publicKey, recipientPublicKey: recipient.publicKey, peer };
+  if (!row.senderDeviceId) return { ...base, iv: row.iv, ciphertext: row.ciphertext };
+  return {
+    ...base, parcel: row.parcels![0],
+    signer: { deviceId: row.senderDeviceId, deviceKey: row.senderDeviceKey, certificate: row.senderCertificate }
+  };
+}
+
+// A single snapshot keeps the device roster, remaining secret identifiers,
+// active parcels and current sender / recipient key material in agreement.
+export function mailbox(userId: string, peerId?: string, deviceId?: string) {
   return prisma.$transaction(async tx => {
     const user = await tx.userAccount.findUniqueOrThrow({
       where: { id: userId }, select: { ...contactFields, inboxSettings: { select: { allowMessages: true, blocked: true } } }
     });
     const allowed = user.inboxSettings?.allowMessages !== false;
-    const rows = allowed && user.offline ? await tx.offlineMessage.findMany({
-      where: { ...involving(userId), expiresAt: { gt: new Date() } },
+    const v2 = user.offline?.version === 2;
+    const devices = v2 ? await roster(tx, userId) : [];
+    if (deviceId) requireState(devices.some(d => d.deviceId === deviceId), 409, unlinked);
+    const backup = v2 ? await tx.offlineDevice.findUniqueOrThrow({
+      where: { userId }, select: { backupIv: true, backupCipher: true }
+    }) : null;
+    const available = deviceId ? await tx.offlinePrekey.findMany({ where: { deviceId }, select: { prekeyId: true } }) : [];
+    const rows = allowed && user.offline && (!v2 || deviceId) ? await tx.offlineMessage.findMany({
+      where: {
+        ...involving(userId), expiresAt: { gt: new Date() },
+        ...(deviceId ? { parcels: { some: { deviceId } } } : { senderDeviceId: null })
+      },
+      include: { parcels: { where: { deviceId }, select: parcelFields } },
       orderBy: [{ createdAt: "asc" }, { clientId: "asc" }], take: capacity
     }) : [];
     const other = (m: OfflineMessage) => m.senderId === userId ? m.recipientId : m.senderId;
@@ -160,17 +135,24 @@ export function mailbox(userId: string, peerId?: string) {
       select: contactFields
     }) : [];
     const peers = new Map(contacts.map(c => [c.id, c]));
+    const peer = peerId ? peers.get(peerId) ?? null : null;
+    const destinations = deviceId && peer?.offline?.version === 2 ? await targets(tx, userId, peer.id) : null;
     const serverTime = new Date();
     const messages = rows.flatMap(row => {
-      const peer = peers.get(other(row));
-      return peer && row.expiresAt > serverTime ? [presented(row, user, peer)] : [];
+      const contact = peers.get(other(row));
+      return contact && row.expiresAt > serverTime ? [presented(row, user, contact)] : [];
     });
-    return { userId, device: user.offline, peer: peerId ? peers.get(peerId) ?? null : null, messages, serverTime, timersMs: timersMs() };
+    return {
+      userId, device: user.offline, devices, peer, messages, serverTime, timersMs: timersMs(),
+      backup: backup && { iv: backup.backupIv, ciphertext: backup.backupCipher },
+      availablePrekeyIds: available.map(k => k.prekeyId), targets: destinations
+    };
   }, { isolationLevel: "RepeatableRead" });
 }
 
-export function send({ actor, senderKeyId, recipientKeyId, ...envelope }: z.infer<typeof messageInput>) {
-  const { senderId, recipientId, clientId, ttlHours } = envelope;
+export function send({ actor, ...packet }: z.infer<typeof messageInput>) {
+  const { senderId, senderKeyId, recipientId, recipientKeyId, clientId, ttlHours } = packet;
+  const v2 = "parcels" in packet;
   requireState(actor === senderId && senderId !== recipientId, 403, unavailable);
   return withInboxLock([senderId, recipientId], async tx => {
     const sender = await tx.userAccount.findFirst({
@@ -182,13 +164,19 @@ export function send({ actor, senderKeyId, recipientKeyId, ...envelope }: z.infe
       where: { AND: [contactable(senderId, prefs?.blocked ?? []), { id: recipientId }] }, select: contactFields
     });
     requireState(recipient, 403, unavailable);
-    requireState(sender.offline?.keyId === senderKeyId && recipient.offline?.keyId === recipientKeyId, 409, changed);
+    requireState(sender.offline?.keyId === senderKeyId && recipient.offline?.keyId === recipientKeyId &&
+      sender.offline.version === (v2 ? 2 : 1) && recipient.offline.version === sender.offline.version, 409, changed);
 
+    const packetDigest = v2 ? digest(JSON.stringify(packet)) : null;
     const previous = await tx.offlineMessage.findUnique({ where: { clientId } });
     if (previous) {
-      requireState(previous.expiresAt > new Date() &&
-        Object.entries(envelope).every(([k, v]) => previous[k as keyof OfflineMessage] === v), 409, conflict);
-      return { message: presented(previous, sender, recipient) };
+      requireState(previous.expiresAt > new Date() && previous.senderId === senderId && previous.recipientId === recipientId &&
+        previous.ttlHours === ttlHours && previous.packetDigest === packetDigest &&
+        (v2 || (previous.iv === packet.iv && previous.ciphertext === packet.ciphertext)), 409, conflict);
+      if (v2) requireState(await tx.offlineEndpoint.findFirst({
+        where: { userId: actor, deviceId: packet.senderDeviceId }
+      }), 409, unlinked);
+      return { message: v2 ? header(previous, sender, recipient) : presented(previous, sender, recipient) };
     }
     const createdAt = new Date();
     const window = prefs?.offlineWindow && +prefs.offlineWindow > +createdAt - 60_000
@@ -202,13 +190,21 @@ export function send({ actor, senderKeyId, recipientKeyId, ...envelope }: z.infe
     const clocks = timersMs();
     const limit = Math.min(ttlHours, sender.offline.retentionHours, recipient.offline.retentionHours);
     const expiresAt = new Date(+createdAt + clocks[limit]);
-    const digest = createHash("sha256").update(clientId).digest("hex");
     const receipt = await tx.offlineReceipt.createMany({
-      data: [{ digest, expiresAt: new Date(+createdAt + clocks[720]) }], skipDuplicates: true
+      data: [{ digest: digest(clientId), expiresAt: new Date(+createdAt + clocks[720]) }], skipDuplicates: true
     });
     requireState(receipt.count === 1, 409, conflict);
     await tx.inboxSettings.upsert({ where: { userId: senderId }, update: window, create: { userId: senderId, ...window } });
-    const row = await tx.offlineMessage.create({ data: { ...envelope, createdAt, expiresAt } });
+    const common = { clientId, senderId, recipientId, ttlHours, createdAt, expiresAt };
+    if (v2) {
+      const signer = await consume(tx, packet);
+      const row = await tx.offlineMessage.create({ data: {
+        ...common, iv: "", ciphertext: "", senderDeviceId: signer.deviceId, senderDeviceKey: signer.deviceKey,
+        senderCertificate: signer.certificate, packetDigest, parcels: { createMany: { data: packet.parcels } }
+      } });
+      return { message: header(row, sender, recipient) };
+    }
+    const row = await tx.offlineMessage.create({ data: { ...common, iv: packet.iv, ciphertext: packet.ciphertext } });
     return { message: presented(row, sender, recipient) };
   });
 }

@@ -278,7 +278,7 @@ describe.skipIf(process.env.RUN_DB_TESTS !== "true")("session-only personal inbo
       expect((await send(envelope())).statusCode).toBe(409);
       expect((await enable(bob, b)).statusCode).toBe(200);
       expect((await mail(alice, bob)).peer).toMatchObject({ id: bob, offline: { ...b, retentionHours: 24 } });
-      expect((await get(bob, "/people?q=proposer")).json().users[0].offline).toEqual({ ...a, retentionHours: 24 });
+      expect((await get(bob, "/people?q=proposer")).json().users[0].offline).toEqual({ ...a, version: 1, retentionHours: 24 });
       expect((await send(envelope(), other)).statusCode).toBe(403);
       expect((await send({ ...envelope(), recipientId: alice })).statusCode).toBe(403);
       expect((await send({ ...envelope(), senderKeyId: b.keyId })).statusCode).toBe(409);

@@ -6,6 +6,8 @@ import { createInvites, dataSignal, participantView } from "./chat-signals";
 import { config } from "./config";
 import { actor, contactable, person, personId, withInboxLock } from "./inbox-contacts";
 import * as mail from "./offline-mail";
+import * as wire from "./offline-wire";
+import * as devices from "./offline-devices";
 import { resubmissionWindow } from "./question-resubmission";
 import { requireState, withReviewErrors } from "./question-review";
 
@@ -18,12 +20,13 @@ type Hooks = {
 const compact = ({ id, username, displayName }: User) => ({ id, username, displayName });
 const defaults = { comments: true, reviews: true, messages: true, allowMessages: true };
 const read = z.object({ userId: personId.optional() }).strict();
-const offlineRead = read.extend({ peerId: personId.optional() });
+const offlineRead = read.extend({ peerId: personId.optional(), deviceId: wire.keyId.optional() });
 const search = read.extend({ q: z.string().trim().min(1).max(80) });
 const preferences = actor.extend({
   comments: z.boolean().optional(), reviews: z.boolean().optional(), messages: z.boolean().optional(),
-  allowMessages: z.boolean().optional(), keyId: mail.keyId.nullable().optional()
-}).refine(data => Object.keys(data).length > 1 && (data.keyId === undefined || data.allowMessages === false));
+  allowMessages: z.boolean().optional(), keyId: wire.keyId.nullable().optional(), expectedDeviceIds: wire.expectedDeviceIds
+}).refine(data => Object.keys(data).length > 1 &&
+  (data.allowMessages === false || (data.keyId === undefined && data.expectedDeviceIds === undefined)));
 const markRead = actor.extend({ ids: z.array(z.string().regex(/^[0-9a-f]{32}$/)).min(1).max(30) });
 const block = actor.extend({ userId: personId, blocked: z.boolean() });
 const offer = actor.extend({ recipientId: personId, offer: z.string().max(16_384) });
@@ -62,6 +65,7 @@ async function activity(userId: string, prefs: InboxSettings | null, readable: P
     enabled.messages && enabled.allowMessages ? prisma.offlineMessage.findMany({
       where: {
         recipientId: userId, expiresAt: { gt: new Date() },
+        OR: [{ senderDeviceId: null }, { parcels: { some: { device: { userId } } } }],
         sender: { user: contactable(userId, prefs?.blocked ?? []) }
       },
       select: { clientId: true, senderId: true, createdAt: true, expiresAt: true },
@@ -117,7 +121,12 @@ async function activity(userId: string, prefs: InboxSettings | null, readable: P
 export function registerInbox(app: FastifyInstance, hooks: Hooks) {
   mail.installExpiry(app);
   const invites = createInvites();
-  const timer = setInterval(invites.prune, 15_000);
+  const keyUploads = new Map<string, { count: number; until: number }>();
+  const timer = setInterval(() => {
+    invites.prune();
+    const now = Date.now();
+    for (const [id, limit] of keyUploads) if (limit.until <= now) keyUploads.delete(id);
+  }, 15_000);
   timer.unref();
   app.addHook("onClose", async () => { clearInterval(timer); invites.clear(); });
 
@@ -176,7 +185,9 @@ export function registerInbox(app: FastifyInstance, hooks: Hooks) {
       where: { id: { in: prefs.blocked } }, select: person, orderBy: { username: "asc" }
     }) : [];
     const offline = await prisma.offlineDevice.findUnique({ where: { userId }, select: mail.deviceFields });
-    return { me: compact(session.user), settings: settings(prefs), blocked, chats, notifications, unread, offline, timersMs: mail.timersMs() };
+    const roster = offline?.version === 2 ? await devices.roster(prisma, userId) : [];
+    return { me: compact(session.user), settings: settings(prefs), blocked, chats, notifications,
+      unread, offline, devices: roster, timersMs: mail.timersMs() };
   }));
 
   app.get("/inbox/people", (request, reply) => withReviewErrors(reply, async () => {
@@ -196,23 +207,36 @@ export function registerInbox(app: FastifyInstance, hooks: Hooks) {
 
   function post<T extends { actor: string }>(path: string, schema: z.ZodType<T>,
     action: (user: Session, data: T, id: string) => Promise<unknown>) {
-    app.post("/inbox/" + path, { bodyLimit: 24_576 }, (request, reply) => withReviewErrors(reply, async () => {
+    const bodyLimit = path === "offline/messages" ? 128 * 1024 : path.startsWith("offline/") ? 32 * 1024 : 24_576;
+    const uploadsKeys = ["offline/enable", "offline/link", "offline/prekeys"].includes(path);
+    app.post("/inbox/" + path, { bodyLimit }, (request, reply) => withReviewErrors(reply, async () => {
       const data = input(schema, request.body);
       const session = await authenticated(request, data.actor);
+      if (uploadsKeys) {
+        const now = Date.now();
+        const bucket = keyUploads.get(session.userId);
+        const limit = bucket && bucket.until > now ? bucket : { count: 0, until: now + 60_000 };
+        requireState(limit.count < 20, 429, "Please wait a minute before uploading more keys.");
+        limit.count++;
+        keyUploads.set(session.userId, limit);
+      }
       return action(session, data, (request.params as { id: string }).id);
     }));
   }
 
   app.get("/inbox/offline", (request, reply) => withReviewErrors(reply, async () => {
-    const { userId, peerId } = input(offlineRead, request.query);
+    const { userId, peerId, deviceId } = input(offlineRead, request.query);
     const session = await authenticated(request, userId);
-    return mail.mailbox(session.userId, peerId);
+    return mail.mailbox(session.userId, peerId, deviceId);
   }));
-  post("offline/enable", mail.enableInput, (_, data) => mail.enable(data));
-  post("offline/retention", mail.retentionInput, (_, data) => mail.setRetention(data));
-  post("offline/disable", mail.disableInput, (_, data) => mail.disable(data));
-  post("offline/delete", mail.deleteInput, (_, data) => mail.remove(data));
-  post("offline/messages", mail.messageInput, (_, data) => mail.send(data));
+  post("offline/enable", wire.enableInput, (_, data) => devices.enable(data));
+  post("offline/link", wire.linkInput, (_, data) => devices.link(data));
+  post("offline/revoke", wire.revokeInput, (_, data) => devices.unlink(data));
+  post("offline/prekeys", wire.prekeysInput, (_, data) => devices.replenish(data));
+  post("offline/retention", wire.retentionInput, (_, data) => mail.setRetention(data));
+  post("offline/disable", wire.disableInput, (_, data) => mail.disable(data));
+  post("offline/delete", wire.deleteInput, (_, data) => mail.remove(data));
+  post("offline/messages", wire.messageInput, (_, data) => mail.send(data));
 
   async function update(userId: string, change: (row: InboxSettings | null) => Partial<Omit<InboxSettings, "userId">>,
     cleanup?: (tx: Prisma.TransactionClient) => Promise<unknown>) {
@@ -223,9 +247,9 @@ export function registerInbox(app: FastifyInstance, hooks: Hooks) {
     });
     return { ok: true };
   }
-  post("settings", preferences, async (_, { actor, keyId, ...data }) => {
+  post("settings", preferences, async (_, { actor, keyId, expectedDeviceIds, ...data }) => {
     const result = await update(actor, () => data,
-      data.allowMessages === false ? tx => mail.revoke(tx, actor, keyId) : undefined);
+      data.allowMessages === false ? tx => mail.revoke(tx, actor, keyId, expectedDeviceIds) : undefined);
     if (data.allowMessages === false) invites.disconnect(actor);
     return result;
   });

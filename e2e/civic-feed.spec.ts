@@ -1,4 +1,4 @@
-import { deliverySteps } from "../apps/web/src/feed-delivery";
+import { deliverySteps, deviceSteps } from "../apps/web/src/feed-delivery";
 import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 import { civicFixture, fundingFixture } from "./fixtures/feed-fixture";
@@ -621,4 +621,43 @@ test("message checks advance, replay on a phone, and export only the recorded st
   await review.getByRole("button", { name: "Save record" }).click();
   const record = JSON.parse(await readFile(await (await download).path(), "utf8"));
   expect(record.delivery).toEqual(delivery.map(({ stage, ts }) => ({ stage, time: new Date(ts).toISOString() })));
+});
+
+
+test("linked device simulation follows live changes and replays recovery and expiry independently", async ({ page }) => {
+  const startedAt = Date.now() - 70000;
+  const devices = deviceSteps.map((stage, i) => ({ stage, ts: startedAt + i * 3500 }));
+  const delivery = deliverySteps.map((stage, i) => ({ stage, ts: startedAt + 28000 + [0, 3, 6, 10, 14, 18, 30][i] * 1000 }));
+  let count = 2;
+  await page.route("**/api/simulations/feed*", route => route.fulfill({ json: { enabled: true, run: {
+    id: "devices", status: "running", startedAt, opened: [0], offset: 0, events: [], civic: civicFixture(startedAt),
+    devices: devices.slice(0, count), delivery: count === 8 ? delivery : []
+  } } }));
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.goto("/feed?live=1&review=devices#live-reviews");
+  const panel = page.getByRole("region", { name: "Device recovery simulation" });
+  await expect(panel).toContainText("Tom links a phone");
+  count = 4;
+  await expect(panel).toContainText("3 of 3 one-time keys discarded");
+  count = 6;
+  await expect(panel).toContainText("A wrong recovery code fails");
+  count = 7;
+  await expect(panel).toContainText("Unreadable on the new phone");
+  count = 8;
+  await expect(panel).toContainText("Tom receives a new message");
+  await expect(panel.getByText("Revoked", { exact: true })).toHaveCount(2);
+  expect(await panel.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await panel.getByRole("button", { name: "Replay" }).click();
+  await expect(panel).toContainText("Tom saves his recovery code");
+  await panel.getByRole("button", { name: "End replay" }).click();
+  const review = page.locator("#live-reviews");
+  await review.getByRole("button", { name: "Disappearing messages" }).click();
+  await expect(review).toContainText("Both inboxes are empty");
+  await review.getByRole("button", { name: "Devices & recovery" }).click();
+  await expect(panel).toContainText("Tom receives a new message");
+  await review.getByRole("button", { name: "Wallets" }).click();
+  const download = page.waitForEvent("download");
+  await review.getByRole("button", { name: "Save record" }).click();
+  const record = JSON.parse(await readFile(await (await download).path(), "utf8"));
+  expect(record.devices).toEqual(devices.map(({ stage, ts }) => ({ stage, time: new Date(ts).toISOString() })));
 });

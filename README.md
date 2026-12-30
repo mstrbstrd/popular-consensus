@@ -184,15 +184,17 @@ Sign in and open [Inbox](http://127.0.0.1:3000/inbox) for comments, review
 updates and chat invitations. Select **Settings** to choose alerts and
 manage blocked members. **Live P2P** connects two online browsers directly.
 For [offline messages](http://127.0.0.1:3000/inbox?tab=messages&mode=offline),
-both people can opt in on one browser each. Choose a retention limit and
-a timer per message. The shortest limit applies from send time, even if
-the recipient is away. See [the inbox guide](docs/inbox.md) for key and
-privacy limits.
+both people opt in and save their respective recovery codes. Each account
+can link up to five browser profiles. A new device receives future messages
+only. The shortest account or message timer applies, even if unread.
+Read [the inbox guide](docs/inbox.md) before replacing a lost device or
+resetting an older single-browser inbox.
 
-In the [live feed](http://127.0.0.1:3000/feed?live=1&review=messages#live-reviews),
-choose **Messages** to follow two encrypted deliveries. One expires unread.
-The other reaches Tom and then disappears. **Replay** repeats the seven
-recorded checks at double speed.
+In the [live feed](http://127.0.0.1:3000/feed?live=1&review=devices#live-reviews),
+open **Messages → Devices & recovery**. Follow one note across two devices,
+watch the one-time keys retire and see Tom recover his identity on a new
+phone. **Disappearing messages** shows an unread expiry and a successful
+delivery. Each panel has its own **Replay** button.
 
 ### Fund a poll
 

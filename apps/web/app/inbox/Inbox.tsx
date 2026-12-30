@@ -6,6 +6,7 @@ import { Bell, CheckCheck, ChevronRight, Inbox as Tray, LockKeyhole, MessageCirc
 import { inbox, InboxError, type AlertItem, type Mailbox, type Preferences } from "../../src/inbox";
 import { PrivateMessages } from "./PrivateMessages";
 import { OfflineMessages, OfflineSettings } from "./OfflineMessages";
+import { snapshot } from "./offlineTransport";
 
 const tabs = [
   ["alerts", "Notifications", Bell], ["messages", "Messages", MessagesSquare], ["settings", "Settings", Settings2]
@@ -41,7 +42,7 @@ function Notifications({ box, open, mark, pending }: {
     const read = () => { if (!alert.read) void mark([alert.id]); };
     return <li key={alert.id} data-unread={!alert.read}>
       {alert.kind === "message" ?
-        <button className="mail-item" onClick={() => { read(); open(alert.peerId); }}>{content}</button> :
+        <button className="mail-item" onClick={() => { if (!alert.peerId) read(); open(alert.peerId); }}>{content}</button> :
         <Link className="mail-item" href={alert.questionId ? "/q/" + encodeURIComponent(alert.questionId) : "/moderation"}
           onClick={read}>{content}</Link>}
     </li>;
@@ -174,6 +175,16 @@ export function Inbox() {
   const invites = box?.chats.filter(c => c.incoming && c.status === "Pending").length ?? 0;
   const waiting = box?.notifications.filter(n => n.peerId && !n.read).length ?? 0;
   const live = active === "messages" && !offline;
+  const registration = box?.offline ? [box.offline.keyId, ...box.devices.map(d => d.deviceId).sort()].join(":") : "";
+  // Reconcile local keys for revoked devices and removed mail even while the
+  // user is reading alerts, managing settings or chatting over live P2P.
+  useEffect(() => {
+    if (!box || (active === "messages" && offline && box.offline)) return;
+    const controller = new AbortController();
+    void snapshot(box.me.id, box.offline, undefined,
+      AbortSignal.any([controller.signal, AbortSignal.timeout(9000)]), true).catch(() => undefined);
+    return () => controller.abort();
+  }, [box, active, offline]);
   return <section className="mail">
     <div className="mail-title"><div><h1>Inbox</h1>{box && <p>@{box.me.username}</p>}</div>
       {box && <Link href="/account">My account <ChevronRight size={15}/></Link>}
@@ -206,13 +217,13 @@ export function Inbox() {
             <input type="checkbox" role="switch" aria-label={name} checked={box.settings[key]} disabled={pending}
               onChange={e => {
                 if (key === "allowMessages" && !e.target.checked) {
-                  if (box.offline) setConfirmOff(box.offline.keyId);
+                  if (box.offline) setConfirmOff(registration);
                   else void update("/settings", { allowMessages: false, keyId: null }, "Saved");
                 } else void update("/settings", { [key]: e.target.checked }, "Saved");
               }} />
           </label>)}
-          {box.settings.allowMessages && <OfflineSettings key={box.me.id + ":" + box.offline?.keyId} box={box} onRefresh={refresh}
-            disabled={pending || !!failure} confirmOff={confirmOff === box.offline?.keyId} cancel={() => setConfirmOff("")}
+          {box.settings.allowMessages && <OfflineSettings key={box.me.id + ":" + registration} box={box} onRefresh={refresh}
+            disabled={pending || !!failure} confirmOff={!!registration && confirmOff === registration} cancel={() => setConfirmOff("")}
             open={() => choose("messages", true)} />}
           <h3>Blocked members</h3>
           {box.blocked.length ? box.blocked.map(person => <div className="mail-person" key={person.id}>

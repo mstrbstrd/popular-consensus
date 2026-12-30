@@ -1,4 +1,4 @@
-import type { DeliveryEvent } from "./feed-delivery";
+import type { DeliveryEvent, DeviceEvent } from "./feed-delivery";
 import type { FundingEvent } from "./feed-funding";
 
 export type FeedEvent = {
@@ -93,6 +93,7 @@ export type FeedRun = {
   civic?: CivicEvent[];
   funding?: FundingEvent[];
   delivery?: DeliveryEvent[];
+  devices?: DeviceEvent[];
   counts?: number[][];
 };
 

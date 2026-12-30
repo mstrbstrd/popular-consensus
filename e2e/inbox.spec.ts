@@ -104,10 +104,28 @@ test("two authenticated peers exchange live text, mute invitations and block a m
 });
 
 
+const offlineUrl = "/inbox?tab=messages&mode=offline";
+async function enroll(page: Page) {
+  await button(page, "Create recovery code").click();
+  const code = await page.getByRole("textbox", { name: "Your recovery code" }).inputValue();
+  expect(code.length).toBeGreaterThan(40);
+  await expect(button(page, "Enable offline messages")).toBeDisabled();
+  await page.getByRole("checkbox", { name: "I saved my recovery code" }).check();
+  await button(page, "Enable offline messages").click();
+  await expect(page.getByRole("searchbox", { name: "Find an offline contact" })).toBeVisible();
+  return code;
+}
+
+async function mailbox(page: Page, deviceId?: string) {
+  const response = await page.request.get(api + "/inbox/offline" + (deviceId ? "?deviceId=" + deviceId : ""));
+  expect(response.ok()).toBe(true);
+  return response.json();
+}
+
 test("opted-in peers deliver encrypted mail after a reload and honor timers through a disconnect", async ({ page: sender, browser, request }) => {
   expect((await request.post(api + "/dev/reset")).ok()).toBe(true);
   const receiver = await browser.newPage({ viewport: { width: 360, height: 810 } });
-  const url = "/inbox?tab=messages&mode=offline";
+  const url = offlineUrl;
   const notes = ["I’m at the nursery until noon.", "The seed list is in the garden office.", "I can drop off the spare pots."];
   const message = (p: Page, n: number) => p.getByRole("log").getByText(notes[n], { exact: true });
   const retention = (p: Page) => p.getByRole("combobox", { name: "Offline retention" });
@@ -129,8 +147,7 @@ test("opted-in peers deliver encrypted mail after a reload and honor timers thro
       await p.goto(url);
       await expect(retention(p)).toHaveValue("24");
       if (p === sender) await retention(p).selectOption("168");
-      await button(p, "Enable offline messages").click();
-      await expect(p.getByRole("searchbox", { name: "Find an offline contact" })).toBeVisible();
+      await enroll(p);
     }
     await receiver.goto("about:blank");
     await sender.getByRole("searchbox").fill("tom_birch");
@@ -142,10 +159,10 @@ test("opted-in peers deliver encrypted mail after a reload and honor timers thro
     await expect(message(sender, 0)).toHaveCount(0, { timeout: 14000 });
     await timer(sender).selectOption("24");
     await send(sender, 1);
-    const wire = await receiver.request.get(api + "/inbox/offline");
-    const box = await wire.json();
+    const id = (await mailbox(receiver)).devices[0].deviceId;
+    const box = await mailbox(receiver, id);
     expect(box.messages).toHaveLength(1);
-    expect(box.messages[0].ciphertext.length).toBeGreaterThan(30);
+    expect(box.messages[0].parcel.ciphertext.length).toBeGreaterThan(30);
     expect(JSON.stringify(box).includes(notes[1])).toBe(false);
     await receiver.goto("/inbox?tab=alerts");
     await receiver.getByText("Offline message", { exact: true }).click();
@@ -169,7 +186,7 @@ test("opted-in peers deliver encrypted mail after a reload and honor timers thro
     await button(sender, "Delete message").click();
     await button(sender, "Delete for both").click();
     await expect(message(sender, 2)).toHaveCount(0);
-    expect((await (await receiver.request.get(api + "/inbox/offline")).json()).messages).toHaveLength(0);
+    expect((await mailbox(receiver, id)).messages).toHaveLength(0);
     await button(sender, "Settings").click();
     await retention(sender).selectOption("1");
     await expect(retention(sender)).toHaveValue("1");
@@ -179,7 +196,7 @@ test("opted-in peers deliver encrypted mail after a reload and honor timers thro
     await button(sender, "Disable and delete").click();
     await expect(button(sender, "Set up")).toBeVisible();
     await sender.goto(url);
-    await expect(button(sender, "Enable offline messages")).toBeVisible();
+    await expect(button(sender, "Create recovery code")).toBeVisible();
     await button(sender, "Live P2P").click();
     await expect(sender.getByRole("searchbox")).toBeVisible();
     expect(leaked).toBe(false);
@@ -192,11 +209,10 @@ test("opted-in peers deliver encrypted mail after a reload and honor timers thro
 test("a second browser stays locked, and replacement keys require explicit approval", async ({ page: sender, browser, request }) => {
   expect((await request.post(api + "/dev/reset")).ok()).toBe(true);
   const receiver = await browser.newPage();
-  const url = "/inbox?tab=messages&mode=offline";
+  const url = offlineUrl;
   const connect = async (p: Page) => {
     await p.goto(url);
-    await button(p, "Enable offline messages").click();
-    await expect(p.getByRole("searchbox")).toBeVisible();
+    await enroll(p);
   };
   const text = "Meet at the north entrance.";
   const field = sender.getByRole("textbox", { name: "Offline message", exact: true });
@@ -244,5 +260,103 @@ test("a second browser stays locked, and replacement keys require explicit appro
     }
   } finally {
     await receiver.close();
+  }
+});
+
+
+test("a recovery code links devices, preserves identity after loss and never restores past mail", async ({ page: sender, browser, request }) => {
+  expect((await request.post(api + "/dev/reset")).ok()).toBe(true);
+  const laptop = await browser.newPage();
+  const clients = [sender, laptop];
+  const secrets = ["Before linking.", "Only our two devices can read this.", "Received after recovery."];
+  const requests: string[] = [];
+  const watch = (p: Page) => p.on("request", r => {
+    if (r.url().startsWith(api + "/inbox")) requests.push(r.url() + (r.postData() ?? ""));
+  });
+  clients.forEach(watch);
+  const read = (p: Page, i: number) => p.getByRole("log").getByText(secrets[i], { exact: true });
+  const send = async (i: number) => {
+    await sender.getByRole("textbox", { name: "Offline message", exact: true }).fill(secrets[i]);
+    await button(sender, "Send encrypted message").click();
+    await expect(read(sender, i)).toBeVisible();
+  };
+  try {
+    await signIn(sender, "pia_moss", "Pia Moss");
+    await signIn(laptop, "tom_birch", "Tom Birch");
+    await Promise.all([sender.goto(offlineUrl), laptop.goto(offlineUrl)]);
+    for (const p of clients) await p.getByRole("combobox", { name: "Offline retention" }).selectOption("720");
+    const [otherCode, code] = await Promise.all([enroll(sender), enroll(laptop)]);
+    const baseline = await mailbox(laptop);
+    const laptopId = baseline.devices[0].deviceId;
+    const fresh = async () => {
+      // Reuse only the session, never the private device store.
+      const p = await browser.newPage({ storageState: await laptop.context().storageState({ indexedDB: false }),
+        viewport: { width: 360, height: 810 } });
+      clients.push(p); watch(p);
+      await p.goto(offlineUrl);
+      await expect(p.getByText("This browser doesn’t have your key")).toBeVisible();
+      return p;
+    };
+    await sender.getByRole("searchbox").fill("tom_birch");
+    await button(sender, "Write to @tom_birch").click();
+    await send(0);
+    await button(laptop, "Open conversation with @pia_moss").click();
+    await expect(read(laptop, 0)).toBeVisible();
+    const phone = await fresh();
+    const input = (p: Page) => p.getByLabel("Recovery code", { exact: true });
+    await input(phone).fill(otherCode);
+    await button(phone, "Link this device").click();
+    await expect(phone.getByText("Check your recovery code and try again.")).toBeVisible();
+    expect((await mailbox(phone)).devices).toHaveLength(1);
+    await input(phone).fill(code);
+    await button(phone, "Link this device").click();
+    await expect(phone.getByRole("searchbox")).toBeVisible();
+    const linked = await mailbox(phone);
+    expect(linked.devices).toHaveLength(2);
+    const phoneId = linked.devices.find((d: { deviceId: string }) => d.deviceId !== laptopId).deviceId;
+    expect((await mailbox(phone, phoneId)).messages).toHaveLength(0);
+    await send(1);
+    await expect(read(laptop, 1)).toBeVisible();
+    await button(phone, "Open conversation with @pia_moss").click();
+    await expect(read(phone, 1)).toBeVisible();
+    await expect(read(phone, 0)).toHaveCount(0);
+    const [a, b] = await Promise.all([mailbox(laptop, laptopId), mailbox(phone, phoneId)]);
+    expect(a.messages[1].clientId).toEqual(b.messages[0].clientId);
+    expect(a.messages[1].parcel.ciphertext === b.messages[0].parcel.ciphertext).toBe(false);
+    expect(a.messages[1].parcel.prekeyId === b.messages[0].parcel.prekeyId).toBe(false);
+    await phone.reload();
+    await button(phone, "Open conversation with @pia_moss").click();
+    await expect(read(phone, 1)).toBeVisible();
+    await button(phone, "Settings").click();
+    await button(phone, "Revoke other device").click();
+    await button(phone, "Confirm revocation").click();
+    await expect(button(phone, "Revoke other device")).toHaveCount(0);
+    await expect(laptop.getByText("This browser doesn’t have your key")).toBeVisible();
+    expect((await laptop.request.get(api + "/inbox/offline?deviceId=" + laptopId)).status()).toBe(409);
+    const replacement = await fresh();
+    await input(replacement).fill(code);
+    await button(replacement, "Recover and replace devices").click();
+    await button(replacement, "Revoke and recover").click();
+    await expect(replacement.getByRole("searchbox")).toBeVisible();
+    const restored = await mailbox(replacement);
+    expect(restored.device.keyId).toEqual(baseline.device.keyId);
+    expect(restored.devices).toHaveLength(1);
+    const newId = restored.devices[0].deviceId;
+    expect([laptopId, phoneId]).not.toContain(newId);
+    expect((await mailbox(replacement, newId)).messages).toHaveLength(0);
+    expect((await phone.request.get(api + "/inbox/offline?deviceId=" + phoneId)).status()).toBe(409);
+    await send(2);
+    await button(replacement, "Open conversation with @pia_moss").click();
+    await expect(read(replacement, 2)).toBeVisible();
+    await expect(read(replacement, 1)).toHaveCount(0);
+    await expect(sender.getByText("Encryption key changed")).toHaveCount(0);
+    for (const page of clients) {
+      expect(await page.evaluate(items => items.some(item => [localStorage, sessionStorage].some(
+        store => JSON.stringify(store).includes(item))), [...secrets, code, otherCode])).toBe(false);
+    }
+    expect(requests.some(raw => [...secrets, code, otherCode].some(value =>
+      raw.includes(value) || raw.includes(encodeURIComponent(value))))).toBe(false);
+  } finally {
+    await Promise.all(clients.slice(1).map(p => p.close()));
   }
 });

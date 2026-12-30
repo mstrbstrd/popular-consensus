@@ -132,6 +132,13 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 
 ## Current Focus
 
+### 30 December · Linked devices, key recovery and forward secrecy
+
+- [x] Let members [link up to five browsers](inbox.md#link-or-recover-devices) under one messaging identity. Allow individual revocation and complete device replacement. Preserve unexpired single-browser history until an explicit reset.
+- [x] Generate a recovery code on the client and store only the wrapped account signing key at the service. Restore the messaging identity for future messages. Keep prior message keys and local history out of the backup.
+- [x] Implement [forward secrecy for offline delivery](inbox.md#forward-secrecy-for-offline-delivery) using signed, single-use receiving keys and fresh ephemeral keys per device. Retire delivery keys after decryption, bound local history by expiry and pause sending on pool exhaustion.
+- [x] In the [live feed](resilience.md#encrypted-delivery-in-the-live-feed), verify separate copies, key retirement, revocation, an incorrect code, recovery without historical delivery and a new message. Keep the disappearing-message replay and live P2P chat.
+
 ### 30 December · Encrypted offline messages and disappearing history
 
 - [x] Keep live WebRTC chat as the default. Offer [offline delivery](inbox.md#try-offline-messages) when both members register a browser. Encrypt messages locally and warn when a contact’s key changes.
@@ -209,7 +216,7 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 **Next decisions for a pilot**
 
 - [ ] Agree on a recovery policy for legacy appeals filed without deadlines. Review how to handle another revision after an author withdraws the single linked draft.
-- [ ] Before a pilot, independently review device verification, metadata, key compromise, abuse controls and deletion in backups. Decide how to handle multiple devices, recovery and network relays. The MVP supports one offline browser per account and direct live connections.
+- [ ] Before a pilot, independently review the messaging protocol, client distribution, key verification, metadata and abuse limits. Evaluate encrypted device-to-device history transfer, key changes after compromise, recovery code rotation and relays for live chat. The current recovery flow intentionally excludes historical messages.
 - [ ] Before real payments, agree on recipients, dispute and refund rules and custody. All current campaigns use demo credits.
 - [ ] Review badge thresholds, correction requests and conduct expiry with pilot groups. Evaluate whether two completed appeals are enough evidence for the reviewer milestone.
 - [ ] Establish separately controlled jurors and custody. Define a fallback for an unavailable reviewer of a free editorial appeal.

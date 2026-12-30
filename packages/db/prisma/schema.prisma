@@ -113,16 +113,51 @@ model InboxSettings {
   offlineCount  Int         @default(0)
 }
 
-// One opt-in public key per account. Revocation removes both directions of
-// encrypted mail. Live WebRTC signaling is independent of these tables.
+// Preserve the original account anchor and all V1 rows. In V2 the public
+// identity certifies multiple independent endpoints and retention is shared.
 model OfflineDevice {
   userId         String           @id
   user           UserAccount      @relation(fields: [userId], references: [id], onDelete: Cascade)
   keyId          String           @unique
   publicKey      String
   retentionHours Int              @default(24)
+  version        Int              @default(1)
+  backupIv       String?
+  backupCipher   String?
+  endpoints      OfflineEndpoint[]
   sent           OfflineMessage[] @relation("OfflineSent")
   received       OfflineMessage[] @relation("OfflineReceived")
+}
+
+// No recovery secrets, private device keys or private prekeys are uploaded.
+model OfflineEndpoint {
+  deviceId     String          @id
+  userId       String
+  owner        OfflineDevice   @relation(fields: [userId], references: [userId], onDelete: Cascade)
+  deviceKey    String
+  certificate  String
+  createdAt    DateTime        @default(now())
+  prekeys      OfflinePrekey[]
+  parcels      OfflineParcel[]
+
+  @@index([userId])
+}
+
+model OfflinePrekey {
+  prekeyId  String          @id
+  deviceId  String
+  device    OfflineEndpoint @relation(fields: [deviceId], references: [deviceId], onDelete: Cascade)
+  prekey    String
+  proof     String
+  createdAt DateTime        @default(now())
+
+  @@index([deviceId, createdAt])
+}
+
+// Unlinked tombstones prevent re-registering revoked endpoints and spent
+// keys. Never store the account, key material, usage time or message ID here.
+model OfflineKeyClaim {
+  digest String @id
 }
 
 model OfflineMessage {
@@ -134,12 +169,34 @@ model OfflineMessage {
   ttlHours    Int
   iv          String
   ciphertext  String
+  // A V2 message keeps the original signer for surviving readers. Its
+  // encrypted content lives exclusively in the individual device parcels.
+  senderDeviceId   String?
+  senderDeviceKey  String?
+  senderCertificate String?
+  packetDigest     String?
+  parcels          OfflineParcel[]
   createdAt   DateTime
   expiresAt   DateTime
 
   @@index([senderId, expiresAt])
   @@index([recipientId, expiresAt])
   @@index([expiresAt])
+}
+
+model OfflineParcel {
+  clientId   String
+  message    OfflineMessage  @relation(fields: [clientId], references: [clientId], onDelete: Cascade)
+  deviceId   String
+  device     OfflineEndpoint @relation(fields: [deviceId], references: [deviceId], onDelete: Cascade)
+  prekeyId   String
+  ephemeral  String
+  iv         String
+  ciphertext String
+  signature  String
+
+  @@id([clientId, deviceId])
+  @@index([deviceId])
 }
 
 // Reject late retries even after deletion. No account, peer or message data.

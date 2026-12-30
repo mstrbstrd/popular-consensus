@@ -39,3 +39,25 @@
 @container (max-width: 350px) {
   .delivery-people .feed-face { display: none; }
 }
+
+.message-trials { display: flex; align-items: center; gap: 4px; padding: 4px; border-radius: 12px; background: #f2f6fa; width: fit-content; max-width: 100%; }
+.civic .message-trials button { font-size: 13px; padding: 5px 12px; border-radius: 9px; color: var(--dim); background: transparent; border: none; box-shadow: none; }
+.civic .message-trials button[aria-pressed=true] { color: var(--blue); background: white; box-shadow: 0 1px 4px #0c465224; }
+.device-demo .delivery-steps { grid-template-columns: repeat(8,minmax(0,1fr)); }
+.device-roster, .device-evidence { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 9px; }
+.device-evidence { grid-template-columns: 1fr 1fr; }
+.device-roster > div, .device-evidence > div { display: flex; align-items: center; gap: 9px; }
+.device-roster > div { border-radius: 12px; border: 1px solid #c4e5ed; padding: 11px; background: #f5fbff; }
+.device-demo :is(.device-roster,.device-evidence) svg { color: var(--blue); flex: none; }
+.device-demo .device-roster [data-state=removed] { background: #fff6f1; border-color: #f0d9cb; }
+.device-demo .device-roster [data-state=removed] :is(svg,small) { color: #944617; }
+.device-demo .device-roster [data-state=waiting] { background: transparent; border: 1px dashed #c5d1d8; color: var(--dim); }
+.device-demo .device-roster [data-state=waiting] svg { color: var(--dim); }
+.device-evidence { font-size: 13px; }
+@container (max-width: 535px) {
+  .device-roster { gap: 5px; }
+  .device-roster > div { padding: 9px 3px; text-align: center; flex-direction: column; gap: 4px; font-size: 12px; }
+  .device-roster small { font-size: 11px; }
+  .device-evidence { grid-template-columns: 1fr; gap: 6px; }
+  .civic .message-trials button { font-size: 12px; padding-inline: 8px; }
+}

@@ -1,4 +1,4 @@
-import { appendDelivery, deliverySteps, type DeliveryEvent } from "./feed-delivery";
+import { appendDelivery, appendDevice, deliverySteps, deviceSteps, type DeliveryEvent, type DeviceEvent } from "./feed-delivery";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { localRunnerResponse } from "./simulation-manager";
@@ -91,8 +91,10 @@ function logFor(run: FeedRun) {
   run.funding = funding;
   const delivery: DeliveryEvent[] = [];
   run.delivery = delivery;
+  const devices: DeviceEvent[] = [];
+  run.devices = devices;
   const complete = () => {
-    if (delivery.length !== deliverySteps.length) return false;
+    if (devices.length !== deviceSteps.length || delivery.length !== deliverySteps.length) return false;
     if (voters.size !== feedVoters || authors.size !== feedComments || reviews.length !== reviewSteps) return false;
     if (!campaigns.every(c => funding.some(e => e.topic === c.topic && (c.topic === releaseTopic ?
       e.status === "Released" && e.lateResultArtifactHash : e.status === "Funded" || e.status === "VoteFailed")))) return false;
@@ -103,8 +105,10 @@ function logFor(run: FeedRun) {
   function append(message: unknown): boolean {
     if (!message || typeof message !== "object" || Array.isArray(message)) return false;
     const { kind, topic, person, line, counts } = message as Record<string, unknown>;
-    if (kind === "delivery") return run.opened.length === topics.length &&
-      appendDelivery(delivery, message as Record<string, unknown>, run.startedAt);
+    if (kind === "device") return run.opened.length === topics.length &&
+      appendDevice(devices, message as Record<string, unknown>, run.startedAt);
+    if (kind === "delivery") return devices.length === deviceSteps.length &&
+      appendDelivery(delivery, message as Record<string, unknown>, devices.at(-1)!.ts);
     if (kind === "civic") return appendReview(reviews, message as Record<string, unknown>);
     if (!index(topic, topics.length)) return false;
     if (kind === "open") {

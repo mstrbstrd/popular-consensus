@@ -5,7 +5,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { balances, changes, ledger, reviewSteps } from "../../apps/web/src/civic-feed.ts";
 import { cases, cast } from "../../apps/web/src/feed-cast.ts";
 import { appendFunding, type FundingEvent } from "../../apps/web/src/feed-funding.ts";
-import { deliverySteps, appendDelivery, type DeliveryEvent } from "../../apps/web/src/feed-delivery.ts";
+import { deliverySteps, appendDelivery, appendDevice, deviceSteps, type DeliveryEvent, type DeviceEvent } from "../../apps/web/src/feed-delivery.ts";
 import { FeedManager, feedResponse } from "../../apps/web/src/feed-manager.ts";
 import { civicFixture, fundingFixture } from "../../e2e/fixtures/feed-fixture.ts";
 
@@ -113,12 +113,13 @@ test("resuming needs a matching run, advances each cursor independently and sani
 
 test("only a complete, successful run publishes four aggregate results after worker cleanup", t => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
-  for (const mode of ["success", "incomplete-delivery", "exit-error", "missing", "duplicate", "bad-count", "fraction", "funding-mismatch"]) {
+  for (const mode of ["success", "missing-device", "incomplete-delivery", "exit-error", "missing", "duplicate", "bad-count", "fraction", "funding-mismatch"]) {
     const { manager, send, fill, read, child } = fixture();
     manager.start(root);
     fill();
     const start = Date.now();
     t.mock.timers.tick(30000);
+    if (mode !== "missing-device") deviceSteps.forEach(stage => send({ kind: "device", stage, ts: start }));
     const steps = mode === "incomplete-delivery" ? deliverySteps.slice(0, -1) : deliverySteps;
     steps.forEach((stage, i) => send({ kind: "delivery", stage, ts: start + [0, 3, 6, 10, 14, 18, 30][i] * 1000 }));
     const counts = [51, 39, 10];
@@ -699,4 +700,22 @@ test("delivery milestones reject private fields, reordered checks and impossible
   assert.equal(append("cleared", 23001), false);
   assert.deepEqual(events.map(e => e.stage), deliverySteps);
   assert.doesNotMatch(JSON.stringify(events), /hidden/);
+});
+
+
+test("device milestones cannot skip recovery, leak key material or repeat a link", () => {
+  const ts = Date.now() - 2000;
+  const log: DeviceEvent[] = [];
+  const record = (stage: string, extra = {}) => appendDevice(log, { kind: "device", stage, ts, ...extra }, ts);
+  for (const field of ["code", "backup", "deviceId", "publicKey", "userId", "packet", "secret"]) {
+    assert.equal(record("registered", { [field]: "private" }), false);
+  }
+  assert.equal(record("registered", { ts: ts - 500 }), false);
+  assert.equal(record("registered", { ts: ts + 60000 }), false);
+  for (const stage of deviceSteps) {
+    if (stage !== "resumed") assert.equal(record("resumed"), false);
+    assert.equal(record(stage), true);
+    assert.equal(record(stage), false);
+  }
+  assert.deepEqual(log, deviceSteps.map(stage => ({ stage, ts })));
 });

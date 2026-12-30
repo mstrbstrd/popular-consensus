@@ -11,7 +11,7 @@ import { liveProfileBadges } from "../src/live-profile-badges";
 import { Appeals, EscrowStatus, Receipt, Resubmission, Wallets } from "./FeedSettlement";
 import { campaigns, challengeTopic, releaseDays, releaseTopic, type FundingEvent } from "../src/feed-funding";
 import { FeedFunding, reviewCue } from "./FeedFunding";
-import { FeedDelivery } from "./FeedDelivery";
+import { FeedDelivery, FeedDevices } from "./FeedDelivery";
 import { JuryTimeline } from "./JuryTimeline";
 
 type Book = ReturnType<typeof ledger>;
@@ -201,9 +201,10 @@ function People({ book, events, account, show, choose }: {
 
 const views = [["Moderation", ShieldCheck], ["Appeals", Scale], ["Funding", PiggyBank], ["Messages", LockKeyhole], ["Wallets", Wallet], ["PC ledger", Coins], ["People", UsersRound]] as const;
 
-export function CivicFeed({ events, status, focus, delivery = [], funding = [], counts }: {
-  events: CivicEvent[]; delivery?: FeedRun["delivery"]; funding?: FundingEvent[]; counts?: number[][]; status: FeedRun["status"]; focus: { caseId: number | "funding" | "arbitration" | "resubmission" | "messages" } | null;
+export function CivicFeed({ events, status, focus, devices = [], delivery = [], funding = [], counts }: {
+  events: CivicEvent[]; devices?: FeedRun["devices"]; delivery?: FeedRun["delivery"]; funding?: FundingEvent[]; counts?: number[][]; status: FeedRun["status"]; focus: { caseId: number | "funding" | "arbitration" | "resubmission" | "messages" | "devices" } | null;
 }) {
+  const [deviceView, setDeviceView] = useState(true);
   const [highlight, setHighlight] = useState<number>();
   const [arbitrationFirst, setArbitrationFirst] = useState(false);
   const [tab, setTab] = useState<typeof views[number][0]>("Moderation");
@@ -234,9 +235,10 @@ export function CivicFeed({ events, status, focus, delivery = [], funding = [], 
   }
   useEffect(() => {
     const review = new URLSearchParams(window.location.search).get("review");
-    if (review === "arbitration" || review === "resubmission" || review === "messages") {
+    if (review === "arbitration" || review === "resubmission" || review === "messages" || review === "devices") {
+      setDeviceView(review !== "messages");
       setArbitrationFirst(review === "arbitration");
-      setTab(review === "messages" ? "Messages" : "Appeals");
+      setTab(review === "messages" || review === "devices" ? "Messages" : "Appeals");
       if (window.location.hash === "#live-reviews") document.getElementById("live-reviews")?.scrollIntoView();
     }
   }, []);
@@ -246,7 +248,10 @@ export function CivicFeed({ events, status, focus, delivery = [], funding = [], 
       setTab("Appeals");
       setHighlight(undefined);
     }
-    else if (focus?.caseId === "messages") setTab("Messages");
+    else if (focus?.caseId === "messages" || focus?.caseId === "devices") {
+      setDeviceView(focus.caseId === "devices");
+      setTab("Messages");
+    }
     else if (focus?.caseId === "funding") setTab("Funding");
     else if (focus) choose(focus.caseId);
   }, [focus]);
@@ -278,8 +283,14 @@ export function CivicFeed({ events, status, focus, delivery = [], funding = [], 
         appeals={id => { setHighlight(id); setTab("Appeals"); reveal(); }} />}
       {tab === "Appeals" && <Appeals {...{ events, show, choose, live, highlight, arbitrationFirst }} />}
       {tab === "Funding" && <FeedFunding funding={funding} stopped={status === "cancelled" || status === "failed"} counts={counts} />}
-      {tab === "Messages" && <FeedDelivery events={delivery} live={live} />}
-      {tab === "Wallets" && <Wallets {...{ delivery, events, show, choose, status, funding, counts }} />}
+      {tab === "Messages" && <>
+        <div className="message-trials" role="group" aria-label="Message simulations">
+          <button type="button" aria-pressed={deviceView} onClick={() => setDeviceView(true)}>Devices &amp; recovery</button>
+          <button type="button" aria-pressed={!deviceView} onClick={() => setDeviceView(false)}>Disappearing messages</button>
+        </div>
+        {deviceView ? <FeedDevices events={devices} live={live} /> : <FeedDelivery events={delivery} live={live} />}
+      </>}
+      {tab === "Wallets" && <Wallets {...{ devices, delivery, events, show, choose, status, funding, counts }} />}
       {tab === "PC ledger" && <Registry {...{ book, show, choose }} />}
       {tab === "People" && <People {...{ book, events, account, show, choose }} />}
     </div>

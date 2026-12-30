@@ -1,45 +1,34 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { inbox, InboxError, type OfflineKey, type OfflineLetter, type OfflineMailbox } from "../../src/inbox";
-import { loadDevice, type Device } from "../../src/offline-crypto";
-
-type Snapshot = { box: OfflineMailbox; device: Device | null; now: () => number };
+import { InboxError, type OfflineKey, type OfflineLetter } from "../../src/inbox";
+import { snapshot, visibleUntil, type Snapshot } from "./offlineTransport";
 
 export function useOffline(actor: string, registration: OfflineKey, peerId: string | undefined, onRefresh: () => Promise<void>) {
   const [data, setData] = useState<Snapshot>();
   const [error, setError] = useState("");
   const request = useRef<AbortController | null>(null);
   const timer = useRef<number>(0);
-  const { publicKey, keyId } = registration;
+  const { publicKey, keyId, version } = registration;
   const refresh = useCallback(async () => {
     if (!request.current) return;
     window.clearTimeout(timer.current);
     request.current.abort();
     const controller = request.current = new AbortController();
     try {
-      const query = new URLSearchParams({ userId: actor });
-      if (peerId) query.set("peerId", peerId);
-      const wall = Date.now(), start = performance.now();
-      const box = await inbox<OfflineMailbox>("/offline?" + query, undefined,
+      const next = await snapshot(actor, { publicKey, keyId, version }, peerId,
         AbortSignal.any([controller.signal, AbortSignal.timeout(9000)]));
-      if (controller.signal.aborted) return;
-      const server = Date.parse(box.serverTime);
-      if (box.userId !== actor || box.device?.keyId !== keyId || box.device.publicKey !== publicKey ||
-          (box.peer && box.peer.id !== peerId) || !Number.isFinite(server)) {
-        setData(undefined); setError("Your inbox changed. Please refresh.");
-        void onRefresh();
-        return;
-      }
-      const local = await loadDevice(actor).catch(() => null);
-      if (controller.signal.aborted) return;
-      const matched = local?.keyId === keyId && local.publicKey === publicKey;
-      // Apply the server's deadline even if our wall clock is offset. Include time
-      // spent asleep and don't let a backward clock adjustment prolong a message.
-      const now = () => server + Math.max(Date.now() - wall, performance.now() - start);
-      setData(last => ({ box, device: matched ? last?.device ?? local : null, now }));
+      if (controller.signal.aborted || !next) return;
+      setData(last => {
+        const previous = last?.device, current = next.device;
+        if (previous && current && previous.keyId === current.keyId &&
+            (!("deviceId" in current) || ("deviceId" in previous && current.deviceId === previous.deviceId))) {
+          return { ...next, device: previous };
+        }
+        return next;
+      });
       setError("");
     } catch (e) {
       if (controller.signal.aborted) return;
-      if (e instanceof InboxError && [401, 403].includes(e.status)) {
+      if (e instanceof InboxError && [401, 403, 409].includes(e.status)) {
         setData(undefined);
         void onRefresh();
       }
@@ -49,7 +38,7 @@ export function useOffline(actor: string, registration: OfflineKey, peerId: stri
         timer.current = window.setTimeout(refresh, 2600);
       }
     }
-  }, [actor, publicKey, keyId, peerId, onRefresh]);
+  }, [actor, publicKey, keyId, version, peerId, onRefresh]);
 
   useEffect(() => {
     request.current = new AbortController();
@@ -86,8 +75,7 @@ function useActiveLetters(data?: Snapshot) {
   const now = data?.now() ?? 0;
   const active: { letter: OfflineLetter; remaining: number }[] = [];
   if (data) for (const letter of data.box.messages) {
-    const deadline = Math.min(Date.parse(letter.expiresAt),
-      Date.parse(letter.createdAt) + data.box.timersMs[letter.ttlHours]);
+    const deadline = visibleUntil(data.box, letter);
     if (deadline > now) active.push({ letter, remaining: deadline - now });
   }
   const next = Math.min(...active.map(item => item.remaining));

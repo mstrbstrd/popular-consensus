@@ -1,5 +1,5 @@
 import { runDelivery, type DeliveryNotice } from "./feed-delivery.ts";
-import { deliverySteps } from "../../apps/web/src/feed-delivery.ts";
+import { deliverySteps, deviceSteps } from "../../apps/web/src/feed-delivery.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { memberName, topics } from "../../apps/web/src/fictional-feed.ts";
@@ -272,12 +272,15 @@ test("a real result challenge, two early refusals, collection after 48h and a se
 });
 
 
-test("two signed-in sandbox members enforce the offline cap, miss one delivery and clear both mailboxes", {
-  skip: process.env.RUN_CROWD_SANDBOX_TESTS !== "true", timeout: 60000
+test("two signed-in sandbox members link and recover devices, retire one-use keys and expire both messages", {
+  skip: process.env.RUN_CROWD_SANDBOX_TESTS !== "true", timeout: 100000
 }, async () => {
   await withSandbox(async (origin, signal) => {
-    const notices: DeliveryNotice[] = [];
-    await runDelivery(origin, signal, async notice => { notices.push(notice); });
+    const all: DeliveryNotice[] = [];
+    await runDelivery(origin, signal, async notice => { all.push(notice); });
+    assert.deepEqual(all.map(n => n.stage), [...deviceSteps, ...deliverySteps]);
+    assert.ok(all.every(n => Object.keys(n).sort().join() === "kind,stage,ts"));
+    const notices = all.filter(n => n.kind === "delivery");
     assert.deepEqual(notices.map(n => n.stage), deliverySteps);
     assert.ok(notices.every(n => Object.keys(n).sort().join() === "kind,stage,ts"));
     assert.ok(notices[4].ts - notices[2].ts >= 8000);

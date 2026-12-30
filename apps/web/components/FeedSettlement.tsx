@@ -5,7 +5,7 @@ import { balances } from "../src/civic-feed";
 import { liveProfileBadges } from "../src/live-profile-badges";
 import { campaigns, challengeHours, releaseDays, type FundingEvent } from "../src/feed-funding";
 import { topics } from "../src/fictional-feed";
-import type { DeliveryEvent } from "../src/feed-delivery";
+import type { DeliveryEvent, DeviceEvent } from "../src/feed-delivery";
 import type { CivicEvent } from "../src/feed-types";
 import "./feed-settlement.css";
 
@@ -46,7 +46,7 @@ export function Receipt({ event, events }: { event: CivicEvent; events: CivicEve
   </details>;
 }
 
-function saveRecord(events: CivicEvent[], status: string, funding: FundingEvent[], delivery: DeliveryEvent[], counts?: number[][]) {
+function saveRecord(events: CivicEvent[], status: string, funding: FundingEvent[], delivery: DeliveryEvent[], devices: DeviceEvent[], counts?: number[][]) {
   const directory = events[0].directory!;
   const record = {
     scope: "Local simulation on a disposable test chain.",
@@ -57,6 +57,7 @@ function saveRecord(events: CivicEvent[], status: string, funding: FundingEvent[
       arbitrationHome: g.arbitrationHome, arbitrator: g.arbitrator })),
     appealWindowSeconds, reserveEscalationSeconds, councilEscalationSeconds, arbitrationDelaySeconds, arbitrationWindowSeconds,
     resubmissionDays, resubmissionDelaySeconds,
+    devices: devices.map(({ stage, ts }) => ({ stage, time: new Date(ts).toISOString() })),
     delivery: delivery.map(({ stage, ts }) => ({ stage, time: new Date(ts).toISOString() })),
     crowdfunding: {
       scope: "Separate local demo ledger. Public campaign totals only.",
@@ -120,7 +121,7 @@ function saveRecord(events: CivicEvent[], status: string, funding: FundingEvent[
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function Wallets({ events, show, choose, status, funding, delivery, counts }: View & { delivery: DeliveryEvent[]; status: string; funding: FundingEvent[]; counts?: number[][] }) {
+export function Wallets({ events, show, choose, status, funding, delivery, devices, counts }: View & { devices: DeviceEvent[]; delivery: DeliveryEvent[]; status: string; funding: FundingEvent[]; counts?: number[][] }) {
   const directory = events[0]?.directory;
   const wallet = events.at(-1)?.wallet;
   if (!wallet || !directory) return <p>Wallet balances appear after the local funding check.</p>;
@@ -132,7 +133,7 @@ export function Wallets({ events, show, choose, status, funding, delivery, count
   return <>
     <div className="trial-title">
       <h2>Funded test wallets</h2>
-      <button type="button" onClick={() => saveRecord(events, status, funding, delivery, counts)}><Download size={15} /> Save record</button>
+      <button type="button" onClick={() => saveRecord(events, status, funding, delivery, devices, counts)}><Download size={15} /> Save record</button>
     </div>
     <div className="trial-funding">
       <b><Wallet size={17} />{format(total)} in wallets</b>
