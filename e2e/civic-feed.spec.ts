@@ -1,3 +1,4 @@
+import { deliverySteps } from "../apps/web/src/feed-delivery";
 import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 import { civicFixture, fundingFixture } from "./fixtures/feed-fixture";
@@ -586,4 +587,38 @@ test("a seven-day wait blocks the first attempt, then a moderator reads the link
   expect(reviewed.balances).toEqual(paid.balances);
   expect(reviewed.questionBonds).toEqual(paid.questionBonds);
   expect(reviewed.reputation).toEqual(paid.reputation);
+});
+
+
+test("message checks advance, replay on a phone, and export only the recorded stages and times", async ({ page }) => {
+  const startedAt = Date.now() - 35000;
+  const delivery = deliverySteps.map((stage, i) => ({ stage, ts: startedAt + [0, 3, 6, 10, 14, 18, 30][i] * 1000 }));
+  let count = 4;
+  await page.route("**/api/simulations/feed*", route => route.fulfill({ json: { enabled: true, run: {
+    id: "messages", status: "running", startedAt, opened: [0], offset: 0, events: [], civic: civicFixture(startedAt),
+    delivery: delivery.slice(0, count)
+  } } }));
+  await page.setViewportSize({ width: 360, height: 850 });
+  await page.goto("/feed?live=1&review=messages#live-reviews");
+  const panel = page.getByRole("region", { name: "Encrypted offline delivery" });
+  await expect(panel).toContainText("Tom’s shorter limit wins");
+  await expect(panel.getByRole("button", { name: "Replay" })).toHaveCount(0);
+  count = 5;
+  await expect(panel).toContainText("Expired unread");
+  count = 6;
+  await expect(panel).toContainText("Decrypted by Tom");
+  count = 7;
+  await expect(panel).toContainText("Both inboxes are empty");
+  await expect(panel.getByText("Gone")).toHaveCount(2);
+  await panel.getByRole("button", { name: "Replay" }).click();
+  await expect(panel).toContainText("Both members opt in");
+  await panel.getByRole("button", { name: "End replay" }).click();
+  await expect(panel).toContainText("Both inboxes are empty");
+  expect(await page.locator("#live-reviews").evaluate(e => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(1);
+  const review = page.locator("#live-reviews");
+  await review.getByRole("button", { name: "Wallets" }).click();
+  const download = page.waitForEvent("download");
+  await review.getByRole("button", { name: "Save record" }).click();
+  const record = JSON.parse(await readFile(await (await download).path(), "utf8"));
+  expect(record.delivery).toEqual(delivery.map(({ stage, ts }) => ({ stage, time: new Date(ts).toISOString() })));
 });

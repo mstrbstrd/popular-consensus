@@ -182,9 +182,17 @@ and links back to the original dispute.
 
 Sign in and open [Inbox](http://127.0.0.1:3000/inbox) for comments, review
 updates and chat invitations. Select **Settings** to choose alerts and
-manage blocked members. Choose **Message** on another member’s profile to
-invite them to a direct chat. Both people must be online and able to
-connect directly. See [the inbox guide](docs/inbox.md) for privacy limits.
+manage blocked members. **Live P2P** connects two online browsers directly.
+For [offline messages](http://127.0.0.1:3000/inbox?tab=messages&mode=offline),
+both people can opt in on one browser each. Choose a retention limit and
+a timer per message. The shortest limit applies from send time, even if
+the recipient is away. See [the inbox guide](docs/inbox.md) for key and
+privacy limits.
+
+In the [live feed](http://127.0.0.1:3000/feed?live=1&review=messages#live-reviews),
+choose **Messages** to follow two encrypted deliveries. One expires unread.
+The other reaches Tom and then disappears. **Replay** repeats the seven
+recorded checks at double speed.
 
 ### Fund a poll
 

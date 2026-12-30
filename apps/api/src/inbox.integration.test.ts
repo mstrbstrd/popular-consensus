@@ -1,7 +1,9 @@
+import { createECDH, createHash, randomBytes, randomUUID } from "node:crypto";
 import { prisma } from "@pc/db";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hashSessionToken, newSessionToken } from "./auth";
 import { dataSignal } from "./chat-signals";
+import { purgeExpired, timersMs } from "./offline-mail";
 import { resetDemoData } from "./seed";
 import { buildServer } from "./server";
 
@@ -29,6 +31,20 @@ it("allows a single gathered data channel and rejects non-chat signals", () => {
   ]) expect(dataSignal(bad, "offer")).toBe(false);
 });
 
+it("uses real message timers unless both sandbox switches are enabled", () => {
+  try {
+    const normal = { 1: 3600_000, 24: 86400_000, 168: 604800_000, 720: 2592000_000 };
+    vi.stubEnv("PC_CROWD_SANDBOX", "false");
+    vi.stubEnv("PC_OFFLINE_FAST_TIMERS", "true");
+    expect(timersMs()).toEqual(normal);
+    vi.stubEnv("PC_CROWD_SANDBOX", "true");
+    vi.stubEnv("PC_OFFLINE_FAST_TIMERS", "false");
+    expect(timersMs()).toEqual(normal);
+    vi.stubEnv("PC_OFFLINE_FAST_TIMERS", "true");
+    expect(timersMs()).toEqual({ 1: 8000, 24: 20000, 168: 40000, 720: 60000 });
+  } finally { vi.unstubAllEnvs(); }
+});
+
 describe.skipIf(process.env.RUN_DB_TESTS !== "true")("session-only personal inbox", () => {
   const alice = "demo-proposer", bob = "demo-resident", other = "demo-curator", questionId = "question-geese-demo";
   const headers: Record<string, { authorization: string }> = {};
@@ -51,7 +67,7 @@ describe.skipIf(process.env.RUN_DB_TESTS !== "true")("session-only personal inbo
     }
     app = buildServer();
   });
-  afterEach(async () => { vi.useRealTimers(); await app.close(); });
+  afterEach(async () => { vi.useRealTimers(); vi.unstubAllEnvs(); await app.close(); });
   afterAll(() => prisma.$disconnect());
   const get = (key: string, suffix = "") => app.inject({ method: "GET", url: "/inbox" + suffix, headers: headers[key] });
   const inbox = async (key: string) => (await get(key)).json();
@@ -78,7 +94,7 @@ describe.skipIf(process.env.RUN_DB_TESTS !== "true")("session-only personal inbo
     expect(result.headers["cache-control"]).toContain("no-store");
     expect(result.json().me).toEqual({ id: alice, displayName: "Demo Proposer", username: "demo_proposer" });
     expect((await get(alice, "/people?q=@demo_res")).json()).toEqual({
-      users: [{ id: bob, displayName: "Demo Resident", username: "demo_resident" }]
+      users: [{ id: bob, displayName: "Demo Resident", username: "demo_resident", offline: null }]
     });
     expect((await get(alice, "/people?q=demo_challenger")).json()).toEqual({ users: [] });
     expect((await invite(alice, alice)).statusCode).toBe(403);
@@ -227,5 +243,259 @@ describe.skipIf(process.env.RUN_DB_TESTS !== "true")("session-only personal inbo
     expect(JSON.stringify(result)).not.toContain("Private reason");
     await post(alice, "settings", { reviews: false });
     expect((await inbox(alice)).unread).toBe(0);
+  });
+
+  describe("encrypted offline mail", () => {
+    function device(bytes = createECDH("prime256v1").generateKeys()) {
+      return { publicKey: bytes.toString("base64url"), keyId: createHash("sha256").update(bytes).digest("hex") };
+    }
+    const a = device(), b = device(), c = device();
+    const mail = async (user: string, peer = "") => (await get(user, "/offline?userId=" + user + (peer ? "&peerId=" + peer : ""))).json();
+    const enable = (user: string, key: typeof a, retentionHours?: number) =>
+      post(user, "offline/enable", { ...key, retentionHours });
+    const envelope = (ttlHours = 24) => ({
+      clientId: randomUUID(), senderId: alice, recipientId: bob, senderKeyId: a.keyId, recipientKeyId: b.keyId,
+      ttlHours, iv: randomBytes(12).toString("base64url"), ciphertext: randomBytes(34).toString("base64url")
+    });
+    const send = (payload: object, user = alice) => post(user, "offline/messages", payload);
+    const set = (user: string, keyId: string, retentionHours: number) =>
+      post(user, "offline/retention", { keyId, retentionHours });
+
+    it("requires session, current keys, explicit consent and a canonical envelope", async () => {
+      expect((await get("visitor", "/offline")).statusCode).toBe(401);
+      expect((await get(alice, "/offline?userId=" + bob)).statusCode).toBe(403);
+      expect((await post(alice, "offline/enable", { actor: bob, ...a })).statusCode).toBe(403);
+      expect((await enable(alice, { ...a, keyId: b.keyId })).statusCode).toBe(400);
+      const invalid = Buffer.alloc(65);
+      invalid[0] = 4;
+      expect((await enable(alice, device(invalid))).statusCode).toBe(400);
+      expect((await enable(alice, a, 100)).statusCode).toBe(400);
+      expect((await mail(alice)).device).toBeNull();
+      expect((await enable(alice, a)).statusCode).toBe(200);
+      expect((await enable(alice, a)).statusCode).toBe(200);
+      expect((await enable(alice, b)).statusCode).toBe(409);
+      expect((await enable(other, a)).statusCode).toBe(409);
+      expect((await send(envelope())).statusCode).toBe(409);
+      expect((await enable(bob, b)).statusCode).toBe(200);
+      expect((await mail(alice, bob)).peer).toMatchObject({ id: bob, offline: { ...b, retentionHours: 24 } });
+      expect((await get(bob, "/people?q=proposer")).json().users[0].offline).toEqual({ ...a, retentionHours: 24 });
+      expect((await send(envelope(), other)).statusCode).toBe(403);
+      expect((await send({ ...envelope(), recipientId: alice })).statusCode).toBe(403);
+      expect((await send({ ...envelope(), senderKeyId: b.keyId })).statusCode).toBe(409);
+      expect((await send({ ...envelope(), recipientKeyId: c.keyId })).statusCode).toBe(409);
+      for (const extra of [
+        { body: "no plaintext" }, { expiresAt: new Date() }, { ttlHours: 0 }, { clientId: "x" },
+        { iv: "x=" }, { ciphertext: "plain text" }, { ciphertext: "A".repeat(10689) }
+      ]) expect((await send({ ...envelope(), ...extra })).statusCode).toBe(400);
+      expect(await prisma.offlineMessage.count()).toBe(0);
+    });
+
+    it("retains one shared ciphertext across logout, limits alerts to generic text and isolates live chat", async () => {
+      await enable(alice, a, 168);
+      await enable(bob, b, 24);
+      const events = await prisma.registryEvent.count();
+      const chat = (await invite()).json().chat;
+      await post(bob, "chats/" + chat.id + "/answer", { answer });
+      const env = envelope(720);
+      const replies = await Promise.all([send(env), send(env)]);
+      expect(replies.map(r => r.statusCode)).toEqual([200, 200]);
+      const letter = replies[0].json().message;
+      expect(replies[1].json().message).toEqual(letter);
+      expect(letter).toMatchObject({ ...env, senderPublicKey: a.publicKey, recipientPublicKey: b.publicKey, peer: { id: bob } });
+      expect(Date.parse(letter.expiresAt) - Date.parse(letter.createdAt)).toBe(86400_000);
+      expect((await send({ ...env, ttlHours: 24 })).statusCode).toBe(409);
+      expect((await mail(alice)).messages).toEqual([letter]);
+      expect((await mail(other)).messages).toEqual([]);
+      expect((await inbox(bob)).chats[0].status).toBe("Connected");
+      await app.inject({ method: "POST", url: "/auth/logout", headers: headers[bob] });
+      expect((await get(bob, "/offline")).statusCode).toBe(401);
+      await login(bob, "returning");
+      headers[bob] = headers.returning;
+      const response = await get(bob, "/offline");
+      expect(response.headers["cache-control"]).toContain("no-store");
+      expect(response.json().messages).toMatchObject([{ ...env, peer: { id: alice, offline: a } }]);
+      const incoming = await inbox(bob);
+      expect(incoming.unread).toBe(1);
+      expect(incoming.notifications[0]).toMatchObject({ kind: "message", peerId: alice, text: "You have an encrypted offline message." });
+      expect(JSON.stringify(incoming)).not.toContain(env.ciphertext);
+      expect((await get(bob, "/count")).json()).toEqual({ unread: 1 });
+      await post(bob, "read", { ids: [incoming.notifications[0].id] });
+      expect((await inbox(bob)).unread).toBe(0);
+      await post(bob, "settings", { messages: false });
+      expect((await inbox(bob)).notifications).toEqual([]);
+      expect(await prisma.offlineMessage.count()).toBe(1);
+      expect(await prisma.registryEvent.count()).toBe(events);
+    });
+
+    it("excludes unread mail at the exact deadline before cleanup, then purges ciphertext and rejects late retries", async () => {
+      vi.stubEnv("PC_CROWD_SANDBOX", "true");
+      vi.stubEnv("PC_OFFLINE_FAST_TIMERS", "true");
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const start = Date.now();
+      await enable(alice, a, 168);
+      await enable(bob, b);
+      const env = envelope(1);
+      const row = (await send(env)).json().message;
+      expect(Date.parse(row.expiresAt)).toBe(start + 8000);
+      vi.setSystemTime(start + 7999);
+      expect((await mail(bob)).messages).toHaveLength(1);
+      expect((await inbox(bob)).unread).toBe(1);
+      vi.setSystemTime(start + 8000);
+      expect((await mail(bob)).messages).toEqual([]);
+      expect((await mail(alice)).messages).toEqual([]);
+      expect((await inbox(bob)).unread).toBe(0);
+      expect((await send(env)).statusCode).toBe(409);
+      expect(await prisma.offlineMessage.count()).toBe(1);
+      await purgeExpired();
+      expect(await prisma.offlineMessage.count()).toBe(0);
+      expect((await send(env)).statusCode).toBe(409);
+      expect(await prisma.offlineReceipt.count()).toBe(1);
+      vi.setSystemTime(start + 60_000);
+      await purgeExpired();
+      expect(await prisma.offlineReceipt.count()).toBe(0);
+      expect((await prisma.inboxSettings.findUniqueOrThrow({ where: { userId: alice } })).offlineWindow).toBeNull();
+    });
+
+    it("removes expired ciphertext on server startup and while both inboxes are idle", async () => {
+      vi.stubEnv("PC_CROWD_SANDBOX", "true");
+      vi.stubEnv("PC_OFFLINE_FAST_TIMERS", "true");
+      await enable(alice, a);
+      await enable(bob, b);
+      async function expire() {
+        const env = envelope();
+        expect((await send(env)).statusCode).toBe(200);
+        await prisma.offlineMessage.update({ where: { clientId: env.clientId }, data: { expiresAt: new Date(0) } });
+      }
+      const removed = async () => expect(await prisma.offlineMessage.count()).toBe(0);
+      await expire();
+      await app.listen({ port: 0, host: "127.0.0.1" });
+      await vi.waitFor(removed, { timeout: 2500 });
+      await expire();
+      await vi.waitFor(removed, { timeout: 3500 });
+    }, 10000);
+
+    it("applies both retention limits from acceptance and never lengthens existing deadlines", async () => {
+      vi.stubEnv("PC_CROWD_SANDBOX", "true");
+      vi.stubEnv("PC_OFFLINE_FAST_TIMERS", "true");
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const start = Date.now();
+      await enable(alice, a, 168);
+      await enable(bob, b, 720);
+      const env = envelope(720);
+      expect(Date.parse((await send(env)).json().message.expiresAt)).toBe(start + 40_000);
+      vi.setSystemTime(start + 10_000);
+      expect((await set(bob, a.keyId, 1)).statusCode).toBe(409);
+      expect((await set(bob, b.keyId, 24)).statusCode).toBe(200);
+      expect((await set(bob, b.keyId, 720)).statusCode).toBe(200);
+      const clipped = (await mail(alice)).messages[0];
+      expect(clipped.ttlHours).toBe(720);
+      expect(Date.parse(clipped.expiresAt)).toBe(start + 20_000);
+      expect((await send(env)).json().message).toEqual(clipped);
+      expect((await set(alice, a.keyId, 1)).statusCode).toBe(200);
+      expect(await prisma.offlineMessage.count()).toBe(0);
+      expect((await mail(bob)).messages).toEqual([]);
+    });
+
+    it("serializes simultaneous block and delivery, clears both directions, and requires fresh consent after opt-out", async () => {
+      await enable(alice, a);
+      await enable(bob, b);
+      await enable(other, c);
+      const keep = { ...envelope(), recipientId: other, recipientKeyId: c.keyId };
+      await send(keep);
+      await send(envelope());
+      await send({ ...envelope(), recipientId: alice, recipientKeyId: a.keyId, senderId: bob, senderKeyId: b.keyId }, bob);
+      const [delivery, blocked] = await Promise.all([send(envelope()), post(bob, "block", { userId: alice, blocked: true })]);
+      expect(blocked.statusCode).toBe(200);
+      expect([200, 403]).toContain(delivery.statusCode);
+      expect((await send(envelope())).statusCode).toBe(403);
+      expect((await mail(bob, alice)).peer).toBeNull();
+      expect((await mail(alice, bob)).peer).toBeNull();
+      expect((await mail(alice)).messages).toMatchObject([keep]);
+      await post(bob, "block", { userId: alice, blocked: false });
+      expect((await mail(bob)).messages).toEqual([]);
+      expect((await send(envelope())).statusCode).toBe(200);
+      expect((await post(bob, "settings", { allowMessages: false, keyId: null })).statusCode).toBe(409);
+      expect((await post(bob, "settings", { allowMessages: false, keyId: c.keyId })).statusCode).toBe(409);
+      expect((await inbox(bob)).settings.allowMessages).toBe(true);
+      expect((await post(bob, "settings", { allowMessages: false, keyId: b.keyId })).statusCode).toBe(200);
+      expect((await enable(bob, b)).statusCode).toBe(403);
+      expect((await mail(bob)).device).toBeNull();
+      expect((await send(envelope())).statusCode).toBe(403);
+      await post(bob, "settings", { allowMessages: true });
+      expect((await send(envelope())).statusCode).toBe(409);
+      expect((await mail(alice)).messages).toMatchObject([keep]);
+    });
+
+    it("scopes deletion, checks stale revocations and keeps live messaging independent", async () => {
+      await enable(alice, a);
+      await enable(bob, b);
+      await enable(other, c);
+      const env = envelope();
+      await send(env);
+      await send(envelope());
+      await post(other, "offline/delete", { clientId: env.clientId, keyId: c.keyId });
+      expect((await mail(bob)).messages).toHaveLength(2);
+      await post(bob, "offline/delete", { clientId: env.clientId, keyId: b.keyId });
+      expect((await mail(alice)).messages).toHaveLength(1);
+      expect((await send(env)).statusCode).toBe(409);
+      await post(alice, "offline/delete", { keyId: a.keyId });
+      expect((await mail(bob)).messages).toHaveLength(0);
+      expect((await send(envelope())).statusCode).toBe(200);
+      const chat = (await invite()).json().chat;
+      expect((await post(bob, "offline/disable", { keyId: b.keyId })).statusCode).toBe(200);
+      expect((await inbox(bob)).chats[0].id).toBe(chat.id);
+      expect((await mail(alice)).messages).toEqual([]);
+      expect((await mail(bob)).device).toBeNull();
+      const replacement = device();
+      await enable(bob, replacement);
+      expect((await post(bob, "offline/disable", { keyId: b.keyId })).statusCode).toBe(409);
+      expect((await send(envelope())).statusCode).toBe(409);
+      expect((await mail(bob)).device.keyId).toEqual(replacement.keyId);
+    });
+
+    it("permits simultaneous revocations with two-way mail", async () => {
+      await enable(alice, a);
+      await enable(bob, b);
+      expect((await send(envelope())).statusCode).toBe(200);
+      expect((await send({ ...envelope(), recipientId: alice, recipientKeyId: a.keyId, senderId: bob, senderKeyId: b.keyId }, bob)).statusCode).toBe(200);
+      const results = await Promise.all([
+        post(alice, "offline/disable", { keyId: a.keyId }),
+        post(bob, "offline/disable", { keyId: b.keyId })
+      ]);
+      expect(results.map(r => r.statusCode)).toEqual([200, 200]);
+      expect(await prisma.offlineDevice.count()).toBe(0);
+      expect(await prisma.offlineMessage.count()).toBe(0);
+    });
+
+    it("limits active mail on both sides and frees capacity at expiry", async () => {
+      await enable(alice, a);
+      await enable(bob, b);
+      await enable(other, c);
+      const createdAt = new Date(), expiresAt = new Date(+createdAt + 3600_000);
+      const records = Array.from({ length: 200 }, () => {
+        const { senderKeyId, recipientKeyId, ...row } = envelope();
+        return { ...row, createdAt, expiresAt };
+      });
+      await prisma.offlineMessage.createMany({ data: records });
+      expect((await send({ ...envelope(), recipientId: other, recipientKeyId: c.keyId })).statusCode).toBe(429);
+      const incoming = { ...envelope(), senderId: other, senderKeyId: c.keyId };
+      expect((await send(incoming, other)).statusCode).toBe(429);
+      await prisma.offlineMessage.update({ where: { clientId: records[0].clientId }, data: { expiresAt: new Date() } });
+      expect((await send(incoming, other)).statusCode).toBe(200);
+    });
+
+    it("limits delivery attempts per account across delete, retries, and new device registration", async () => {
+      await enable(alice, a);
+      await enable(bob, b);
+      await prisma.inboxSettings.create({ data: { userId: alice, offlineWindow: new Date(), offlineCount: 29 } });
+      const env = envelope();
+      expect((await send(env)).statusCode).toBe(200);
+      expect((await send(env)).statusCode).toBe(200);
+      expect((await send(envelope())).statusCode).toBe(429);
+      await post(alice, "offline/disable", { keyId: a.keyId });
+      await enable(alice, a);
+      expect((await send(envelope())).statusCode).toBe(429);
+      expect(await prisma.offlineMessage.count()).toBe(0);
+    });
   });
 });

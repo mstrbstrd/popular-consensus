@@ -90,6 +90,7 @@ model UserAccount {
   authControllers AuthController[]
   authSessions    AuthSession[]
   inboxSettings   InboxSettings?
+  offline         OfflineDevice?
   fundingCampaigns PollFunding[]
   pollPledges      PollPledge[]
 
@@ -108,6 +109,45 @@ model InboxSettings {
   allowMessages Boolean     @default(true)
   blocked       String[]    @default([])
   readIds       String[]    @default([])
+  offlineWindow DateTime?
+  offlineCount  Int         @default(0)
+}
+
+// One opt-in public key per account. Revocation removes both directions of
+// encrypted mail. Live WebRTC signaling is independent of these tables.
+model OfflineDevice {
+  userId         String           @id
+  user           UserAccount      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  keyId          String           @unique
+  publicKey      String
+  retentionHours Int              @default(24)
+  sent           OfflineMessage[] @relation("OfflineSent")
+  received       OfflineMessage[] @relation("OfflineReceived")
+}
+
+model OfflineMessage {
+  clientId    String        @id
+  senderId    String
+  recipientId String
+  sender      OfflineDevice @relation("OfflineSent", fields: [senderId], references: [userId], onDelete: Cascade)
+  recipient   OfflineDevice @relation("OfflineReceived", fields: [recipientId], references: [userId], onDelete: Cascade)
+  ttlHours    Int
+  iv          String
+  ciphertext  String
+  createdAt   DateTime
+  expiresAt   DateTime
+
+  @@index([senderId, expiresAt])
+  @@index([recipientId, expiresAt])
+  @@index([expiresAt])
+}
+
+// Reject late retries even after deletion. No account, peer or message data.
+model OfflineReceipt {
+  digest    String   @id
+  expiresAt DateTime
+
+  @@index([expiresAt])
 }
 
 model AuthController {

@@ -137,16 +137,18 @@
 
 .civic { container-type: inline-size; }
 .civic-tabs { flex-wrap: wrap; }
-@container (max-width: 715px) {
+@container (max-width: 815px) {
   .civic-tabs > span { display: none; }
   .civic-tabs { justify-content: space-between; gap: 0; }
   .civic-tabs button { padding-inline: 5px; }
 }
-@container (max-width: 575px) {
-  .civic-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 4px 4px 0; }
+@container (max-width: 675px) {
+  .civic-tabs { justify-content: center; gap: 1px 8px; padding: 4px 4px 0; }
   .civic-tabs button { justify-content: center; gap: 4px; font-size: 13px; padding: 7px 2px; }
 }
-@container (max-width: 350px) {
+@container (max-width: 450px) {
+  .civic-tabs { gap: 1px 5px; }
+  .civic-tabs button { font-size: clamp(11px, 3.65cqw, 13px); }
   .civic-tabs svg { display: none; }
 }
 

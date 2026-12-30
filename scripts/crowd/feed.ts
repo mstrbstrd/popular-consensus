@@ -5,6 +5,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { feedVoters, memberName, topics, votesPerTopic } from "../../apps/web/src/fictional-feed.ts";
 import { openFunding, runFundingTimeline, type FundingNotice } from "./feed-funding.ts";
+import { runDelivery, type DeliveryNotice } from "./feed-delivery.ts";
 import { runCases, type CivicNotice } from "./feed-cases.ts";
 import { check, CheckFailed, measure } from "./metrics.ts";
 import { visit } from "./participants.ts";
@@ -16,6 +17,7 @@ import { withSandbox } from "./sandbox.ts";
 type Notice =
   | CivicNotice
   | FundingNotice
+  | DeliveryNotice
   | { kind: "open"; topic: number }
   | { kind: "vote"; topic: number; person: number }
   | { kind: "comment"; topic: number; person: number; line: number }
@@ -139,6 +141,7 @@ async function run() {
     try {
       const [threads] = await Promise.all([
         Promise.all(polls.map((poll, topic) => runThread(request, poll, topic, start, stop))),
+        runDelivery(origin, stop, send),
         runCases(request, polls[0].credentialSchemaId, start, stop, send)
       ]);
       const tallies = await runFundingTimeline(threads, advanceTo, ms => pause(ms, undefined, { signal: stop }));

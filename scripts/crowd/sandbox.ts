@@ -198,7 +198,7 @@ export async function withSandbox<T>(
           PC_ARBITRATION_DELAY_SECONDS: String(arbitrationDelaySeconds),
           PC_ARBITRATION_WINDOW_SECONDS: String(arbitrationWindowSeconds),
           PC_RESUBMISSION_DELAY_SECONDS: String(resubmissionDelaySeconds),
-          PC_AUTH_ORIGINS: frontendOrigin ?? "", PC_CROWD_SANDBOX: "true", PC_CROWD_API_PORT: String(apiPort) }
+          PC_AUTH_ORIGINS: frontendOrigin ?? "", PC_CROWD_SANDBOX: "true", PC_OFFLINE_FAST_TIMERS: "true", PC_CROWD_API_PORT: String(apiPort) }
       });
       api = child;
       const origin = await new Promise<string>((resolve, reject) => {

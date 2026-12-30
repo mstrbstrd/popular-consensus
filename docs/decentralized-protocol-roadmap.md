@@ -132,6 +132,13 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 
 ## Current Focus
 
+### 30 December · Encrypted offline messages and disappearing history
+
+- [x] Keep live WebRTC chat as the default. Offer [offline delivery](inbox.md#try-offline-messages) when both members register a browser. Encrypt messages locally and warn when a contact’s key changes.
+- [x] Give each member a retention limit and each sender a timer. Apply the shortest limit from acceptance. Support early deletion, clearing history, blocking and revocation. Remove expired envelopes while inboxes are idle.
+- [x] Show a missed delivery, a shorter recipient limit, successful decryption and both empty inboxes in the [live feed](resilience.md#encrypted-delivery-in-the-live-feed). Replay the observed stages without publishing private content.
+- [x] Exercise signed-in delivery across a reload, a disconnected browser, a missing key and replacement-key approval. Keep direct chat available without offline enrollment.
+
 ### 30 December · Resubmission, notifications and private chat
 
 - [x] Let the original author [resubmit a question](question-review.md#resubmitting-an-expired-question) seven days after a dispute expires without a verdict. Link one revised draft to the original, keep its audience and require a fresh moderator decision. Preserve the old case, refunds and dispute history. Publication creates a separate question and poll.
@@ -202,7 +209,7 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 **Next decisions for a pilot**
 
 - [ ] Agree on a recovery policy for legacy appeals filed without deadlines. Review how to handle another revision after an author withdraws the single linked draft.
-- [ ] Decide whether a pilot should support asynchronous private messaging or relays across networks. Evaluate consent, metadata, device verification and retention before expanding beyond live direct connections.
+- [ ] Before a pilot, independently review device verification, metadata, key compromise, abuse controls and deletion in backups. Decide how to handle multiple devices, recovery and network relays. The MVP supports one offline browser per account and direct live connections.
 - [ ] Before real payments, agree on recipients, dispute and refund rules and custody. All current campaigns use demo credits.
 - [ ] Review badge thresholds, correction requests and conduct expiry with pilot groups. Evaluate whether two completed appeals are enough evidence for the reviewer milestone.
 - [ ] Establish separately controlled jurors and custody. Define a fallback for an unavailable reviewer of a free editorial appeal.

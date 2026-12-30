@@ -1,7 +1,9 @@
+import type { Envelope, TtlHours } from "./offline-crypto";
+
 export type Person = { id: string; username: string; displayName: string };
 export type Preferences = { comments: boolean; reviews: boolean; messages: boolean; allowMessages: boolean };
 export type AlertItem = {
-  id: string; kind: "comment" | "review" | "message"; text: string; createdAt: string; read: boolean; questionId?: string;
+  id: string; kind: "comment" | "review" | "message"; text: string; createdAt: string; read: boolean; questionId?: string; peerId?: string;
 };
 export type Invitation = {
   id: string; peer: Person; incoming: boolean; status: "Pending" | "Connected"; createdAt: string;
@@ -9,6 +11,16 @@ export type Invitation = {
 };
 export type Mailbox = {
   me: Person; settings: Preferences; notifications: AlertItem[]; blocked: Person[]; unread: number; chats: Invitation[];
+  offline: OfflineKey | null; timersMs: Record<TtlHours, number>;
+};
+export type OfflineKey = { publicKey: string; keyId: string; retentionHours: TtlHours };
+export type OfflineContact = Person & { offline: OfflineKey };
+export type OfflineLetter = Envelope & {
+  senderPublicKey: string; recipientPublicKey: string; createdAt: string; expiresAt: string; peer: OfflineContact;
+};
+export type OfflineMailbox = {
+  userId: string; serverTime: string; timersMs: Mailbox["timersMs"];
+  device: OfflineKey | null; peer: OfflineContact | null; messages: OfflineLetter[];
 };
 
 const origin = process.env.NEXT_PUBLIC_API_URL ?? process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:4000";

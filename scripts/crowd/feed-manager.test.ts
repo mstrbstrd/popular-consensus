@@ -5,6 +5,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { balances, changes, ledger, reviewSteps } from "../../apps/web/src/civic-feed.ts";
 import { cases, cast } from "../../apps/web/src/feed-cast.ts";
 import { appendFunding, type FundingEvent } from "../../apps/web/src/feed-funding.ts";
+import { deliverySteps, appendDelivery, type DeliveryEvent } from "../../apps/web/src/feed-delivery.ts";
 import { FeedManager, feedResponse } from "../../apps/web/src/feed-manager.ts";
 import { civicFixture, fundingFixture } from "../../e2e/fixtures/feed-fixture.ts";
 
@@ -110,11 +111,16 @@ test("resuming needs a matching run, advances each cursor independently and sani
   assert.equal((await get("")).status, "failed");
 });
 
-test("only a complete, successful run publishes four aggregate results after worker cleanup", () => {
-  for (const mode of ["success", "exit-error", "missing", "duplicate", "bad-count", "fraction", "funding-mismatch"]) {
+test("only a complete, successful run publishes four aggregate results after worker cleanup", t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  for (const mode of ["success", "incomplete-delivery", "exit-error", "missing", "duplicate", "bad-count", "fraction", "funding-mismatch"]) {
     const { manager, send, fill, read, child } = fixture();
     manager.start(root);
     fill();
+    const start = Date.now();
+    t.mock.timers.tick(30000);
+    const steps = mode === "incomplete-delivery" ? deliverySteps.slice(0, -1) : deliverySteps;
+    steps.forEach((stage, i) => send({ kind: "delivery", stage, ts: start + [0, 3, 6, 10, 14, 18, 30][i] * 1000 }));
     const counts = [51, 39, 10];
     for (const topic of [1, 0, 3]) send({ kind: "result", topic, counts });
     if (mode !== "missing") send({ kind: "result", topic: mode === "duplicate" ? 1 : 2,
@@ -667,4 +673,30 @@ test("only bounded resubmission timestamps and commitments reach spectators", ()
   assert.equal(rows.length, 89);
   assert.doesNotMatch(JSON.stringify(rows.at(-1)), /private/);
   child.emit("close", 0);
+});
+
+
+test("delivery milestones reject private fields, reordered checks and impossible expiration times", () => {
+  const origin = Date.now() - 60000;
+  const events: DeliveryEvent[] = [];
+  const append = (stage: string, ms: number, extra = {}) =>
+    appendDelivery(events, { kind: "delivery", stage, ts: origin + ms, ...extra }, origin);
+  for (const field of ["ciphertext", "keyId", "text", "userId", "token"]) assert.equal(append("paired", 0, { [field]: "hidden" }), false);
+  assert.equal(append("paired", -1), false);
+  assert.equal(append("paired", 0), true);
+  assert.equal(append("paired", 1), false);
+  assert.equal(append("away", 1000), true);
+  assert.equal(append("opened", 1001), false);
+  assert.equal(append("short", 2000), true);
+  assert.equal(append("capped", 10000), false);
+  assert.equal(append("capped", 3000), true);
+  assert.equal(append("missed", 9999), false);
+  assert.equal(append("missed", 10000), true);
+  assert.equal(append("opened", 23000), false);
+  assert.equal(append("opened", 15000), true);
+  assert.equal(append("cleared", 22999), false);
+  assert.equal(append("cleared", 23000), true);
+  assert.equal(append("cleared", 23001), false);
+  assert.deepEqual(events.map(e => e.stage), deliverySteps);
+  assert.doesNotMatch(JSON.stringify(events), /hidden/);
 });

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ArrowLeft, ArrowUpRight, Coins, History, PiggyBank, Radio, Scale, ShieldCheck, UsersRound, Wallet } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Coins, History, LockKeyhole, PiggyBank, Radio, Scale, ShieldCheck, UsersRound, Wallet } from "lucide-react";
 import { cases, cast, reviewGroups, reviewTerms as terms } from "../src/feed-cast";
 import { balances, changes, ledger, previousBonds, reviewSteps } from "../src/civic-feed";
 import type { CivicEvent, FeedRun } from "../src/feed-types";
@@ -11,6 +11,7 @@ import { liveProfileBadges } from "../src/live-profile-badges";
 import { Appeals, EscrowStatus, Receipt, Resubmission, Wallets } from "./FeedSettlement";
 import { campaigns, challengeTopic, releaseDays, releaseTopic, type FundingEvent } from "../src/feed-funding";
 import { FeedFunding, reviewCue } from "./FeedFunding";
+import { FeedDelivery } from "./FeedDelivery";
 import { JuryTimeline } from "./JuryTimeline";
 
 type Book = ReturnType<typeof ledger>;
@@ -198,10 +199,10 @@ function People({ book, events, account, show, choose }: {
   </div>;
 }
 
-const views = [["Moderation", ShieldCheck], ["Appeals", Scale], ["Funding", PiggyBank], ["Wallets", Wallet], ["PC ledger", Coins], ["People", UsersRound]] as const;
+const views = [["Moderation", ShieldCheck], ["Appeals", Scale], ["Funding", PiggyBank], ["Messages", LockKeyhole], ["Wallets", Wallet], ["PC ledger", Coins], ["People", UsersRound]] as const;
 
-export function CivicFeed({ events, status, focus, funding = [], counts }: {
-  events: CivicEvent[]; funding?: FundingEvent[]; counts?: number[][]; status: FeedRun["status"]; focus: { caseId: number | "funding" | "arbitration" | "resubmission" } | null;
+export function CivicFeed({ events, status, focus, delivery = [], funding = [], counts }: {
+  events: CivicEvent[]; delivery?: FeedRun["delivery"]; funding?: FundingEvent[]; counts?: number[][]; status: FeedRun["status"]; focus: { caseId: number | "funding" | "arbitration" | "resubmission" | "messages" } | null;
 }) {
   const [highlight, setHighlight] = useState<number>();
   const [arbitrationFirst, setArbitrationFirst] = useState(false);
@@ -233,9 +234,9 @@ export function CivicFeed({ events, status, focus, funding = [], counts }: {
   }
   useEffect(() => {
     const review = new URLSearchParams(window.location.search).get("review");
-    if (review === "arbitration" || review === "resubmission") {
+    if (review === "arbitration" || review === "resubmission" || review === "messages") {
       setArbitrationFirst(review === "arbitration");
-      setTab("Appeals");
+      setTab(review === "messages" ? "Messages" : "Appeals");
       if (window.location.hash === "#live-reviews") document.getElementById("live-reviews")?.scrollIntoView();
     }
   }, []);
@@ -245,6 +246,7 @@ export function CivicFeed({ events, status, focus, funding = [], counts }: {
       setTab("Appeals");
       setHighlight(undefined);
     }
+    else if (focus?.caseId === "messages") setTab("Messages");
     else if (focus?.caseId === "funding") setTab("Funding");
     else if (focus) choose(focus.caseId);
   }, [focus]);
@@ -257,7 +259,7 @@ export function CivicFeed({ events, status, focus, funding = [], counts }: {
         </button>)}
       <span>{events.length} / {reviewSteps} actions</span>
     </div>
-    {tab !== "Funding" && <dl className="civic-metrics" aria-label="Local PC totals">
+    {tab !== "Funding" && tab !== "Messages" && <dl className="civic-metrics" aria-label="Local PC totals">
       {[["Held", totals.held], ["Refunded", totals.refunded], ["Slashed", totals.slashed],
         ["Rewards", totals.reward], ["Treasury", totals.treasury]].map(([title, value]) =>
         <div key={title}><dt>{title}</dt><dd>{value} <small>PC</small></dd></div>)}
@@ -276,7 +278,8 @@ export function CivicFeed({ events, status, focus, funding = [], counts }: {
         appeals={id => { setHighlight(id); setTab("Appeals"); reveal(); }} />}
       {tab === "Appeals" && <Appeals {...{ events, show, choose, live, highlight, arbitrationFirst }} />}
       {tab === "Funding" && <FeedFunding funding={funding} stopped={status === "cancelled" || status === "failed"} counts={counts} />}
-      {tab === "Wallets" && <Wallets {...{ events, show, choose, status, funding, counts }} />}
+      {tab === "Messages" && <FeedDelivery events={delivery} live={live} />}
+      {tab === "Wallets" && <Wallets {...{ delivery, events, show, choose, status, funding, counts }} />}
       {tab === "PC ledger" && <Registry {...{ book, show, choose }} />}
       {tab === "People" && <People {...{ book, events, account, show, choose }} />}
     </div>

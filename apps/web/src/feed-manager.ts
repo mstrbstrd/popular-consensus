@@ -1,3 +1,4 @@
+import { appendDelivery, deliverySteps, type DeliveryEvent } from "./feed-delivery";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { localRunnerResponse } from "./simulation-manager";
@@ -88,7 +89,10 @@ function logFor(run: FeedRun) {
   run.civic = reviews;
   const funding: FundingEvent[] = [];
   run.funding = funding;
+  const delivery: DeliveryEvent[] = [];
+  run.delivery = delivery;
   const complete = () => {
+    if (delivery.length !== deliverySteps.length) return false;
     if (voters.size !== feedVoters || authors.size !== feedComments || reviews.length !== reviewSteps) return false;
     if (!campaigns.every(c => funding.some(e => e.topic === c.topic && (c.topic === releaseTopic ?
       e.status === "Released" && e.lateResultArtifactHash : e.status === "Funded" || e.status === "VoteFailed")))) return false;
@@ -99,6 +103,8 @@ function logFor(run: FeedRun) {
   function append(message: unknown): boolean {
     if (!message || typeof message !== "object" || Array.isArray(message)) return false;
     const { kind, topic, person, line, counts } = message as Record<string, unknown>;
+    if (kind === "delivery") return run.opened.length === topics.length &&
+      appendDelivery(delivery, message as Record<string, unknown>, run.startedAt);
     if (kind === "civic") return appendReview(reviews, message as Record<string, unknown>);
     if (!index(topic, topics.length)) return false;
     if (kind === "open") {

@@ -78,3 +78,59 @@
   .mail-contact { flex-basis: 100%; }
   .mail .mail-privacy { font-size: 13px; }
 }
+
+.mail-modes { display: flex; padding: 4px; gap: 4px; background: #f2f5f6; border-radius: 14px; margin-bottom: 18px; }
+.mail-modes button { flex: 1 1 auto; background: none; border: 1px solid transparent; color: #526366; min-width: 0; }
+.mail-modes [aria-pressed=true] { background: white; color: var(--deep); border-color: #dce7eb; box-shadow: 0 2px 4px #173f5810; }
+.mail-modes b { background: var(--deep); color: white; font-size: 12px; border-radius: 16px; min-width: 20px; }
+.mail-modes svg, .mail-clock svg, .mail-bubble svg { flex: none; }
+.mail-enroll { display: grid; justify-items: start; gap: 12px; }
+.mail-enroll h3 { margin: 0; }
+.mail-enroll .mail-option { border-top: 1px solid var(--line); }
+.mail-device .mail-option, .mail-enroll .mail-option { gap: 16px; cursor: auto; width: 100%; }
+.mail-enroll .mail-primary { min-height: 44px; padding: 8px 18px; }
+.mail-device button { flex-shrink: 0; }
+.mail-device .mail-note, .mail-device .mail-warning { margin-top: 12px; }
+.mail-device-actions, .mail-registered, .mail-clock, .mail-clock label, .mail-option .mail-speed, .mail-clock .mail-speed {
+  display: flex; align-items: center; gap: 8px;
+}
+.mail-device-actions, .mail-registered, .mail-clock { flex-wrap: wrap; justify-content: space-between; padding: 4px 0 12px; }
+.mail-device-actions { padding-top: 12px; border-bottom: 1px solid var(--line); }
+.mail-device-actions details { min-width: 0; }
+.mail-clock { padding-bottom: 4px; }
+.mail-clock label { font-weight: 650; font-size: 14px; }
+.mail select { width: auto; flex-shrink: 0; padding: 6px 10px; border-color: #bbcbd2; font-size: 14px; border-radius: 10px; }
+.mail .mail-speed { font-size: 13px; color: #11634e; gap: 4px; }
+.mail .mail-back { color: var(--deep); border: none; padding: 4px; margin: -6px 0 4px; }
+.mail .mail-thread { width: 100%; justify-content: space-between; text-align: left; border: 0; border-top: 1px solid var(--line);
+  border-radius: 0; color: var(--ink); font-size: 15px; padding: 12px 4px; }
+.mail .mail-thread:hover { background: var(--wash); }
+.mail-thread .mail-contact, .mail-thread small { font-weight: 450; }
+.mail-device summary, .mail-verification summary { cursor: pointer; font-size: 14px; color: var(--deep); font-weight: 650; }
+.mail-verification { margin-bottom: 8px; }
+.mail code { display: block; white-space: normal; overflow-wrap: anywhere; background: #f7f8f9; border-radius: 9px;
+  font: 13px/1.6 ui-monospace, monospace; padding: 8px 12px; color: var(--ink); margin: 5px 0 10px; }
+.mail-danger { padding: 12px; display: grid; gap: 7px; color: #923b27; background: #fff5ee; border-radius: 12px; margin-top: 12px; }
+.mail-danger button:last-child, .mail-offline-log .mail-actions button:last-child { color: #923b27; border-color: #e9c6b9; }
+.mail-offline-log { min-height: 134px; max-height: min(32vh, 380px); margin-bottom: 10px; border-block: 1px solid var(--line); }
+.mail-offline-log .mail-empty { padding: 24px 0; }
+.mail-offline-log .mail-bubble { padding: 9px 12px 7px; flex-shrink: 0; }
+.mail-offline-log .mail-bubble small { line-height: 1.4; }
+.mail-offline-log small button { background: none; min-height: 30px; padding: 4px 7px; border-color: transparent; margin-left: auto; }
+.mail-offline-log small button:hover { background: #fff; border: 1px solid var(--line); }
+.mail-offline-log .mail-actions button { font-size: 13px; padding: 5px 9px; min-height: 34px; }
+.mail-compose textarea, .mail-search input { min-width: 0; }
+.mail :is(button, summary, textarea, select, input[type=search]):focus-visible { outline: 3px solid var(--deep); outline-offset: 2px; }
+@media (pointer: coarse) {
+  .mail select { font-size: 16px; }
+  .mail-offline-log small button { min-width: 42px; min-height: 42px; }
+  .mail-offline-log .mail-actions button { min-height: 42px; }
+}
+@media (max-width: 480px) {
+  .mail-modes button { font-size: 13px; padding: 6px; gap: 5px; }
+  .mail-modes svg { display: none; }
+  .mail-device .mail-option, .mail-enroll .mail-option { flex-wrap: wrap; gap: 8px; }
+  .mail-device-actions, .mail-registered { gap: 10px; }
+  .mail-offline-log .mail-bubble { max-width: 95%; }
+  .mail-clock label { flex-wrap: wrap; }
+}

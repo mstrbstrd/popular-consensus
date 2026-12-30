@@ -825,6 +825,7 @@ export async function resetDemoData() {
   await prisma.authChallenge.deleteMany();
   await prisma.authController.deleteMany();
   await prisma.userAccount.deleteMany();
+  await prisma.offlineReceipt.deleteMany();
   await prisma.credentialRevocation.deleteMany();
   await prisma.credential.deleteMany();
   await prisma.credentialIssuer.deleteMany();

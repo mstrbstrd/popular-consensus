@@ -50,7 +50,7 @@ To demonstrate both outcomes reliably, the worker assigns one side
 footbridge polls. Opposition leads at the repair café. These are synthetic
 ballots submitted to the API. Only the actual tally can trigger payment.
 
-To see the new case, open [Question resubmission](http://127.0.0.1:3000/feed?live=1&review=resubmission#live-reviews).
+For the return to review, open [Question resubmission](http://127.0.0.1:3000/feed?live=1&review=resubmission#live-reviews).
 In **Appeals**, watch the wildflower refund about three minutes in.
 After the seven-day wait, expand **Original dispute** to compare Pia’s
 revision with the original challenge. For a completed run, **Last run**
@@ -109,6 +109,30 @@ The same 168-hour rule runs on ordinary public polls. Only the sandbox
 API child changes its clock. The server computes spendable balances
 from the stored close and campaign records even if no one is online.
 Outstanding disputes can block finalization but cannot extend a pledge.
+
+### Encrypted delivery in the live feed
+
+Open [Messages](http://127.0.0.1:3000/feed?live=1&review=messages#live-reviews).
+Use **Start live feed** for a new run or **Replay** to watch the recorded
+delivery checks at double speed. The first half minute runs alongside
+voting and comments. You can also open the messages panel from the live
+activity list.
+
+| What to watch | What the worker checks |
+| --- | --- |
+| Both members opt in | Two disposable wallet sessions each register a device. Each retrieves the other’s public key. |
+| Tom goes offline | He lowers his retention from seven days to 24 hours. His client makes no more inbox reads until it reconnects. |
+| Pia sends twice | One hour on the first message. Her stale contact list requests seven days on the second. The API caps that at 24 hours. |
+| One expires unread | The first envelope leaves the sender’s mailbox after eight demo seconds. |
+| Tom returns | His inbox contains exactly one envelope. His device decrypts the expected second message with the same code as the web app. |
+| Both messages disappear | After 20 demo seconds from the second send, neither mailbox returns an envelope. |
+
+The simulation worker controls both fictional clients. It reports only seven
+fixed stage names and times to the feed and **Wallets → Save record**.
+The supervisor checks their order and timing before showing final tallies.
+The app never publishes real mailbox activity here. A separate browser test
+uses two profiles and turns off networking while a decrypted message is open.
+See [Inbox](inbox.md#try-offline-messages) for real timer lengths and privacy limits.
 
 ### Live moderation, appeals and resubmission
 
@@ -302,8 +326,7 @@ stay off this stream. After closing, the worker compares each poll's tally
 and acceptance history with the submitted votes and checks the published
 comments against their authors and text. Each review position must agree
 with the question’s treasury ledger. A complete run has **400 votes,
-72 comments, 89 review actions and 38 funding updates** across all four
-campaigns. All four results appear together
+72 comments, 89 review actions, 38 funding updates and seven delivery checks**. All four results appear together
 after the checks and cleanup succeed. The demo operator can still read votes.
 Fictional public participation leaves the visibility rules for real users
 unchanged.

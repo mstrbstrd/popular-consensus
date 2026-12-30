@@ -12,7 +12,7 @@ type Props = {
 };
 
 const chatPath = (id: string) => "/chats/" + encodeURIComponent(id);
-function PersonLabel({ person }: { person: Person }) {
+export function PersonLabel({ person }: { person: Person }) {
   return <span className="mail-contact"><b aria-hidden>{person.displayName.slice(0, 1).toUpperCase()}</b>
     <span><strong>{person.displayName}</strong><small>@{person.username}</small></span></span>;
 }
@@ -23,6 +23,7 @@ export function PrivateMessages({ box, target, visible, disconnected, onRefresh,
   const [matches, setMatches] = useState<Person[]>();
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
+  const [confirmBlock, setConfirmBlock] = useState("");
   const [stage, setStage] = useState<"idle" | "waiting" | "connecting" | "open">("idle");
   const [messages, setMessages] = useState<ChatLine[]>([]);
   const [draft, setDraft] = useState("");
@@ -34,6 +35,7 @@ export function PrivateMessages({ box, target, visible, disconnected, onRefresh,
   const allowed = box.settings.allowMessages;
   const contact = current.current?.peer;
   useEffect(() => { shown.current = visible; alert.current = onNewText; }, [visible, onNewText]);
+  useEffect(() => { setConfirmBlock(""); }, [visible, box.offline?.keyId, stage, search]);
   useEffect(() => {
     if (visible && transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
   }, [visible, messages]);
@@ -154,17 +156,22 @@ export function PrivateMessages({ box, target, visible, disconnected, onRefresh,
     setNote(""); setMessages(prev => [...prev.slice(-199), line]); setDraft("");
   }
   function block(peer: Person) {
+    setConfirmBlock("");
     if (current.current?.peer.id === peer.id) release("");
     setMatches(undefined); setQuery("");
     void act("/block", { userId: peer.id, blocked: true }, "Member blocked. You can unblock them in Settings.");
   }
-  const blockButton = (peer: Person) => <button disabled={busy} onClick={() => block(peer)}
+  const blockButton = (peer: Person) => box.offline && confirmBlock === peer.id ? <div className="mail-danger">
+    <p>Blocking @{peer.username} closes chats and deletes offline messages between you for both people.</p>
+    <div className="mail-actions">
+      <button disabled={busy} onClick={() => setConfirmBlock("")}>Cancel</button>
+      <button disabled={busy} onClick={() => block(peer)}>Block and delete</button>
+    </div>
+  </div> : <button disabled={busy} onClick={() => box.offline ? setConfirmBlock(peer.id) : block(peer)}
     aria-label={"Block @" + peer.username}><Ban size={15}/> Block</button>;
 
   return <>
-    <div className="mail-heading"><h2>Private messages</h2>
-      {stage === "open" && <span className="mail-online"><ShieldCheck size={16}/> Connected</span>}
-    </div>
+    {stage === "open" && <span className="mail-online"><ShieldCheck size={16}/> Connected</span>}
     {note && <p className="mail-note" role="status">{note}</p>}
     {!allowed ? <div className="mail-empty"><LockKeyhole size={25}/><h3>Private chats are off</h3>
       <button onClick={onSettings}>Open settings</button></div> :

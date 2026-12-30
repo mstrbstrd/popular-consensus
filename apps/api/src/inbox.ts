@@ -4,6 +4,8 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { createInvites, dataSignal, participantView } from "./chat-signals";
 import { config } from "./config";
+import { actor, contactable, person, personId, withInboxLock } from "./inbox-contacts";
+import * as mail from "./offline-mail";
 import { resubmissionWindow } from "./question-resubmission";
 import { requireState, withReviewErrors } from "./question-review";
 
@@ -13,17 +15,15 @@ type Hooks = {
   session(request: FastifyRequest): Promise<Session | null>;
   readable(userId: string): Prisma.QuestionWhereInput;
 };
-const person = { id: true, username: true, displayName: true };
 const compact = ({ id, username, displayName }: User) => ({ id, username, displayName });
 const defaults = { comments: true, reviews: true, messages: true, allowMessages: true };
-const personId = z.string().min(1).max(128);
 const read = z.object({ userId: personId.optional() }).strict();
+const offlineRead = read.extend({ peerId: personId.optional() });
 const search = read.extend({ q: z.string().trim().min(1).max(80) });
-const actor = z.object({ actor: personId }).strict();
 const preferences = actor.extend({
   comments: z.boolean().optional(), reviews: z.boolean().optional(), messages: z.boolean().optional(),
-  allowMessages: z.boolean().optional()
-}).refine(data => Object.keys(data).length > 1);
+  allowMessages: z.boolean().optional(), keyId: mail.keyId.nullable().optional()
+}).refine(data => Object.keys(data).length > 1 && (data.keyId === undefined || data.allowMessages === false));
 const markRead = actor.extend({ ids: z.array(z.string().regex(/^[0-9a-f]{32}$/)).min(1).max(30) });
 const block = actor.extend({ userId: personId, blocked: z.boolean() });
 const offer = actor.extend({ recipientId: personId, offer: z.string().max(16_384) });
@@ -40,15 +40,6 @@ function settings(row: InboxSettings | null) {
   const { comments, reviews, messages, allowMessages } = row;
   return { comments, reviews, messages, allowMessages };
 }
-function contactable(id: string, blocked: string[]): Prisma.UserAccountWhereInput {
-  return {
-    id: { notIn: [id, ...blocked] }, authControllers: { some: {} },
-    OR: [
-      { inboxSettings: null },
-      { inboxSettings: { is: { allowMessages: true, NOT: { blocked: { has: id } } } } }
-    ]
-  };
-}
 
 // Rebuild from current visibility rather than copying private events into a
 // durable feed. Removed comments and revoked group membership take effect on
@@ -57,17 +48,25 @@ async function activity(userId: string, prefs: InboxSettings | null, readable: P
   const enabled = settings(prefs);
   const seen = new Set(prefs?.readIds);
   const notices: {
-    id: string; kind: "comment" | "review" | "message"; createdAt: Date; text: string; questionId?: string; read: boolean
+    id: string; kind: "comment" | "review" | "message"; createdAt: Date; text: string; questionId?: string; read: boolean; peerId?: string
   }[] = [];
-  function add(kind: "comment" | "review" | "message", source: string, createdAt: Date, text: string, questionId?: string) {
+  function add(kind: "comment" | "review" | "message", source: string, createdAt: Date, text: string, questionId?: string, peerId?: string) {
     const id = createHash("sha256").update(JSON.stringify([kind, userId, source, createdAt])).digest("hex").slice(0, 32);
-    notices.push({ id, kind, createdAt, text, questionId, read: seen.has(id) });
+    notices.push({ id, kind, createdAt, text, questionId, peerId, read: seen.has(id) });
   }
   if (enabled.messages) for (const chat of chats) {
     if (chat.incoming && chat.status === "Pending") add("message", chat.id, chat.createdAt, chat.peer.displayName + " invited you to chat.");
   }
   const expired = { where: { finalRuling: "Expired" }, select: { finalRuling: true, settledAt: true } };
-  const [comments, decisions, appeals, questions] = await Promise.all([
+  const [letters, comments, decisions, appeals, questions] = await Promise.all([
+    enabled.messages && enabled.allowMessages ? prisma.offlineMessage.findMany({
+      where: {
+        recipientId: userId, expiresAt: { gt: new Date() },
+        sender: { user: contactable(userId, prefs?.blocked ?? []) }
+      },
+      select: { clientId: true, senderId: true, createdAt: true, expiresAt: true },
+      orderBy: [{ createdAt: "desc" }, { clientId: "desc" }], take: 30
+    }) : [],
     enabled.comments ? prisma.discussionPost.findMany({
       where: {
         question: { AND: [readable, { proposer: userId }] }, status: "Published",
@@ -92,6 +91,9 @@ async function activity(userId: string, prefs: InboxSettings | null, readable: P
       orderBy: { updatedAt: "desc" }, take: 30
     }) : []
   ]);
+  for (const letter of letters) if (+letter.expiresAt > Date.now()) {
+    add("message", letter.clientId, letter.createdAt, "You have an encrypted offline message.", undefined, letter.senderId);
+  }
   for (const post of comments) {
     add("comment", post.id, post.createdAt, "New comment on “" + post.question.title + "”", post.question.id);
   }
@@ -113,6 +115,7 @@ async function activity(userId: string, prefs: InboxSettings | null, readable: P
 }
 
 export function registerInbox(app: FastifyInstance, hooks: Hooks) {
+  mail.installExpiry(app);
   const invites = createInvites();
   const timer = setInterval(invites.prune, 15_000);
   timer.unref();
@@ -172,7 +175,8 @@ export function registerInbox(app: FastifyInstance, hooks: Hooks) {
     const blocked = prefs?.blocked.length ? await prisma.userAccount.findMany({
       where: { id: { in: prefs.blocked } }, select: person, orderBy: { username: "asc" }
     }) : [];
-    return { me: compact(session.user), settings: settings(prefs), blocked, chats, notifications, unread };
+    const offline = await prisma.offlineDevice.findUnique({ where: { userId }, select: mail.deviceFields });
+    return { me: compact(session.user), settings: settings(prefs), blocked, chats, notifications, unread, offline, timersMs: mail.timersMs() };
   }));
 
   app.get("/inbox/people", (request, reply) => withReviewErrors(reply, async () => {
@@ -185,7 +189,7 @@ export function registerInbox(app: FastifyInstance, hooks: Hooks) {
     const contains = { contains: term, mode: "insensitive" as const };
     const users = await prisma.userAccount.findMany({
       where: { AND: [contactable(session.userId, prefs?.blocked ?? []), { OR: [{ username: contains }, { displayName: contains }] }] },
-      select: person, orderBy: { username: "asc" }, take: 12
+      select: mail.contactFields, orderBy: { username: "asc" }, take: 12
     });
     return { users };
   }));
@@ -199,18 +203,29 @@ export function registerInbox(app: FastifyInstance, hooks: Hooks) {
     }));
   }
 
-  // An account row exists even before its first settings edit. Locking it also
-  // serializes two concurrent block / mark-read operations on different tabs.
-  async function update(userId: string, change: (row: InboxSettings | null) => Partial<Omit<InboxSettings, "userId">>) {
-    await prisma.$transaction(async tx => {
-      await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${userId} FOR UPDATE`;
+  app.get("/inbox/offline", (request, reply) => withReviewErrors(reply, async () => {
+    const { userId, peerId } = input(offlineRead, request.query);
+    const session = await authenticated(request, userId);
+    return mail.mailbox(session.userId, peerId);
+  }));
+  post("offline/enable", mail.enableInput, (_, data) => mail.enable(data));
+  post("offline/retention", mail.retentionInput, (_, data) => mail.setRetention(data));
+  post("offline/disable", mail.disableInput, (_, data) => mail.disable(data));
+  post("offline/delete", mail.deleteInput, (_, data) => mail.remove(data));
+  post("offline/messages", mail.messageInput, (_, data) => mail.send(data));
+
+  async function update(userId: string, change: (row: InboxSettings | null) => Partial<Omit<InboxSettings, "userId">>,
+    cleanup?: (tx: Prisma.TransactionClient) => Promise<unknown>) {
+    await withInboxLock([userId], async tx => {
       const data = change(await tx.inboxSettings.findUnique({ where: { userId } }));
       await tx.inboxSettings.upsert({ where: { userId }, update: data, create: { userId, ...data } });
+      await cleanup?.(tx);
     });
     return { ok: true };
   }
-  post("settings", preferences, async (_, { actor, ...data }) => {
-    const result = await update(actor, () => data);
+  post("settings", preferences, async (_, { actor, keyId, ...data }) => {
+    const result = await update(actor, () => data,
+      data.allowMessages === false ? tx => mail.revoke(tx, actor, keyId) : undefined);
     if (data.allowMessages === false) invites.disconnect(actor);
     return result;
   });
@@ -232,7 +247,7 @@ export function registerInbox(app: FastifyInstance, hooks: Hooks) {
       const ids = new Set(previous?.blocked);
       if (blocked) ids.add(userId); else ids.delete(userId);
       return { blocked: [...ids] };
-    });
+    }, blocked ? tx => mail.clearPair(tx, actor, userId) : undefined);
     if (blocked) invites.disconnect(actor, userId);
     return result;
   });
