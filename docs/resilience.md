@@ -41,14 +41,20 @@ trials use disposable services separate from your saved polls.
 
 Open [Questions](http://127.0.0.1:3000/feed?live=1) in the local demo.
 **Start live feed** opens four polls for Library Friends, Orchard Garden,
-Makers Club and River Friends. Four groups of 100 fictional people visit
-over about two minutes. Each person opens their
-community feed and votes. Eighteen people per poll also post a scripted
+Makers Club and River Friends. Allow about four minutes for the full trial.
+In the first two minutes, four groups of 100 fictional people open their
+community feeds and vote. Eighteen people per poll also post a scripted
 comment. Each run shuffles the participants and the order of their answers.
 To demonstrate both outcomes reliably, the worker assigns one side
 52–64 votes and 5–13 abstentions per poll. Support leads on the library, garden and
 footbridge polls. Opposition leads at the repair café. These are synthetic
 ballots submitted to the API. Only the actual tally can trigger payment.
+
+To see the new case, open [Question resubmission](http://127.0.0.1:3000/feed?live=1&review=resubmission#live-reviews).
+In **Appeals**, watch the wildflower refund about three minutes in.
+After the seven-day wait, expand **Original dispute** to compare Pia’s
+revision with the original challenge. For a completed run, **Last run**
+reopens the record until the local server restarts or another trial starts.
 
 **Funding** shows [four campaigns](poll-funding.md) on separate demo
 balances. All four reach their goals. Pledging does not cast a vote.
@@ -67,8 +73,8 @@ verified final result or the release deadline. The worker compares each
 published count against the accepted ballots. Reloading cannot trigger a
 second collection.
 
-**Watch the 48-hour challenge period.** Open **Funding** after final
-arbitration. The pizza oven and repair café results are published
+**Watch the 48-hour challenge period.** Open **Funding** after Robin checks
+the revised planting plan. The pizza oven and repair café results are published
 one simulated hour after the footbridge poll closes. Each row below takes
 about three seconds in the rehearsal. The API records a real publication,
 challenge, ruling and settlement for the fictional participants.
@@ -104,8 +110,12 @@ API child changes its clock. The server computes spendable balances
 from the stored close and campaign records even if no one is online.
 Outstanding disputes can block finalization but cannot extend a pledge.
 
-At the same time, 29 other accounts handle eight submissions in Park Council
-and Festival Crew with outside review from Library Circle and the Mediation Guild. The worker creates the accounts, memberships, moderator
+### Live moderation, appeals and resubmission
+
+Alongside the voters, 29 accounts handle eight original questions in Park Council
+and Festival Crew, including a redirect and one revised submission.
+Library Circle and the Mediation Guild provide outside review in this trial.
+The worker creates the accounts, memberships, moderator
 appointments and rules through the API. A script sets the order and content
 of the decisions. The browser only receives an update after the server
 has processed the action and the worker has checked the stored records.
@@ -115,11 +125,11 @@ has processed the action and the worker has checked the stored records.
 | Pond bench | Approval, a proposal bond and a refund when the poll opens |
 | Dinosaur parade | Suggested redirect, author consent and a new group’s review |
 | Dog treats | A sales pitch, a decline and a free appeal that fails |
-| Quiet hour | Nell’s challenge fails. No appeal arrives. Sana earns 45 PC after the deadline. |
+| Quiet hour | Ana reopens Sana’s draft on a free editorial appeal. Nell later challenges the published question and loses. No bonded appeal arrives. Sana earns 45 PC after the deadline. |
 | Water station | Both primary jurors withdraw. Both reserves also withdraw. The council upholds the ruling 2–1. The full 155 PC stays held until settlement, when Dion earns 95 PC. |
 | Costume swap | The only reserve times out. The council overturns a duplicate claim 2–1. All 155 PC stay held through the deadline. Inez recovers 5 PC and earns 45 PC, then gets her 100 PC back when voting opens. |
 | Stage amplifiers | The third council vote never arrives. An independent arbitrator upholds the misleading wording challenge. June recovers 50 PC and earns 95 PC. |
-| Wildflower strip | The primary does not reply. The final arbitrator misses the deadline. Pia recovers 105 PC and Tom recovers 50 PC. |
+| Wildflower strip | The primary does not reply. The final arbitrator misses the deadline. Pia recovers 105 PC and Tom recovers 50 PC. After seven simulated days, Pia revises the location and Robin checks the original dispute. |
 
 **Moderation** follows the latest action. Use **Follow this question** or
 the question selector to keep one history open. Click **Follow live** to
@@ -129,7 +139,7 @@ used to check the 400 votes. Unpublished drafts in this view are fictional.
 The group queue limits access to authors and eligible reviewers.
 
 **Appeals** shows each first ruling, the countdown and the reason funds are
-still held. The isolated API and test contracts use 15-second windows.
+still held. The isolated API and test contracts use a 15-second filing window.
 The worker waits for both clocks. A decision alone does not move the funds.
 If an appeal expires, the worker observes the API’s automatic refund before
 submitting the contract transaction that pays the original depositors.
@@ -139,23 +149,36 @@ status strip stays visible in **Moderation** while other questions move
 forward. Select the strip to open the appeal. In **Why jurors withdrew**
 you can see each conflict. Select a juror's name to see their group roles.
 
+The action numbers match the live counter. Several cases progress at once.
+
 | Action | What happens |
 | --- | --- |
+| 1–12 | Ada’s bench opens for voting. Toby’s sales pitch loses its free appeal. Felix accepts the festival redirect and Ivy approves the parade. |
+| 13–25 | Ana reopens the quiet hour and approves it. Dion challenges the water station’s sponsorship disclosure. Nell flags the costume swap and the quiet hour. |
+| 26–28 | Cal submits the stage question. Rex appeals the water station ruling and Ivy publishes Cal’s question. |
 | 29–34 | Jo refers the water station case to Theo. He withdraws. Leah is the next primary juror. |
+| 35–39 | Pia submits the wildflower question. Cal and Inez post appeal bonds in separate Festival Crew cases. |
 | 40 | Leah discloses her conflict. The eight-second escalation countdown starts. |
+| 41 | Robin approves Pia’s original question. |
 | 42–44 | Mira steps aside on the costume swap. Its reserve wait runs independently. |
-| 48–53 | Mira and Nia disclose conflicts on the water station. The 12-second council clock starts at Mira’s assignment and never restarts. |
+| 45–47 | Tom flags a duplicate planting day. Jo settles the quiet hour and sustains Tom’s challenge. |
+| 48–49 | Mira takes the water station appeal, then discloses a conflict. Her assignment starts the 12-second council clock. |
+| 50–54 | Pia appeals. Nia discloses a conflict on the water station without restarting the council clock. Jo assigns Theo to Pia’s appeal. He does not reply. |
 | 55 | Nia is the only Festival Crew reserve on the costume swap. She does not reply. |
+| 56 | The quiet hour opens for voting. Sana gets her proposal bond back. |
 | 57–60 | Jo refers the water station to three Library Circle delegates. All clear conflicts. |
 | 61 | Sam refers the unanswered costume swap to the outside panel. |
-| 62–66 | Eli and Bea split. Sol upholds the ruling. Jo settles. Dion recovers 50 PC and earns 95 PC. The treasury receives 10 PC. |
-| 68–77 | The costume swap reaches a 1–1 split. Sol votes to overturn. The curator settles and opens voting. |
+| 62–66 | Eli and Bea split. Sol upholds the ruling. Jo settles. Dion recovers 50 PC and earns 95 PC. The treasury receives 10 PC. Sam refers the amplifier case to Library Circle. |
+| 67–77 | The panel checks conflicts on the festival cases. The costume swap reaches a 1–1 split. Sol votes to overturn. The curator settles and opens voting. |
 | 78–79 | Eli and Bea split again on the amplifier claim. No third vote arrives. |
 | 80–83 | Noor Shah accepts the case, clears conflicts and rules. Settlement follows separately. |
 | 84–86 | Noor accepts the planting case after the primary goes silent but misses the decision deadline. A refund clears escrow. |
+| 87 | Pia tries to resubmit early. The server refuses and the moderation queue stays unchanged. |
+| 88 | On day seven Pia submits a revised question specifying the west bank. It enters the original group’s queue. |
+| 89 | Robin checks the new draft and its link to the original dispute. The revised question awaits a fresh moderator decision. |
 
 **[Watch final arbitration](http://127.0.0.1:3000/feed?live=1&review=arbitration#live-reviews).**
-Select **Appeals** to compare the two clocks. Both public groups approved
+The link opens **Appeals** with the two arbitration clocks first. Both public groups approved
 Library Circle and the Mediation Guild before any challenge. A council can
 decide with two matching ballots. At 72 seconds from filing the remaining
 authority passes to the first eligible outside arbitrator. The arbitrator
@@ -169,6 +192,28 @@ can only trigger the contract’s fixed transfers. The API checks outside
 membership and disclosures. The contract enforces the roster, signer
 and deadlines. One local operator controls every fictional identity.
 
+**[Watch Pia resubmit](http://127.0.0.1:3000/feed?live=1&review=resubmission#live-reviews).**
+The seven-day clock starts at the effective expiry of the original dispute.
+The disposable review API gives each day two seconds. Ordinary cases wait
+168 hours. The funding clock runs separately, starting at voting close for
+the footbridge pledges. No pledge or vote moves when Pia resubmits.
+
+1. In **Appeals**, look for **Question resubmission**. This card also appears
+   in **Moderation** while following live actions. **Too early** means
+   that the API returned HTTP 409 and the author’s queue still had no
+   revised draft. The progress bar shows elapsed days.
+2. At day seven, only the original author can submit a revision. The display
+   changes to **Submitted for review** after the API accepts the draft
+   with HTTP 202. The old question stays expired.
+3. **Pending moderator review** appears after Robin West’s queue shows the
+   same draft and the worker verifies the old question, challenge, appeal
+   and expiry receipt. The simulation stops short of approving the draft.
+   The earlier refund stands and nobody posts a new bond or earns points.
+4. Expand **Original dispute** for Tom’s duplicate flag, Jo’s ruling,
+   Pia’s appeal and the automatic refund. Expand **Confirmed** inside it
+   for the transaction and balances. Use **Moderation** and the question
+   selector to see the full history, including both attempts.
+
 **Wallets** shows a fresh local Anvil chain. Each of the 29 wallets receives
 150 PC through a transfer from the initial 4,350 PC supply. The worker
 deploys one PCToken and four LiveReviewEscrow contracts. Each deposit requires
@@ -176,18 +221,33 @@ the payer's balance and an exact allowance. The worker takes the deposit
 before submitting the bonded action to the API. Payouts follow the checked
 API decision. At each step it checks the signer, escrow stage, transfer
 events, wallet balances, treasury and escrow holdings against the registry.
-The completed trial has 53 escrow transactions, 4,320 PC in participant
-wallets, 30 PC in the treasury and no outstanding deposits.
+The completed trial has 53 signed escrow transactions, including eight
+council votes. The 29 wallets end with 4,320 PC, the treasury holds 30 PC
+and no deposits remain in escrow.
 
 **Save record** downloads the current trial's public wallet addresses,
 transaction references, signer indexes, balance snapshots, appeal deadlines,
 primary, reserve, council and arbitrator rosters, handoff and refund deadlines, timed-out
 assignments, settlement times, profile badges, each delegate’s appointment and ballot,
-majority decisions, aggregate funding history and final poll counts as JSON. The roster and
-assignment indexes refer to the same actors as the wallets.
+majority decisions, aggregate funding history and final poll counts as JSON.
+The roster and assignment indexes refer to the same actors as the wallets.
 The actors array gives the order for the balance
 and reputation arrays, signer indexes and bond owners. Each event's bonds
-describe that question only. Approval and initial funding transactions
+describe that question only. The final three actions repeat the original
+refunded bond positions. Count each bond once, using its latest position.
+
+The JSON records `resubmissionDays` (7) and `resubmissionDelaySeconds` (14).
+In `events`, the following actions add fields to `resubmission`. Times use
+ISO 8601 UTC. The shared `expiryHash` points to the original refund artifact.
+
+| Action | Fields and checks |
+| --- | --- |
+| `Refund` | `expiryHash` equals the event’s `artifact`. `eligibleAt` is 14 seconds after `settledAt`. |
+| `EarlyResubmission` | `attemptedAt` is before `eligibleAt` and `earlyBlocked` is true. No submission hash exists yet. |
+| `Resubmit` | `submittedAt` is at or after `eligibleAt`. The new `submissionHash`, `revisedTitle` and `status` identify a pending draft. The event’s `question` still names the original. |
+| `CheckQueue` | `queueCheckedAt` is at or after `submittedAt`. The draft and expiry hashes match the preceding records. |
+
+Approval and initial funding transactions
 are checked during setup or deposit and omitted from this record. Private
 keys stay in the worker. The chain disappears on cleanup. The record
 cannot independently reconstruct its blocks. API and contract updates
@@ -232,7 +292,8 @@ to follow all four conversations. **Hide simulation** leaves the run going.
 an active run or select **Last run** to reopen the latest trial until the
 server restarts or a new trial replaces it.
 
-Each update corresponds to a successful local API action. The server sends
+Each update corresponds to a checked local API response, including the
+expected refusal of an early submission. The server sends
 indices into the fictional cast and script, timestamps, checked bond
 amounts, test-chain receipts, artifact references and reputation totals. The client
 requests changes roughly twice per second while the feed is visible and
@@ -240,8 +301,9 @@ recovers missed events on return. Individual answers and voting credentials
 stay off this stream. After closing, the worker compares each poll's tally
 and acceptance history with the submitted votes and checks the published
 comments against their authors and text. Each review position must agree
-with the question’s treasury ledger and all 86 review actions and all four funding outcomes must complete.
-All four results appear together
+with the question’s treasury ledger. A complete run has **400 votes,
+72 comments, 89 review actions and 38 funding updates** across all four
+campaigns. All four results appear together
 after the checks and cleanup succeed. The demo operator can still read votes.
 Fictional public participation leaves the visibility rules for real users
 unchanged.

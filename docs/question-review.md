@@ -245,6 +245,44 @@ The launcher uses a development API that supports fictional accounts without
 credentials. Use fictional data. Registered accounts need a valid session
 for review. The separate practice role selector does not grant account access.
 
+## Resubmitting an expired question
+
+The original author gets one opportunity to submit a revision **seven days
+after the effective neutral settlement**. If two parties appeal a remand,
+the clock starts when the shared deposits return. A missed ballot deadline
+alone does not qualify. Both question and result disputes can lead to a
+neutral expiry.
+
+1. Open the expired question for the exact date. With **Question review**
+   enabled in [Inbox settings](inbox.md), the author also sees a notification
+   when the waiting period ends.
+2. Choose **Resubmit question**, edit the title and write a new description
+   addressing the earlier concern. **Send for fresh review** creates a draft.
+   It retains the group, audience, voting method, eligibility requirements
+   and sponsor disclosure. The new draft has no votes, pledges or bond.
+3. A different person reviews the new draft, even if ordinary posts go
+   straight to the feed. **View original dispute** links to the old question.
+   A moderator can publish or decline but cannot redirect the revision.
+   A decline follows the ordinary free appeal process. Withdrawing does
+   not release the one-submission limit.
+4. Publication creates a new question and poll. A reader with access can
+   follow the link in either direction. The original question stays closed.
+   **Original dispute history** shows flags, appeals, decisions, evidence
+   references and settlement dates.
+
+The server accepts `POST /questions/:questionId/resubmit` with the signed-in
+author’s `actor`, a `title` of 1–240 characters and a `body` of 1–10,000.
+An early request receives HTTP 409 with `eligibleAt`. A successful request
+returns HTTP 202 with the private review receipt. The original ID is unique
+in the review queue. A concurrent retry cannot create another submission.
+Question detail and history share a `resubmission` summary. Only the author
+sees unpublished submission status in that summary. Reviewers use their
+own authorized queue.
+
+The [wildflower trial](http://127.0.0.1:3000/feed?live=1&review=resubmission#live-reviews)
+spends two seconds per simulated day. It stops with the revision awaiting
+a decision. The ordinary server uses the full seven days.
+
 ## When a challenge pays
 
 For a new question or result challenge, the first ruling records the

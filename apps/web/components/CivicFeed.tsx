@@ -8,7 +8,7 @@ import type { CivicEvent, FeedRun } from "../src/feed-types";
 import "./civic-feed.css";
 import { BadgePreview, ProfileBadges } from "./ProfileBadges";
 import { liveProfileBadges } from "../src/live-profile-badges";
-import { Appeals, EscrowStatus, Receipt, Wallets } from "./FeedSettlement";
+import { Appeals, EscrowStatus, Receipt, Resubmission, Wallets } from "./FeedSettlement";
 import { campaigns, challengeTopic, releaseDays, releaseTopic, type FundingEvent } from "../src/feed-funding";
 import { FeedFunding, reviewCue } from "./FeedFunding";
 import { JuryTimeline } from "./JuryTimeline";
@@ -97,19 +97,20 @@ function Reviews({ events, book, selected, choose, show, live, appeals }: {
       <select aria-label="Follow a question" value={selected ?? ""} onChange={e => choose(e.target.value === "" ? null : Number(e.target.value))}>
         <option value="">{live ? "Follow live reviews" : "Latest review"}</option>
         {Array.from(book.latest, ([id, event]) =>
-          <option value={id} key={id}>{cases[id].title} · {cases[id].steps[event.step].stage}</option>)}
+          <option value={id} key={id}>{event.resubmission?.submittedAt ? cases[id].revisedTitle : cases[id].title} · {cases[id].steps[event.step].stage}</option>)}
       </select>
       {fixed && <button type="button" onClick={() => choose(null)}><Radio size={15} />{live ? "Follow live" : "Latest"}</button>}
     </div>
+    {current.resubmission && !fixed ? <Resubmission events={events} live={live} /> :
     <div className="civic-story" aria-live="polite" aria-atomic="true">
       <div className="civic-heading">
         <span>{group}</span>
         <b data-op={step.op}>{step.stage}</b>
       </div>
-      <h2>{item.title}</h2>
+      <h2>{current.resubmission?.submittedAt ? item.revisedTitle : item.title}</h2>
       <Action key={step.at} event={current} events={events} show={show} />
-    </div>
-    <EscrowStatus events={events} caseId={current.caseId} live={live} />
+    </div>}
+    {(!current.resubmission || fixed) && <EscrowStatus events={events} caseId={current.caseId} live={live} />}
     {!recused.length && events.some(e => e.appealClosesAt) && <button type="button" className="civic-track" onClick={() => appeals()}>
       <Scale size={15} /> Compare appeal windows and payouts
     </button>}
@@ -190,7 +191,7 @@ function People({ book, events, account, show, choose }: {
       const wonAppeal = e.bonds.some(b => b.account === account && b.type === "Appeal" && b.refunded > 0);
       return <button type="button" className="civic-link" key={action.at} onClick={() => choose(e.caseId)}>
         <span>{action.actor === account ? action.action : action.op === "Refund" ? "Deposits refunded" : !points ? "Bonds settled" : wonAppeal ? "Won an appeal" : "Won a challenge"}{points > 0 && " · +" + points + " points"}
-          <small>{item.title}</small></span><ArrowUpRight size={15} />
+          <small>{e.resubmission?.submittedAt ? item.revisedTitle : item.title}</small></span><ArrowUpRight size={15} />
       </button>;
     })}
     {!activity.length && <p>No actions yet in this run.</p>}
@@ -200,9 +201,10 @@ function People({ book, events, account, show, choose }: {
 const views = [["Moderation", ShieldCheck], ["Appeals", Scale], ["Funding", PiggyBank], ["Wallets", Wallet], ["PC ledger", Coins], ["People", UsersRound]] as const;
 
 export function CivicFeed({ events, status, focus, funding = [], counts }: {
-  events: CivicEvent[]; funding?: FundingEvent[]; counts?: number[][]; status: FeedRun["status"]; focus: { caseId: number | "funding" | "arbitration" } | null;
+  events: CivicEvent[]; funding?: FundingEvent[]; counts?: number[][]; status: FeedRun["status"]; focus: { caseId: number | "funding" | "arbitration" | "resubmission" } | null;
 }) {
   const [highlight, setHighlight] = useState<number>();
+  const [arbitrationFirst, setArbitrationFirst] = useState(false);
   const [tab, setTab] = useState<typeof views[number][0]>("Moderation");
   const [selected, setSelected] = useState<number | null>(null);
   const [account, setAccount] = useState<number | null>(null);
@@ -230,13 +232,19 @@ export function CivicFeed({ events, status, focus, funding = [], counts }: {
     reveal();
   }
   useEffect(() => {
-    if (new URLSearchParams(window.location.search).get("review") === "arbitration") {
+    const review = new URLSearchParams(window.location.search).get("review");
+    if (review === "arbitration" || review === "resubmission") {
+      setArbitrationFirst(review === "arbitration");
       setTab("Appeals");
       if (window.location.hash === "#live-reviews") document.getElementById("live-reviews")?.scrollIntoView();
     }
   }, []);
   useEffect(() => {
-    if (focus?.caseId === "arbitration") { setTab("Appeals"); setHighlight(undefined); }
+    if (focus?.caseId === "arbitration" || focus?.caseId === "resubmission") {
+      setArbitrationFirst(focus.caseId === "arbitration");
+      setTab("Appeals");
+      setHighlight(undefined);
+    }
     else if (focus?.caseId === "funding") setTab("Funding");
     else if (focus) choose(focus.caseId);
   }, [focus]);
@@ -266,7 +274,7 @@ export function CivicFeed({ events, status, focus, funding = [], counts }: {
         </button>}
       {tab === "Moderation" && <Reviews {...{ events, book, selected, choose, show, live }}
         appeals={id => { setHighlight(id); setTab("Appeals"); reveal(); }} />}
-      {tab === "Appeals" && <Appeals {...{ events, show, choose, live, highlight }} />}
+      {tab === "Appeals" && <Appeals {...{ events, show, choose, live, highlight, arbitrationFirst }} />}
       {tab === "Funding" && <FeedFunding funding={funding} stopped={status === "cancelled" || status === "failed"} counts={counts} />}
       {tab === "Wallets" && <Wallets {...{ events, show, choose, status, funding, counts }} />}
       {tab === "PC ledger" && <Registry {...{ book, show, choose }} />}

@@ -1,8 +1,10 @@
 import cors from "@fastify/cors";
 import { pathToFileURL } from "node:url";
 import { registerHelpRequestRoutes } from "./help-requests";
+import { registerInbox } from "./inbox";
 import { feedFunding, registerPollFunding, settleVoteFunding, startFundingReview } from "./poll-funding";
 import { lockGroup, registerQuestionReview, requireState, withReviewErrors, type Publication } from "./question-review";
+import { resubmissionView } from "./question-resubmission";
 import { eligibleCouncil } from "./appeal-council";
 import { z } from "zod";
 import { derivedReportDeliveryHold } from "./derived-report-delivery";
@@ -474,6 +476,7 @@ export function buildServer() {
 
   registerHelpRequestRoutes(app, { store: prisma.localHelpRequest, isLocalDemo: () => config.devMode && config.demoMode });
   registerPollFunding(app, { actor: reviewActor, session: readAuthSession });
+  const inbox = registerInbox(app, { session: readAuthSession, readable: readableQuestionWhere });
 
   app.get("/health", async () => ({ ok: true, devMode: config.devMode, demoMode: config.demoMode }));
 
@@ -716,6 +719,7 @@ export function buildServer() {
   app.post("/dev/reset", async (request, reply) => {
     if (!config.devMode) return reply.code(404).send({ error: "Not found" });
     await resetDemoData();
+    inbox.clear();
     return { ok: true };
   });
 
@@ -847,7 +851,12 @@ export function buildServer() {
 
   app.post("/auth/logout", async (request, reply) => {
     const token = readBearerToken(request);
-    if (token) await prisma.authSession.deleteMany({ where: { tokenHash: hashSessionToken(token) } });
+    if (token) {
+      const where = { tokenHash: hashSessionToken(token) };
+      const session = await prisma.authSession.findUnique({ where, select: { id: true } });
+      await prisma.authSession.deleteMany({ where });
+      if (session) inbox.logout(session.id);
+    }
     clearAuthSessionCookie(reply);
     return { ok: true };
   });
@@ -2091,11 +2100,14 @@ export function buildServer() {
     if (!(await canReadQuestion(question, userId))) {
       return reply.code(403).send({ error: "Follow or join this community to view this question" });
     }
-    return { question: enrichQuestion(question) };
+    reply.header("Cache-Control", "private, no-store");
+    const author = question.status === "Expired" && userId === question.proposer &&
+      !!await reviewActor(request, undefined, userId);
+    return { question: { ...enrichQuestion(question), resubmission: await resubmissionView(question, author) } };
   });
 
   const reviews = registerQuestionReview(app, {
-    actor: reviewActor, direct: directMemberWhere, source: directSourceSelection.where, publish: createQuestion
+    actor: reviewActor, direct: directMemberWhere, source: directSourceSelection.where, publish: createQuestion, artifacts: artifactStore
   });
 
   app.post("/questions", (request, reply) => withReviewErrors(reply, async () => {
@@ -2138,7 +2150,8 @@ export function buildServer() {
     const bodyArtifact = await artifactStore.write(
       withArtifactSchema("question-body", { title: input.title, body: input.body, answerSchemaId: answerSchema.answerSchemaId, audience, resultMode })
     );
-    const sponsorArtifact = await artifactStore.write(withArtifactSchema("sponsor-disclosure", { disclosure: input.sponsorDisclosure }));
+    const sponsorArtifact = publication?.originalSponsor ??
+      await artifactStore.write(withArtifactSchema("sponsor-disclosure", { disclosure: input.sponsorDisclosure }));
     const activeKeySetup = await activeTallyKeySetupForCommunity(community.id);
     if (!activeKeySetup && !config.demoMode) {
       return reply.code(409).send({ error: "Non-demo mode requires an active threshold tally key setup before creating polls" });
@@ -2695,14 +2708,21 @@ export function buildServer() {
   app.get("/questions/:questionId/history", async (request, reply) => {
     const { questionId } = request.params as { questionId: string };
     const userId = await effectiveViewerId(request);
-    const question = await prisma.question.findUnique({ where: { id: questionId }, select: { id: true, communityId: true, proposer: true, audience: true } });
+    const question = await prisma.question.findUnique({
+      where: { id: questionId }, select: { id: true, proposer: true, status: true,
+        challenges: { orderBy: { createdAt: "asc" } },
+        poll: { select: { resultChallenges: { orderBy: { createdAt: "asc" } } } } }
+    });
     if (!question) return reply.code(404).send({ error: "Question not found" });
     if (!(await canReadQuestion(question, userId))) {
       return reply.code(403).send({ error: "Follow or join this community to view this question history" });
     }
     const events = await prisma.registryEvent.findMany({ where: { subjectId: questionId }, orderBy: REGISTRY_EVENT_ORDER });
-    const challenges = await prisma.challenge.findMany({ where: { questionId }, orderBy: { createdAt: "asc" } });
-    return { events, challenges };
+    reply.header("Cache-Control", "private, no-store");
+    const author = question.status === "Expired" && userId === question.proposer &&
+      !!await reviewActor(request, undefined, userId);
+    return { events, challenges: question.challenges, resultChallenges: question.poll?.resultChallenges ?? [],
+      resubmission: await resubmissionView(question, author) };
   });
 
   app.get("/questions/:questionId/discussion", async (request, reply) => {
@@ -13055,11 +13075,13 @@ function sameUserOperation(left: SerializedUserOperation, right: SerializedUserO
   );
 }
 
-async function reviewActor(request: FastifyRequest, reply: FastifyReply, actorId?: string) {
+// Read-only question views may omit reply to suppress private review fields
+// without denying a visitor access to the public question.
+async function reviewActor(request: FastifyRequest, reply: FastifyReply | undefined, actorId?: string) {
   const session = await readAuthSession(request);
   if (session) {
     if (actorId === undefined || session.userId === actorId) return session.userId;
-    reply.code(403).send({ error: "This review belongs to another account." });
+    reply?.code(403).send({ error: "This review belongs to another account." });
     return null;
   }
   // Preserve local role rehearsal for fictional accounts without sign-in
@@ -13068,7 +13090,7 @@ async function reviewActor(request: FastifyRequest, reply: FastifyReply, actorId
       typeof actorId === "string" && actorId && await prisma.userAccount.findFirst({
         where: { id: actorId, authControllers: { none: {} } }, select: { id: true }
       })) return actorId;
-  reply.code(401).send({ error: "Sign in to review questions." });
+  reply?.code(401).send({ error: "Sign in to review questions." });
   return null;
 }
 

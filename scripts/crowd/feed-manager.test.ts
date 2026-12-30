@@ -304,7 +304,7 @@ test("bonded appeals require distinct selection, disclosure and decision evidenc
 test("civic ledger uses the latest positions per question and the latest reputation across questions", () => {
   const reviews = civicFixture();
   const { latest, bonds, reputation, totals } = ledger(reviews);
-  assert.equal(reviews.length, 86);
+  assert.equal(reviews.length, 89);
   assert.equal(cases.length, 8);
   assert.equal(cast.length, 29);
   assert.equal(latest.size, cases.length);
@@ -616,4 +616,55 @@ test("the last appeal stage checks both frozen deadlines, the independent signer
       assert.deepEqual(e.reputation, reviews[i - 1].reputation);
     }
   }
+});
+
+test("a revised draft must follow expiry, a real refusal and seven days without changing the original ledger", () => {
+  const reviews = civicFixture();
+  const reject = rejectSnapshot(reviews);
+  const [refund, early, draft, queue] = reviews.slice(-4);
+  const start = reviews.length - 4;
+  const eligibleAt = refund.settledAt! + 14000;
+  reject(start - 1, { resubmission: refund.resubmission });
+  for (const [i, e] of [refund, early, draft, queue].entries()) {
+    const at = start + i;
+    reject(at, { resubmission: undefined });
+    const bad = (change: Record<string, unknown>) => reject(at, { resubmission: { ...e.resubmission, ...change } });
+    bad({ expiryHash: reviews.find(e => e.evidence)?.evidence });
+    bad({ eligibleAt: eligibleAt - 1 });
+    if (!i) {
+      bad({ attemptedAt: refund.settledAt });
+      continue;
+    }
+    reject(at, { wallet: { ...e.wallet, block: e.wallet.block + 1 } });
+    reject(at, { bonds: [] });
+    for (const attemptedAt of [undefined, refund.settledAt! - 1, eligibleAt]) bad({ attemptedAt });
+    assert.deepEqual(e.bonds, refund.bonds);
+    assert.deepEqual(e.wallet.balances, refund.wallet.balances);
+    assert.deepEqual(e.reputation, refund.reputation);
+    if (i < 2) bad({ submittedAt: eligibleAt });
+    else {
+      for (const submittedAt of [undefined, eligibleAt - 1, Date.now() + 99999]) bad({ submittedAt });
+      for (const submissionHash of [undefined, refund.evidence, "invalid"]) bad({ submissionHash });
+    }
+    if (i < 3) bad({ queueCheckedAt: eligibleAt });
+    else {
+      bad({ submissionHash: "sha256:" + "a".repeat(64) });
+      bad({ submittedAt: eligibleAt + 1 });
+      bad({ queueCheckedAt: undefined });
+      bad({ queueCheckedAt: draft.resubmission!.submittedAt! - 1 });
+    }
+  }
+});
+
+test("only bounded resubmission timestamps and commitments reach spectators", () => {
+  const { manager, send, read, child } = fixture();
+  manager.start(root);
+  for (const event of civicFixture()) {
+    send({ kind: "civic", ...event,
+      ...(event.resubmission && { resubmission: { ...event.resubmission, id: "private", draft: "private" } }) });
+  }
+  const rows = read().civic!;
+  assert.equal(rows.length, 89);
+  assert.doesNotMatch(JSON.stringify(rows.at(-1)), /private/);
+  child.emit("close", 0);
 });

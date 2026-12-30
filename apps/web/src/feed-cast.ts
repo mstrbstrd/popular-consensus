@@ -41,6 +41,10 @@ export const reserveEscalationSeconds = 8;
 export const councilEscalationSeconds = 12;
 export const arbitrationDelaySeconds = 72;
 export const arbitrationWindowSeconds = 18;
+// The local review API compresses one day to two seconds. This clock
+// starts at neutral expiry, independently of the crowdfunding timeline.
+export const resubmissionDays = 7;
+export const resubmissionDelaySeconds = resubmissionDays * 2;
 export const reviewIntervalMs = 2180;
 const delegates = [eli, bea, sol];
 
@@ -71,7 +75,8 @@ export type CaseStep = {
   op: "Submit" | "Suggest" | "Redirect" | "Decline" | "Appeal" | "Uphold" | "Reopen" | "Publish" |
       "Challenge" | "Sustained" | "Rejected" | "BondedAppeal" | "SelectJuror" | "WithdrawJuror" | "Escalate" | "Council" |
       "ClearConflict" | "CouncilVote" | "Upheld" | "Overturned" | "Settle" | "Open" |
-      "Arbitrate" | "ArbitratorUpheld" | "ArbitratorOverturned" | "Refund";
+      "Arbitrate" | "ArbitratorUpheld" | "ArbitratorOverturned" | "Refund" |
+      "EarlyResubmission" | "Resubmit" | "CheckQueue";
   actor: number;
   action: string;
   stage: string;
@@ -84,6 +89,7 @@ export type CaseStep = {
 
 type FeedCase = {
   arbitrationLabel?: string;
+  revisedTitle?: string;
   title: string;
   group: string;
   disclosure?: string;
@@ -277,7 +283,9 @@ const stories: readonly FeedCase[] = [
     ]
   },
   {
-    arbitrationLabel: "Wildflower strip", title: "Should we plant a wildflower strip by the pond?", group: park, challengeReason: "Spam", steps: [
+    arbitrationLabel: "Wildflower strip", title: "Should we plant a wildflower strip by the pond?",
+    revisedTitle: "Should volunteers plant wildflowers on the pond’s west bank?",
+    group: park, challengeReason: "Spam", steps: [
       { at: 29.5, op: "Submit", actor: pia, action: "Submitted a question", stage: "In review",
         detail: "Plant native flowers along the west bank on the first Saturday in May." },
       { at: 32.5, op: "Publish", actor: robin, action: "Approved the question", stage: "In registry",
@@ -295,7 +303,13 @@ const stories: readonly FeedCase[] = [
       { at: 72, op: "ClearConflict", actor: noor, action: "Cleared the final conflict check", stage: "Awaiting final ruling",
         detail: "I have no connection to the gardening teams, Park Council or its reviewers. I have requested the planting maps." },
       { at: 79, op: "Refund", actor: keeper, action: "Returned all three deposits", stage: "Automatically refunded",
-        detail: "No final decision arrived by the deadline. Pia gets 105 PC back and Tom gets 50 PC back. The question expires without a winner." }
+        detail: "No final decision arrived by the deadline. Pia gets 105 PC back and Tom gets 50 PC back. The question expires without a winner." },
+      { at: 80.5, op: "EarlyResubmission", actor: pia, action: "Tried to resubmit too early", stage: "Too early",
+        detail: "The seven-day wait starts when the case expires. No new draft entered the queue." },
+      { at: 85.5, op: "Resubmit", actor: pia, action: "Resubmitted the planting plan", stage: "Pending moderator review",
+        detail: "Plant native wildflowers by the west footpath on the first Saturday in May. The city’s shrub planting is on the opposite bank." },
+      { at: 87.5, op: "CheckQueue", actor: robin, action: "Checked the original dispute", stage: "Pending moderator review",
+        detail: "I can see the revised question in my queue, along with Tom’s duplicate flag, Pia’s appeal and the refund. It needs a fresh decision." }
     ]
   }
 ];

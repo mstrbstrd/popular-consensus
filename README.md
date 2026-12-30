@@ -174,6 +174,18 @@ A timely verdict survives the deadline even if the curator is offline.
 [Try all three roles](http://127.0.0.1:3000/moderation?practice=1) without an
 account, or see [how group review works](docs/question-review.md).
 
+An author can [resubmit an expired question](docs/question-review.md#resubmitting-an-expired-question)
+once, seven days after a neutral refund. The new draft goes to a moderator
+and links back to the original dispute.
+
+### Notifications and private messages
+
+Sign in and open [Inbox](http://127.0.0.1:3000/inbox) for comments, review
+updates and chat invitations. Select **Settings** to choose alerts and
+manage blocked members. Choose **Message** on another member’s profile to
+invite them to a direct chat. Both people must be online and able to
+connect directly. See [the inbox guide](docs/inbox.md) for privacy limits.
+
 ### Fund a poll
 
 As the signed-in author of an open public poll, choose **Add a funding goal**
@@ -209,7 +221,9 @@ Circle decides two cases 2–1. Then watch [Final arbitration](http://127.0.0.1:
 The third council vote never arrives for the stage amplifiers. Noor Shah
 takes the case and upholds the ruling. The wildflower case misses the
 deadline. Pia recovers 105 PC and Tom 50 PC. The local trial shortens the
-two intervals to 72 and 18 seconds. Inspect funds in **Wallets**, compare
+two intervals to 72 and 18 seconds. Follow [Pia’s revision](http://127.0.0.1:3000/feed?live=1&review=resubmission#live-reviews)
+through an early refusal and a fresh review on day seven. Expand the
+original dispute to compare the two questions. Inspect funds in **Wallets**, compare
 totals in **PC ledger** or open **People**. Look for Eli’s reviewer milestone and
 Inez’s appeal win. Each badge explains what happened and which public group
 granted a role. **Save record** downloads local transaction references,

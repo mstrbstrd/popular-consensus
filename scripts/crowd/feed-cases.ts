@@ -3,7 +3,8 @@
 import { setTimeout as pause } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import {
-  appealWindowSeconds, arbitrationDelaySeconds, arbitrationWindowSeconds, cases, cast, councilEscalationSeconds, reserveEscalationSeconds, reviewGroups, reviewIntervalMs, reviewTerms as rules, type CaseStep
+  appealWindowSeconds, arbitrationDelaySeconds, arbitrationWindowSeconds, cases, cast, councilEscalationSeconds,
+  reserveEscalationSeconds, resubmissionDelaySeconds, reviewGroups, reviewIntervalMs, reviewTerms as rules, type CaseStep
 } from "../../apps/web/src/feed-cast.ts";
 import type { CivicBond as Bond, CivicEvent } from "../../apps/web/src/feed-types.ts";
 import { liveProfileBadges } from "../../apps/web/src/live-profile-badges.ts";
@@ -18,6 +19,8 @@ type Records = {
   votes?: { juror: string; ruling: "Upheld" | "Overturned"; ballotHash: string }[];
   councilBallot?: CivicEvent["councilBallot"];
   submissionId?: string; questionId?: string; challengeId?: string; appealId?: string;
+  bodyHash?: string; pollId?: string; challengeHash?: string; originalRulingHash?: string; revisedSubmissionId?: string;
+  resubmission?: CivicEvent["resubmission"];
   assignmentId?: string; selection?: string; disclosure?: string; ruling?: string;
   appealClosesAt?: number; settledAt?: number; openedAt?: number;
   escalatesAt?: number; escalatedAt?: number; selectedJuror?: number; challengedAt?: number;
@@ -161,6 +164,8 @@ async function perform(call: Request, setup: Setup, refs: Records, caseId: numbe
       check(saved.question?.id === refs.questionId && saved.question.communityId === communityId &&
         saved.question.title === spec.title && saved.question.proposer === setup.users[spec.steps[0].actor] &&
         saved.question.status === "Submitted", "civic-published");
+      refs.bodyHash = id(saved.question.bodyHash);
+      refs.pollId = id(saved.question.poll?.id);
       break;
     }
     case "Challenge": {
@@ -170,6 +175,7 @@ async function perform(call: Request, setup: Setup, refs: Records, caseId: numbe
       check(saved.challenge?.questionId === refs.questionId && saved.challenge.challenger === actor &&
         saved.challenge.ruling === "Pending", "civic-challenge");
       refs.challengeId = id(saved.challenge.id);
+      refs.challengeHash = id(saved.challenge.evidenceHash);
       refs.challengedAt = Date.parse(saved.challenge.createdAt);
       break;
     }
@@ -179,6 +185,7 @@ async function perform(call: Request, setup: Setup, refs: Records, caseId: numbe
       check(saved.challenge?.id === refs.challengeId && saved.challenge.ruling === op && saved.question?.id === refs.questionId &&
         saved.question.status === (op === "Sustained" ? "Rejected" : "Accepted"), "civic-ruling");
       refs.appealClosesAt = Date.parse(saved.challenge.appealClosesAt);
+      refs.originalRulingHash = id(saved.challenge.resolutionHash);
       check(refs.appealClosesAt - Date.parse(saved.challenge.ruledAt) === appealWindowSeconds * 1000 &&
         !saved.challenge.settledAt, "civic-deadline");
       break;
@@ -427,6 +434,73 @@ async function perform(call: Request, setup: Setup, refs: Records, caseId: numbe
       const { question: saved } = await call("expired-question", question());
       check(saved?.id === refs.questionId && saved.status === "Expired", "civic-refund-state");
       refs.ruling = id(resolutionArtifact.hash);
+      const eligibleAt = Date.parse(saved.resubmission?.eligibleAt);
+      check(Date.parse(saved.resubmission?.expiredAt) === refs.settledAt &&
+        eligibleAt === refs.settledAt + resubmissionDelaySeconds * 1000, "civic-resubmission-window");
+      refs.resubmission = { eligibleAt, expiryHash: refs.ruling };
+      break;
+    }
+    case "EarlyResubmission":
+    case "Resubmit": {
+      const renewal = refs.resubmission;
+      const body = spec.steps.find(s => s.op === "Resubmit")?.detail;
+      check(renewal && spec.revisedTitle && body && spec.steps[0].actor === account && !refs.revisedSubmissionId,
+        "civic-resubmission-author");
+      const draft = { actor, title: spec.revisedTitle, body };
+      if (op === "EarlyResubmission") {
+        // Require the actual HTTP conflict, then check that the author has no
+        // linked submission yet. A local countdown cannot prove either fact.
+        const attemptedAt = Date.now();
+        const refusal = await call("too-early", question() + "/resubmit", draft, true);
+        const { submissions } = await call("check-early", "/question-reviews?userId=" + actor);
+        check(attemptedAt < renewal.eligibleAt && Date.parse(refusal.eligibleAt) === renewal.eligibleAt &&
+          !refusal.submission && !submissions.some((row: any) => row.originalQuestionId === refs.questionId),
+          "civic-resubmission-early");
+        refs.resubmission = { ...renewal, attemptedAt };
+      } else {
+        const { submission, expiredAt, eligibleAt } = await call("resubmit", question() + "/resubmit", draft);
+        const submittedAt = Date.parse(submission?.createdAt);
+        check(renewal.attemptedAt && Date.parse(expiredAt) === refs.settledAt && Date.parse(eligibleAt) === renewal.eligibleAt &&
+          submittedAt >= renewal.eligibleAt && submittedAt <= Date.now() && submission.mine && submission.status === "Pending" &&
+          submission.communityId === communityId && submission.originalQuestionId === refs.questionId &&
+          submission.id !== refs.submissionId && !submission.questionId && submission.title === draft.title &&
+          submission.body === draft.body, "civic-resubmission-draft");
+        refs.revisedSubmissionId = id(submission.id);
+        refs.resubmission = { ...renewal, submittedAt, submissionHash: id(submission.submissionHash) };
+      }
+      break;
+    }
+    case "CheckQueue": {
+      const renewal = refs.resubmission;
+      check(renewal?.submittedAt && renewal.submissionHash && refs.revisedSubmissionId, "civic-resubmission-missing");
+      const asViewer = "?userId=" + actor;
+      const [inbox, history, { appeals }, { question: original }] = await Promise.all([
+        call("moderator-queue", "/question-reviews" + asViewer),
+        call("original-history", question() + "/history" + asViewer),
+        call("original-appeal", question() + "/challenge-appeals" + asViewer),
+        call("original-question", question() + asViewer)
+      ]);
+      const pending = inbox.submissions.filter((row: any) => row.originalQuestionId === refs.questionId);
+      const revised = pending[0];
+      check(inbox.groups.some((g: any) => g.id === communityId && g.role === "Moderator") &&
+        pending.length === 1 && !revised.mine && !revised.questionId && !revised.canRedirect &&
+        revised.communityId === communityId && revised.status === "Pending" && revised.id === refs.revisedSubmissionId &&
+        revised.title === spec.revisedTitle && revised.body === spec.steps.find(s => s.op === "Resubmit")?.detail &&
+        revised.submissionHash === renewal.submissionHash && Date.parse(revised.createdAt) === renewal.submittedAt,
+        "civic-resubmission-queue");
+      const record = history.challenges.find((c: any) => c.id === refs.challengeId);
+      const appeal = appeals.find((a: any) => a.id === refs.appealId);
+      check(original?.id === refs.questionId && original.status === "Expired" && original.title === spec.title &&
+        original.proposer === setup.users[spec.steps[0].actor] && original.bodyHash === refs.bodyHash &&
+        original.poll?.id === refs.pollId && original.poll.status === "Configured" && !original.poll.result &&
+        Date.parse(history.resubmission?.eligibleAt) === renewal.eligibleAt && !history.resubmission.successorQuestionId &&
+        !history.resubmission.submissionId && !history.resubmission.submissionHash &&
+        record?.questionId === refs.questionId && record.evidenceHash === refs.challengeHash &&
+        record.resolutionHash === refs.originalRulingHash && record.finalRuling === "Expired" &&
+        Date.parse(record.settledAt) === refs.settledAt && appeal?.challengeId === refs.challengeId &&
+        appeal.status === "Expired" && appeal.appealHash === refs.appealHash && appeal.resolutionHash === renewal.expiryHash &&
+        appeal.appeal === spec.steps.find(s => s.op === "BondedAppeal")?.detail, "civic-resubmission-history");
+      refs.resubmission = { ...renewal, queueCheckedAt: Date.now() };
       break;
     }
     case "Settle": {
@@ -514,7 +588,7 @@ export async function runCases(call: Request, credentialSchemaId: string, start:
       await pause(Math.max(0, start + event.tick * reviewIntervalMs - performance.now()), undefined, { signal });
       const record = refs[caseId], spec = cases[caseId];
       const deadlines = { Settle: record.appealClosesAt, Escalate: record.escalatesAt, Council: record.councilAt,
-        Arbitrate: record.arbitrationAt, Refund: record.refundAt };
+        Arbitrate: record.arbitrationAt, Refund: record.refundAt, Resubmit: record.resubmission?.eligibleAt };
       if (event.op in deadlines) {
         const deadline = deadlines[event.op as keyof typeof deadlines];
         check(deadline, "civic-missing-deadline");
@@ -567,6 +641,7 @@ export async function runCases(call: Request, credentialSchemaId: string, start:
         ...(event.op === "Arbitrate" && { arbitratorAssignedAt: record.arbitratorAssignedAt }),
         ...(event.op.startsWith("Arbitrator") && { decidedAt: record.decidedAt }),
         ...((event.op === "Settle" || event.op === "Refund") && { settledAt: record.settledAt }),
+        ...(record.resubmission && { resubmission: record.resubmission }),
         ...(event.op === "WithdrawJuror" && !record.escalatedAt && record.escalatesAt && { escalatesAt: record.escalatesAt }),
         ...(event.op === "Escalate" && { escalatedAt: record.escalatedAt, councilAt: record.councilAt }),
         ...(event.op === "Council" && { councilAssignedAt: record.councilAssignedAt, panelSelections: record.seats!.map(seat => seat.selection) }),

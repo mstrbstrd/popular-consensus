@@ -25,5 +25,10 @@ CREATE TABLE IF NOT EXISTS "LocalHelpRequest" (
 ALTER TABLE "LocalHelpRequest" ADD COLUMN IF NOT EXISTS "questionVersion" INTEGER;
 ALTER TABLE "LocalHelpRequest" ADD COLUMN IF NOT EXISTS "questionBodyHash" TEXT;
 END IF;
+IF to_regclass('"QuestionSubmission"') IS NOT NULL THEN
+ALTER TABLE "QuestionSubmission" ADD COLUMN IF NOT EXISTS "originalQuestionId" TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS "QuestionSubmission_originalQuestionId_key"
+  ON "QuestionSubmission"("originalQuestionId");
+END IF;
 END $$;
 COMMIT;

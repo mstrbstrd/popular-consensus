@@ -39,6 +39,7 @@ export type Submission = {
   destinationId: string | null;
   destinationName: string | null;
   questionId: string | null;
+  originalQuestionId?: string | null;
 };
 
 export type ReviewBoard = {

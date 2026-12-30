@@ -1,6 +1,6 @@
 import { JuryTimeline, useSecondsLeft } from "./JuryTimeline";
-import { ArrowRight, ArrowUpRight, CheckCircle2, Download, LockKeyhole, ShieldCheck, Wallet } from "lucide-react";
-import { appealWindowSeconds, arbitrationDelaySeconds, arbitrationWindowSeconds, cases, cast, councilEscalationSeconds, openingPc, reserveEscalationSeconds, reviewGroups, type CaseStep } from "../src/feed-cast";
+import { ArrowRight, ArrowUpRight, CheckCircle2, Download, LockKeyhole, ShieldCheck, Sprout, Wallet } from "lucide-react";
+import { appealWindowSeconds, arbitrationDelaySeconds, arbitrationWindowSeconds, cases, cast, councilEscalationSeconds, openingPc, reserveEscalationSeconds, resubmissionDays, resubmissionDelaySeconds, reviewGroups, type CaseStep } from "../src/feed-cast";
 import { balances } from "../src/civic-feed";
 import { liveProfileBadges } from "../src/live-profile-badges";
 import { campaigns, challengeHours, releaseDays, type FundingEvent } from "../src/feed-funding";
@@ -55,6 +55,7 @@ function saveRecord(events: CivicEvent[], status: string, funding: FundingEvent[
       primaryJurors: g.primaryJurors, reserveJurors: g.reserveJurors, councilHome: g.councilHome, councilJurors: g.councilJurors,
       arbitrationHome: g.arbitrationHome, arbitrator: g.arbitrator })),
     appealWindowSeconds, reserveEscalationSeconds, councilEscalationSeconds, arbitrationDelaySeconds, arbitrationWindowSeconds,
+    resubmissionDays, resubmissionDelaySeconds,
     crowdfunding: {
       scope: "Separate local demo ledger. Public campaign totals only.",
       clock: "Each time field records when the demo observed an update. Funding deadlines use simulated UTC.",
@@ -97,6 +98,14 @@ function saveRecord(events: CivicEvent[], status: string, funding: FundingEvent[
       councilAssignedAt: e.councilAssignedAt && new Date(e.councilAssignedAt).toISOString(),
       timedOutJuror: e.timedOutJuror,
       settledAt: e.settledAt && new Date(e.settledAt).toISOString(),
+      resubmission: e.resubmission && {
+        expiryHash: e.resubmission.expiryHash, eligibleAt: new Date(e.resubmission.eligibleAt).toISOString(),
+        attemptedAt: e.resubmission.attemptedAt && new Date(e.resubmission.attemptedAt).toISOString(),
+        earlyBlocked: !!e.resubmission.attemptedAt, submissionHash: e.resubmission.submissionHash,
+        submittedAt: e.resubmission.submittedAt && new Date(e.resubmission.submittedAt).toISOString(),
+        queueCheckedAt: e.resubmission.queueCheckedAt && new Date(e.resubmission.queueCheckedAt).toISOString(),
+        ...(e.resubmission.submittedAt && { revisedTitle: cases[e.caseId].revisedTitle, status: "Pending" })
+      },
       actor: cast[step(e).actor].name, action: step(e).op, details: step(e).detail,
       artifact: e.evidence, ...e.wallet, reputation: e.reputation, questionBonds: e.bonds
     }))
@@ -254,11 +263,72 @@ function FinalReview({ events, choose, live }: Pick<View, "events" | "choose"> &
   </section>;
 }
 
-export function Appeals({ events, show, choose, live, highlight }: View & { live: boolean; highlight?: number }) {
+export function Resubmission({ events, live }: { events: CivicEvent[]; live: boolean }) {
+  const current = events.filter(e => e.resubmission).at(-1);
+  const record = current?.resubmission;
+  const left = useSecondsLeft(record?.eligibleAt, live && !record?.submittedAt);
+  if (!current || !record) return null;
+  const item = cases[current.caseId];
+  const history = events.filter(e => e.caseId === current.caseId);
+  const refund = history.find(e => step(e).op === "Refund")!;
+  const author = cast[item.steps[0].actor].name;
+  const draft = history.find(e => step(e).op === "Resubmit");
+  const day = (instant: number) => Math.min(resubmissionDays, Math.max(0,
+    Math.floor((instant - refund.settledAt!) / (resubmissionDelaySeconds * 1000 / resubmissionDays))));
+  const blockedDay = record.attemptedAt ? day(record.attemptedAt) : undefined;
+  const elapsed = draft ? resubmissionDays : live ? day(record.eligibleAt - left * 1000) : day(current.ts);
+  const state = record.queueCheckedAt ? "Pending moderator review" : draft ? "Submitted for review" :
+    !live ? "Trial stopped" : !left ? "Checking submission" : record.attemptedAt ? "Too early" : "Waiting period";
+  const refunded = balances(refund.bonds).refunded;
+  return <section className="trial-resubmission" aria-label="Question resubmission" data-pending={!!draft}>
+    <div className="renewal-title">
+      <h2><Sprout size={21} aria-hidden /> Question resubmission</h2>
+      <strong role="status">{state}</strong>
+    </div>
+    <div className="renewal-clock">
+      <div><b>Day {elapsed} of {resubmissionDays}</b>
+        <span>{!draft && left && live ? left + "s left · " : ""}{resubmissionDelaySeconds / resubmissionDays}s per simulated day</span>
+      </div>
+      <div aria-hidden="true">{Array.from({ length: resubmissionDays }, (_, i) => <i key={i} data-elapsed={i < elapsed} />)}</div>
+    </div>
+    <div className="renewal-question">
+      <small>{item.group} · {author} · {draft ? "Revised question" : "Expired question"}</small>
+      <h3>{draft ? item.revisedTitle : item.title}</h3>
+      <p>{draft ? step(draft).detail : "Only the author can resubmit after seven days. The original case stays closed."}</p>
+    </div>
+    <div className="renewal-log">
+      <span>Day 0</span><p>The appeal expired. All {refunded} PC returned.</p>
+      {blockedDay !== undefined && <><span>Day {blockedDay}</span><p><b>Too early.</b> The server blocked {author}’s first attempt.</p></>}
+      {draft && <><span>Day {resubmissionDays}</span><p><b>{author}</b> resubmitted. No new bond or votes.</p></>}
+    </div>
+    {record.queueCheckedAt && <p className="renewal-queue">
+      <ShieldCheck size={17} aria-hidden /><span><b>{cast[step(current).actor].name}</b> checked the revised draft against the original dispute. A new decision is required.</span>
+    </p>}
+    <details className="trial-receipt">
+      <summary>Original dispute · {refunded} PC refunded</summary>
+      <p><b>{item.title}</b></p>
+      {history.filter(e => ["Challenge", "Sustained", "BondedAppeal", "Refund"].includes(step(e).op)).map(e => <div key={e.step}>
+        <b>{cast[step(e).actor].name} · {step(e).action}</b>
+        <p>{step(e).detail}</p>
+      </div>)}
+      <div>Expiry receipt <code>{record.expiryHash}</code></div>
+      {record.submissionHash && <div>New submission <code>{record.submissionHash}</code></div>}
+      <Receipt event={refund} events={events} />
+    </details>
+  </section>;
+}
+
+export function Appeals({ events, show, choose, live, highlight, arbitrationFirst }: View & {
+  live: boolean; highlight?: number; arbitrationFirst: boolean
+}) {
   const rank = (e: CivicEvent) => e.caseId === highlight ? 0 : events.some(x => x.caseId === e.caseId && step(x).op === "BondedAppeal") ? 1 : 2;
   const rulings = events.filter(e => e.appealClosesAt).sort((a, b) => rank(a) - rank(b));
   return <>
-    {highlight === undefined && <FinalReview {...{ events, choose, live }} />}
+    {highlight === undefined && <>
+      {!arbitrationFirst && <Resubmission events={events} live={live} />}
+      <FinalReview {...{ events, choose, live }} />
+      {arbitrationFirst && <Resubmission events={events} live={live} />}
+    </>}
     <h2>Appeals and escrow</h2>
     <p className="civic-note">Appeals open for {appealWindowSeconds}s. After {councilEscalationSeconds}s without a reserve ruling, three outside delegates can hear the case. Two matching votes decide it before the arbitration deadline.</p>
     {!rulings.length && <div className="trial-recent">
@@ -267,13 +337,13 @@ export function Appeals({ events, show, choose, live, highlight }: View & { live
     </div>}
     {rulings.map(original => {
       const { caseId } = original;
-      const { history, current, filed, assigned, clear, verdict, settled } = appealRecord(events, caseId);
+      const { history, current, filed, assigned, clear, verdict, settled, refund } = appealRecord(events, caseId);
       const won = verdict && ["Overturned", "ArbitratorOverturned"].includes(step(verdict).op);
       const group = reviewGroups.find(g => g.name === groupOf(original))!;
       const reviewer = verdict ? step(verdict).actor : group.primaryJurors[0];
       const actor = step(original).actor;
       const bond = current.bonds.find(b => b.type === "Appeal");
-      const stage = verdict ?? (settled && !filed ? undefined : current);
+      const stage = verdict ?? refund ?? (settled && !filed ? undefined : current);
       return <article className="trial-appeal" key={caseId}>
         <div className="civic-heading"><span>{groupOf(original)}</span>
           <b data-op={stage && step(stage).op}>{stage ? step(stage).stage : "No appeal filed"}</b></div>

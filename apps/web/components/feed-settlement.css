@@ -121,3 +121,48 @@
 .final-transfer .trial-receipt { margin: 2px 0; }
 .final-transfer .trial-receipt summary { color: var(--accent); }
 .final-transfer .trial-receipt svg { flex-shrink: 0; }
+
+.trial-resubmission {
+  --plant: #11634e;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: clamp(12px, 2vw, 18px);
+  border: 1px solid #cce3da;
+  border-radius: 16px;
+  background: linear-gradient(165deg, #ecf9f1, white 47%);
+}
+.renewal-title, .renewal-title h2, .renewal-clock div, .renewal-queue {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.renewal-title, .renewal-clock div { flex-wrap: wrap; justify-content: space-between; }
+.renewal-title h2 { font-size: 19px; }
+.renewal-title svg { color: var(--plant); flex-shrink: 0; }
+.renewal-title strong {
+  color: #835312; background: #fff0c7;
+  font-size: 12px; padding: 4px 10px; border-radius: 12px;
+}
+.trial-resubmission[data-pending=true] .renewal-title strong { color: var(--plant); background: #d7f2e6; }
+.renewal-clock { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+.renewal-clock b { color: var(--plant); font-size: 13px; }
+.renewal-clock div + div { gap: 4px; margin-top: 5px; }
+.renewal-clock i { flex: 1; height: 6px; border-radius: 4px; background: #d8e7e0; }
+.renewal-clock i[data-elapsed=true] { background: #18795d; }
+.renewal-question small { font-weight: 650; color: var(--plant); }
+.renewal-question h3 { font-size: 17px; line-height: 1.28; letter-spacing: -.02em; margin: 4px 0; }
+.renewal-question p, .renewal-log, .renewal-queue { font-size: 13px; }
+.renewal-log { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; }
+.renewal-log > span { font-weight: 700; color: var(--plant); font-variant-numeric: tabular-nums; }
+.renewal-queue { padding: 10px; background: #f1f7fb; color: #174d70; border-radius: 10px; align-items: flex-start; }
+.renewal-queue svg { flex-shrink: 0; margin-top: 1px; }
+.trial-resubmission > .trial-receipt { border-top: 1px solid #dce9e4; padding-top: 8px; margin: 0; }
+.trial-resubmission > .trial-receipt > summary { color: var(--plant); }
+.trial-resubmission > .trial-receipt > p { margin-top: 8px; }
+@media (max-width: 480px) {
+  .renewal-title h2 { font-size: 17px; }
+  .trial-resubmission { gap: 10px; }
+  .renewal-clock div { gap: 2px 6px; }
+}

@@ -104,6 +104,9 @@ export function civicFixture(startedAt = 0): CivicEvent[] {
     }
     const ts = startedAt + cases[caseId].steps[step].tick * reviewIntervalMs;
     const proof = (n: number) => "sha256:" + n.toString(16).padStart(64, "c");
+    const chain = cases[caseId].steps;
+    const expiry = chain.find(s => s.op === "Refund");
+    const timeOf = (action: string) => startedAt + chain.find(s => s.op === action)!.tick * reviewIntervalMs;
     const vote = cases[caseId].steps[step].vote;
     const votes = cases[caseId].steps.slice(0, step + 1).filter(s => s.vote);
     if (settles) block++;
@@ -115,7 +118,13 @@ export function civicFixture(startedAt = 0): CivicEvent[] {
       ...(op === "BondedAppeal" && { filedAt: ts, arbitrationAt: ts + 72000, refundAt: ts + 90000 }),
       ...(op === "Arbitrate" && { arbitratorAssignedAt: ts }),
       ...(op.startsWith("Arbitrator") && { decidedAt: ts }),
-      ...(op === "Refund" && { settledAt: startedAt + cases[caseId].steps.find(s => s.op === "BondedAppeal")!.tick * reviewIntervalMs + 90000 }),
+      ...(op === "Refund" && { settledAt: timeOf("BondedAppeal") + 90000 }),
+      ...(expiry && at >= expiry.at && { resubmission: {
+        eligibleAt: timeOf("BondedAppeal") + 90000 + 14000, expiryHash: proof(expiry.at),
+        ...(op !== "Refund" && { attemptedAt: timeOf("EarlyResubmission") }),
+        ...((op === "Resubmit" || op === "CheckQueue") && { submittedAt: timeOf("Resubmit"), submissionHash: proof(901) }),
+        ...(op === "CheckQueue" && { queueCheckedAt: ts })
+      } }),
       ...(op === "WithdrawJuror" && (actor === 15 || caseId === 5 || caseId === 6) && { escalatesAt: ts + 8000 }),
       ...(op === "Escalate" && { escalatedAt: ts, councilAt: deadlines.get(caseId) }),
       ...(op === "Council" && { panelSelections: [proof(at), proof(100 + at), proof(200 + at)], councilAssignedAt: ts, ...((caseId === 5 || caseId === 6) && { timedOutJuror: 16 }) }),

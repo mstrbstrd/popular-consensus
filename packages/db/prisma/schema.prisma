@@ -89,12 +89,25 @@ model UserAccount {
   topicFollows     TopicFollow[]
   authControllers AuthController[]
   authSessions    AuthSession[]
+  inboxSettings   InboxSettings?
   fundingCampaigns PollFunding[]
   pollPledges      PollPledge[]
 
   @@index([profileHash])
   @@index([profileCommunityId])
   @@index([smartAccountAddress])
+}
+
+// Store account controls and recent read markers, never chat content or SDP.
+model InboxSettings {
+  userId        String      @id
+  user          UserAccount @relation(fields: [userId], references: [id], onDelete: Cascade)
+  comments      Boolean     @default(true)
+  reviews       Boolean     @default(true)
+  messages      Boolean     @default(true)
+  allowMessages Boolean     @default(true)
+  blocked       String[]    @default([])
+  readIds       String[]    @default([])
 }
 
 model AuthController {
@@ -373,6 +386,9 @@ model QuestionSubmission {
   destinationId  String?
   respondedAt    DateTime?
   sourceId       String?  @unique
+  // A fresh review of a neutrally expired question stays in its original group.
+  originalQuestionId String? @unique
+  originalQuestion   Question? @relation(fields: [originalQuestionId], references: [id], onDelete: Restrict)
   questionId     String?  @unique
   community      Community @relation(fields: [communityId], references: [id])
 
@@ -406,6 +422,7 @@ model Question {
   poll                  Poll?
   challenges            Challenge[]
   challengeAppeals      ChallengeAppeal[]
+  resubmission          QuestionSubmission?
   jurorAssignments      JurorAssignment[]
   discussionPosts       DiscussionPost[]
   moderationRecords     DiscussionModerationRecord[]

@@ -475,6 +475,26 @@ describe.skipIf(process.env.RUN_DB_TESTS !== "true")("public poll funding", () =
     expect((await get()).json().campaign).toMatchObject({ status: "Released", releaseAt, collectedPc: 0 });
     expect((await wallet(amy)).availablePc).toBe(150);
     expect((await wallet(author)).balancePc).toBe(150);
+    // A renewed question is unrelated to the earlier vote and payment.
+    const original = "/questions/question-geese-demo";
+    const draft = { actor: author, title: "Should we try again next year?", body: "Consider next year's picnic." };
+    expect((await submit(original + "/resubmit", draft)).statusCode).toBe(409);
+    moveClock(Date.parse(appeal.refundAt) + week);
+    const filed = await submit(original + "/resubmit", draft);
+    expect(filed.statusCode).toBe(202);
+    const publication = await submit("/question-reviews/" + filed.json().submission.id + "/decision", {
+      actor: cal, action: "Publish"
+    });
+    expect(publication.statusCode).toBe(200);
+    const questionId = publication.json().questionId;
+    const history = (await app.inject({ method: "GET", url: original + "/history" })).json();
+    expect(history.resultChallenges).toContainEqual(expect.objectContaining({ id, finalRuling: "Expired" }));
+    expect(history.resubmission.successorQuestionId).toBe(questionId);
+    const fresh = await prisma.poll.findUniqueOrThrow({ where: { questionId }, include: {
+      funding: true, ballots: true, result: true, resultChallenges: true
+    } });
+    expect(fresh).toMatchObject({ status: "Configured", funding: null, ballots: [], result: null, resultChallenges: [] });
+    expect((await get()).json().campaign).toMatchObject({ status: "Released", releaseAt, collectedPc: 0 });
   });
 
   it("rolls back result finalization if the persisted count reference differs from the publication", async () => {

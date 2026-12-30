@@ -5,6 +5,7 @@ import { DemoBallot, DemoVoteNotice, resultActionError, resultActionHint, useDem
 import { HelpRequest } from "./HelpRequest";
 import { fundingDeadline, PollFunding, releaseFirst, type FundingCheck, type FundingReview } from "./PollFunding";
 import { SettlementPanel, type ReviewChallenge, awaitingSettlement, expiredAppeal } from "./SettlementPanel";
+import { QuestionRenewal, type Resubmission } from "./QuestionRenewal";
 import { BondedAppeal } from "./BondedAppeal";
 import { FeedActivity, FeedControls, FeedPosts, useFeedSimulation } from "./FeedSimulation";
 import "./profile-reputation.css";
@@ -28,6 +29,8 @@ import {
   Award,
   BadgeCheck,
   BarChart3,
+  Bell,
+  MessagesSquare,
   CheckCircle2,
   ChevronDown,
   CircleDollarSign,
@@ -159,6 +162,7 @@ type ChildProposal = {
 
 type Question = {
   id: string;
+  resubmission?: Resubmission;
   funding?: FundingReview & {
     goalPc: number; committedPc: number; requirePassingVote?: boolean;
     status: "Open" | "Funded" | "Expired" | "AwaitingVote" | "VoteFailed" | "Released";
@@ -1710,8 +1714,16 @@ export function FeedPageClient({ questionId, liveFeed = false }: { questionId?: 
           setDirectQuestion(payload.question);
           // Only a new server snapshot can confirm expiry and the refund.
           const flags = [...payload.question.challenges, ...(payload.question.poll?.resultChallenges ?? [])];
-          watching = flags.some(awaitingSettlement);
-          if (watching) timer = window.setTimeout(check, 5000);
+          const renewal = payload.question.resubmission;
+          const waiting = data.activeUser?.id === payload.question.proposer && renewal?.eligibleAt &&
+            !renewal.ready && !renewal.submissionId && !renewal.successorQuestionId;
+          const reviewing = renewal?.submissionStatus === "Pending" || renewal?.submissionStatus === "Appealed";
+          const escrow = flags.some(awaitingSettlement);
+          watching = escrow || !!waiting || reviewing;
+          if (watching) {
+            const until = waiting ? Date.parse(renewal!.eligibleAt!) - Date.now() : 0;
+            timer = window.setTimeout(check, escrow ? 5000 : until > 0 ? Math.min(until + 50, 86400000) : 15000);
+          }
         }
       } catch (questionError) {
         if (!active) return;
@@ -2607,6 +2619,9 @@ export function FeedPageClient({ questionId, liveFeed = false }: { questionId?: 
           </dl>
         </section>
 
+        {selectedQuestion.resubmission && <QuestionRenewal key={[selectedQuestion.id, data.activeUser?.id].join("/")}
+          id={selectedQuestion.id} title={selectedQuestion.title} author={selectedQuestion.proposer}
+          actor={data.activeUser?.id} review={selectedQuestion.resubmission} apiCall={apiCall} refresh={refreshSelectedQuestion} />}
         {questionReview && <BondedAppeal challenge={questionReview} questionId={selectedQuestion.id} actor={data.activeUser?.id} proposer={selectedQuestion.proposer}
           base={"/questions/" + selectedQuestion.id} result={false} curator={canCurateSelectedQuestion}
           apiCall={apiCall} onRefresh={refreshSelectedQuestion} />}
@@ -3206,6 +3221,10 @@ export function PublicProfilePageClient({ username }: { username: string }) {
               <IconLabel icon={LogIn}>Log in to follow</IconLabel>
             </Link>
           )}
+          {!isOwnProfile && data.activeUser && <Link className="button-link secondary"
+            href={"/inbox?tab=messages&to=" + encodeURIComponent(profile.username)}>
+            <IconLabel icon={MessagesSquare}>Message</IconLabel>
+          </Link>}
           <Link className="button-link secondary" href="/feed">
             <IconLabel icon={Rss}>See questions</IconLabel>
           </Link>
@@ -3477,6 +3496,8 @@ export function AccountPageClient() {
           <p className="eyebrow">Popular Consensus</p>
           <h1>{siteCopy.nav.account}</h1>
           <p className="muted">Update your profile, communities, and questions.</p>
+          <Link className="review-entry" href="/inbox?tab=messages"><MessagesSquare size={17}/> Private messages</Link>{" "}
+          <Link className="review-entry" href="/inbox?tab=settings"><Bell size={17}/> Notification settings</Link>{" "}
           <Link className="review-entry" href="/moderation"><ShieldCheck size={17}/> Question review</Link>
         </div>
       </section>

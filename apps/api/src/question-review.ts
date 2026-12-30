@@ -1,4 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { ArtifactStorageAdapter } from "@pc/artifacts";
+import { resubmissionWindow, resubmitRequest, submissionHash } from "./question-resubmission";
 import { prisma, type Prisma, type QuestionSubmission } from "@pc/db";
 import { CreateQuestionRequestSchema } from "@pc/shared";
 import { nanoid } from "nanoid";
@@ -6,8 +8,12 @@ import { z } from "zod";
 
 type Tx = Prisma.TransactionClient;
 type Draft = z.infer<typeof CreateQuestionRequestSchema>;
-export type Publication = { id: string; actor: string; appealedAt: Date | null };
+export type Publication = {
+  id: string; actor: string; appealedAt: Date | null; originalQuestionId: string | null;
+  originalSponsor?: { hash: string; path: string };
+};
 type Hooks = {
+  artifacts: ArtifactStorageAdapter;
   actor(request: FastifyRequest, reply: FastifyReply, claimed?: string): Promise<string | null>;
   direct(userId: string): Prisma.CommunityMemberWhereInput;
   source: Prisma.CommunityMembershipSourceWhereInput;
@@ -80,7 +86,8 @@ function publicSubmission(row: QuestionSubmission, name: string, visibility: str
     } } : {}),
     questionId: row.questionId, destinationId: row.destinationId,
     destinationName: row.destinationId ? targets.get(row.destinationId) ?? null : null,
-    canRedirect: visibility === "Public" && audience === "Public"
+    ...(row.originalQuestionId && { originalQuestionId: row.originalQuestionId, submissionHash: submissionHash(row) }),
+    canRedirect: !row.originalQuestionId && visibility === "Public" && audience === "Public"
   };
 }
 
@@ -268,6 +275,66 @@ export function registerQuestionReview(app: FastifyInstance, hooks: Hooks) {
     return destination;
   }
 
+  async function verifiedSponsor(hash: string | null) {
+    const sponsor = hash && await hooks.artifacts.verify<{ disclosure?: string }>(hash).catch(() => null);
+    requireState(sponsor && sponsor.valid && typeof sponsor.value?.disclosure === "string",
+      409, "The original sponsor disclosure could not be verified.");
+    return { hash: sponsor.hash, path: sponsor.path, disclosure: sponsor.value.disclosure };
+  }
+
+  app.post("/questions/:questionId/resubmit", (request, reply) => withReviewErrors(reply, async () => {
+    const parsed = resubmitRequest.safeParse(request.body);
+    requireState(parsed.success, 400, "Give the author, a title of up to 240 characters and a body of up to 10,000 characters.");
+    const { actor, title, body } = parsed.data;
+    if (!await hooks.actor(request, reply, actor)) return;
+    const { questionId } = request.params as { questionId: string };
+    const source = await prisma.question.findUnique({
+      where: { id: questionId }, select: { communityId: true, proposer: true }
+    });
+    requireState(source, 404, "Question not found.");
+    requireState(source.proposer === actor, 403, "Only the original author can resubmit this question.");
+    const { communityId } = source;
+    requireState(communityId, 409, "The original group is unavailable.");
+    const result = await prisma.$transaction(async tx => {
+      // Same lock order as challenge settlement. Even simultaneous submissions
+      // can create only one review, with no change to the earlier question.
+      const community = await lockGroup(tx, communityId);
+      await tx.$queryRaw`SELECT "id" FROM "Question" WHERE "id" = ${questionId} FOR UPDATE`;
+      const outcome = { select: { finalRuling: true, settledAt: true } };
+      const original = await tx.question.findUniqueOrThrow({
+        where: { id: questionId },
+        include: { challenges: outcome, poll: { select: { resultChallenges: outcome } }, resubmission: { select: { id: true } } }
+      });
+      requireState(original.communityId === communityId && original.proposer === actor);
+      if (community.visibility === "Private" || original.audience === "Members") {
+        requireState(original.audience === "Members" && await tx.communityMember.findFirst({
+          where: { communityId, ...hooks.direct(actor) }
+        }), 403, "Resubmission requires access to the original audience.");
+      }
+      const window = resubmissionWindow(original);
+      requireState(window, 409, "Only a question closed without a final decision can be resubmitted.");
+      const now = new Date();
+      if (now < window.eligibleAt) return { ...window, submission: null };
+      requireState(!original.resubmission, 409, "This question has already been resubmitted.");
+      const sponsor = await verifiedSponsor(original.sponsorDisclosureHash);
+      const draft = CreateQuestionRequestSchema.parse({
+        title, body, sponsorDisclosure: sponsor.disclosure,
+        proposer: actor, communityId, audience: original.audience, resultMode: original.resultMode,
+        topicIds: original.topicIds, geoScope: original.geoScope ?? "", methodologyLabel: original.methodologyLabel,
+        answerSchemaId: original.answerSchemaId, credentialSchemaId: original.credentialSchemaId
+      });
+      const row = await tx.questionSubmission.create({
+        data: { ...entry(draft, community.reviewPolicy?.enabled ? community.reviewPolicy.rule : ""),
+          originalQuestionId: original.id, createdAt: now }
+      });
+      return { ...window, submission: publicSubmission(row, community.name, community.visibility, actor, new Map()) };
+    });
+    if (!result.submission) return reply.code(409).send({
+      error: "Wait until the seven-day cooling period ends.", eligibleAt: result.eligibleAt
+    });
+    return reply.code(202).send(result);
+  }));
+
   app.post("/question-reviews/:id/decision", (request, reply) => withReviewErrors(reply, async () => {
     const parsed = decision.safeParse(request.body);
     requireState(parsed.success, 400, "Choose a valid action and include a reason of 5 to 400 characters for feedback.");
@@ -282,9 +349,16 @@ export function registerQuestionReview(app: FastifyInstance, hooks: Hooks) {
     if (input.action === "Publish") {
       await authorize(prisma, row.communityId, input.actor);
       requireState(row.status === "Pending");
-      return hooks.publish(draft, reply, { actor: input.actor, id, appealedAt: row.appealedAt });
+      const { originalQuestionId } = row;
+      const original = originalQuestionId && await prisma.question.findUniqueOrThrow({
+        where: { id: originalQuestionId }, select: { sponsorDisclosureHash: true }
+      });
+      const originalSponsor = original ? await verifiedSponsor(original.sponsorDisclosureHash) : undefined;
+      requireState(!originalSponsor || originalSponsor.disclosure === draft.sponsorDisclosure);
+      return hooks.publish(draft, reply, { actor: input.actor, id, appealedAt: row.appealedAt, originalQuestionId, originalSponsor });
     }
     const destinationId = input.action === "Suggest" ? input.destinationId : null;
+    requireState(!destinationId || !row.originalQuestionId, 409, "A resubmission must stay in the original group.");
     const status = destinationId ? "Suggested" : "Declined";
     requireState(row.status === "Pending");
     await prisma.$transaction(async tx => {
@@ -368,7 +442,7 @@ export function registerQuestionReview(app: FastifyInstance, hooks: Hooks) {
       });
       requireState(changed.count === 1);
       if (action === "Withdraw") return { status };
-      requireState(row.destinationId);
+      requireState(row.destinationId && !row.originalQuestionId);
       const { visibility } = await tx.community.findUniqueOrThrow({ where: { id: row.communityId } });
       const draft = CreateQuestionRequestSchema.parse(row.draft);
       const to = await target(tx, row.destinationId, draft, visibility);
@@ -403,12 +477,23 @@ export function registerQuestionReview(app: FastifyInstance, hooks: Hooks) {
         requireState(!current?.enabled, 409, "Review is now enabled. Check the rule and resubmit.");
         return;
       }
-      await lockGroup(tx, draft.communityId);
+      const group = await lockGroup(tx, draft.communityId);
       await authorize(tx, draft.communityId, publication.actor);
+      if (publication.originalQuestionId) {
+        requireState(await tx.question.findFirst({ where: {
+          id: publication.originalQuestionId, status: "Expired", communityId: draft.communityId,
+          proposer: draft.proposer, audience: draft.audience, sponsorDisclosureHash: publication.originalSponsor?.hash
+        } }), 409, "The original question no longer matches this review.");
+        if (group.visibility === "Private" || draft.audience === "Members") {
+          requireState(draft.audience === "Members" && await tx.communityMember.findFirst({
+            where: { communityId: draft.communityId, ...hooks.direct(draft.proposer) }
+          }), 403, "Publication requires access to the original audience.");
+        }
+      }
       const changed = await tx.questionSubmission.updateMany({
         // Pin the review round so an in-flight approval cannot skip an intervening appeal.
         where: { id: publication.id, communityId: draft.communityId, authorId: draft.proposer,
-          status: "Pending", appealedAt: publication.appealedAt },
+          status: "Pending", appealedAt: publication.appealedAt, originalQuestionId: publication.originalQuestionId },
         data: { status: "Published", questionId, decidedBy: publication.actor, decidedAt: new Date() }
       });
       requireState(changed.count === 1);

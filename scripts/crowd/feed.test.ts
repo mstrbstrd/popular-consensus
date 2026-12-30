@@ -55,7 +55,7 @@ test("the cast is distinct from voters and each moderation step has a qualified 
     for (const account of roster) participants.add(account);
   }
   assert.equal(participants.size, cast.length);
-  assert.equal(schedule.length, 86);
+  assert.equal(schedule.length, 89);
   const next = cases.map(() => 0);
   for (const [index, { caseId, step, event }] of schedule.entries()) {
     assert.equal(event.at, index);
@@ -63,8 +63,8 @@ test("the cast is distinct from voters and each moderation step has a qualified 
     const spec = cases[caseId], author = spec.steps[0].actor;
     const group = reviewGroups.find(g => g.name === (event.group ?? spec.group));
     assert.ok(group && cast[event.actor]);
-    if (["Appeal", "Redirect", "BondedAppeal"].includes(event.op)) assert.equal(event.actor, author);
-    if (["Decline", "Suggest", "Publish", "Uphold", "Reopen"].includes(event.op)) {
+    if (["Appeal", "Redirect", "BondedAppeal", "EarlyResubmission", "Resubmit"].includes(event.op)) assert.equal(event.actor, author);
+    if (["Decline", "Suggest", "Publish", "Uphold", "Reopen", "CheckQueue"].includes(event.op)) {
       assert.ok(group.moderators.includes(event.actor));
       assert.notEqual(event.actor, author);
       if (["Uphold", "Reopen", "Publish"].includes(event.op)) {
@@ -97,7 +97,8 @@ test("the cast is distinct from voters and each moderation step has a qualified 
       }
     }
   }
-  assert.deepEqual(cases.map(c => c.steps.at(-1)?.op), ["Open", "Open", "Uphold", "Open", "Settle", "Open", "Settle", "Refund"]);
+  assert.deepEqual(cases.map(c => c.steps.at(-1)?.op), ["Open", "Open", "Uphold", "Open", "Settle", "Open", "Settle", "CheckQueue"]);
+  assert.deepEqual(schedule.slice(-4).map(s => s.event.op), ["Refund", "EarlyResubmission", "Resubmit", "CheckQueue"]);
 });
 
 test("local bond snapshots strip IDs, reject mismatched parties and reconcile the entire paid appeal", () => {
@@ -162,6 +163,11 @@ test("all notices agree with the disposable API, original transfer receipts and 
       const checked = checkedSettlement(sent, event.caseId, event.step, event.bonds, notice);
       assert.ok(checked);
       const compare = (e: Omit<CivicEvent, "ts">) => ({
+        resubmission: e.resubmission && {
+          expiryHash: !!e.resubmission.expiryHash, eligibleAt: !!e.resubmission.eligibleAt,
+          attemptedAt: !!e.resubmission.attemptedAt, submittedAt: !!e.resubmission.submittedAt,
+          submissionHash: !!e.resubmission.submissionHash, queueCheckedAt: !!e.resubmission.queueCheckedAt
+        },
         filedAt: !!e.filedAt, arbitrationAt: !!e.arbitrationAt, refundAt: !!e.refundAt,
         arbitratorAssignedAt: !!e.arbitratorAssignedAt, decidedAt: !!e.decidedAt,
         panelSelections: e.panelSelections?.length, councilBallot: e.councilBallot && { ...e.councilBallot, hash: !!e.councilBallot.hash }
@@ -181,6 +187,17 @@ test("all notices agree with the disposable API, original transfer receipts and 
     assert.equal(sent.length, expected.length);
     assert.equal(sent.filter(e => e.wallet.tx).length, 53);
     assert.equal(sent.filter(e => e.evidence).length, 41);
+    const [refund, early, fresh, checked] = sent.slice(-4);
+    assert.equal(report().operations["too-early"].statuses["409"], 1);
+    assert.equal(report().operations.resubmit.statuses["202"], 1);
+    assert.equal(checked.resubmission?.expiryHash, refund.evidence);
+    assert.equal(checked.resubmission?.eligibleAt, refund.settledAt! + 14000);
+    assert.ok(early.resubmission!.attemptedAt! < checked.resubmission!.eligibleAt);
+    assert.ok(fresh.resubmission!.submittedAt! >= checked.resubmission!.eligibleAt);
+    assert.equal(checked.resubmission?.submissionHash, fresh.resubmission?.submissionHash);
+    assert.deepEqual(checked.wallet.balances, refund.wallet.balances);
+    assert.deepEqual(checked.bonds, refund.bonds);
+    assert.deepEqual(checked.reputation, refund.reputation);
     assert.equal(report().unexpected, 0);
   });
 });

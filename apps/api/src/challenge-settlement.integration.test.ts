@@ -3,6 +3,7 @@ import { GovernanceParameterInputSchema } from "@pc/shared";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildServer, sweepAppealDeadlines } from "./server";
 import { resetDemoData } from "./seed";
+import { hashSessionToken, newSessionToken } from "./auth";
 
 describe.skipIf(process.env.RUN_DB_TESTS !== "true")("deferred challenge settlement", () => {
   const app = buildServer();
@@ -14,12 +15,12 @@ describe.skipIf(process.env.RUN_DB_TESTS !== "true")("deferred challenge settlem
     await resetDemoData();
     expect((await post(`/communities/${communityId}/appeal-jurors`, { actor: proposer, userId: juror, grant: true })).statusCode).toBe(200);
   });
-  afterEach(() => { vi.useRealTimers(); });
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
   afterAll(async () => { await app.close(); await prisma.$disconnect(); });
 
-  async function dispute(ruling = "Rejected") {
+  async function dispute(ruling = "Rejected", audience = "Public") {
     const created = await post("/questions", {
-      proposer, communityId, title: "Should the library extend summer hours?",
+      proposer, communityId, audience, title: "Should the library extend summer hours?",
       body: "Review covering weekends in July.", sponsorDisclosure: "No sponsor."
     });
     const questionId: string = created.json().question.id;
@@ -156,6 +157,128 @@ describe.skipIf(process.env.RUN_DB_TESTS !== "true")("deferred challenge settlem
       where: { subjectId: { in: deposits.map(b => b.id) }, eventType: "BondSettled" }
     })).toBe(4);
     expect(await sweepAppealDeadlines()).toEqual({ processed: 0, failed: 0 });
+  });
+
+  const retry = { actor: proposer, title: "Open the library on summer Saturdays?", body: "Open every Saturday in July." };
+  const week = 7 * 24 * 3600_000;
+  async function expiredQuestion(audience = "Public") {
+    const review = await dispute("Rejected", audience);
+    const { appeal } = (await review.file(challenger)).json();
+    const deadline = Date.parse(appeal.refundAt);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    // Recover from an outage. The clock starts when the decision period ended.
+    vi.setSystemTime(deadline + 3600_000);
+    expect(await sweepAppealDeadlines()).toEqual({ processed: 1, failed: 0 });
+    const submit = (changes = {}) => post(review.path + "/resubmit", { ...retry, ...changes });
+    return { ...review, submit, deadline, eligible: deadline + week };
+  }
+
+  it("admits one fresh review exactly seven days after expiry and preserves the original dispute through publication", async () => {
+    const { questionId, path, submit, deadline, eligible } = await expiredQuestion();
+    const read = (suffix: string) => app.inject({ method: "GET", url: path + suffix });
+    const before = (await read("/history")).json();
+    const appeals = (await read("/challenge-appeals")).json().appeals;
+    const original = await prisma.question.findUniqueOrThrow({ where: { id: questionId }, include: { poll: true } });
+    const originalBonds = await prisma.bond.findMany({ where: { questionId }, orderBy: { id: "asc" } });
+    const eligibleAt = new Date(eligible).toISOString(), expiredAt = new Date(deadline).toISOString();
+    expect(before.resubmission).toMatchObject({ eligibleAt, expiredAt, successorQuestionId: null });
+    expect((await submit({ actor: challenger })).statusCode).toBe(403);
+    for (const changes of [{ now: eligible }, { audience: "Public" }, { communityId }, { proposer },
+      { title: "  " }, { body: "  " }, { title: "a".repeat(241) }, { body: "a".repeat(10001) }]) {
+      expect((await submit(changes)).statusCode).toBe(400);
+    }
+    vi.stubEnv("PC_RESUBMISSION_DELAY_SECONDS", "7");
+    vi.setSystemTime(eligible - 1);
+    const refused = await submit();
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json()).toMatchObject({ eligibleAt });
+    expect(await prisma.questionSubmission.count()).toBe(0);
+    vi.setSystemTime(eligible);
+    expect((await read("?userId=" + proposer)).json().question.resubmission.ready).toBe(true);
+    const attempts = await Promise.all([submit(), submit()]);
+    expect(attempts.map(r => r.statusCode).sort()).toEqual([202, 409]);
+    const filed = attempts.find(r => r.statusCode === 202)!.json();
+    expect(filed).toMatchObject({ expiredAt, eligibleAt, submission: {
+      originalQuestionId: questionId, mine: true, canRedirect: false, createdAt: eligibleAt,
+      status: "Pending", submissionHash: expect.stringMatching(/^sha256:[a-f0-9]{64}$/)
+    } });
+    const { id, submissionHash } = filed.submission;
+    expect(await prisma.question.count({ where: { title: retry.title } })).toBe(0);
+    expect((await read("/history")).json()).toEqual(before);
+    expect((await read("?userId=" + proposer)).json().question.resubmission).toMatchObject({
+      ready: false, submissionId: id, submissionStatus: "Pending", submissionHash
+    });
+    const board = await app.inject({ method: "GET", url: "/question-reviews?userId=" + curator });
+    expect(board.json().submissions).toContainEqual(expect.objectContaining({
+      originalQuestionId: questionId, submissionHash, id, title: retry.title, status: "Pending", canRedirect: false
+    }));
+    const decide = (actor: string) => post("/question-reviews/" + id + "/decision", { actor, action: "Publish" });
+    expect((await decide(proposer)).statusCode).toBe(403);
+    expect((await post("/question-reviews/" + id + "/decision", {
+      actor: curator, action: "Suggest", destinationId: "community-world", code: "OffTopic", reason: "Try this group."
+    })).statusCode).toBe(409);
+    const approvals = await Promise.all([decide(curator), decide(curator)]);
+    expect(approvals.map(r => r.statusCode).sort()).toEqual([200, 409]);
+    const nextId = approvals.find(r => r.statusCode === 200)!.json().questionId;
+    expect(nextId).not.toBe(questionId);
+    const next = (await app.inject({ method: "GET", url: "/questions/" + nextId })).json().question;
+    expect(next).toMatchObject({
+      title: retry.title, communityId, proposer, status: "Submitted", audience: "Public",
+      sponsorDisclosureHash: original.sponsorDisclosureHash, version: 1, challenges: [], poll: { status: "Configured" },
+      resubmission: { originalQuestionId: questionId, eligibleAt: null }
+    });
+    expect(next.poll.id).not.toBe(original.poll!.id);
+    expect(next.proposalBondId).not.toBe(original.proposalBondId);
+    expect((await read("/history")).json()).toEqual({
+      ...before, resubmission: { ...before.resubmission, successorQuestionId: nextId }
+    });
+    expect((await read("/challenge-appeals")).json().appeals).toEqual(appeals);
+    expect(await prisma.question.findUniqueOrThrow({ where: { id: questionId }, include: { poll: true } })).toEqual(original);
+    expect(await prisma.bond.findMany({ where: { questionId }, orderBy: { id: "asc" } })).toEqual(originalBonds);
+    expect((await submit()).statusCode).toBe(409);
+    expect((await post("/questions/" + nextId + "/resubmit", retry)).statusCode).toBe(409);
+    expect((await post(path + "/accept", { curator })).statusCode).toBe(409);
+  });
+
+  it("rechecks account, membership and audience for a restricted resubmission", async () => {
+    const { path, submit, eligible } = await expiredQuestion("Members");
+    vi.setSystemTime(eligible);
+    const token = newSessionToken();
+    await prisma.authSession.create({ data: {
+      id: "another-session", userId: challenger, tokenHash: hashSessionToken(token),
+      aaAccountAddress: "0x" + "0".repeat(40), expiresAt: new Date(eligible + week)
+    } });
+    expect((await app.inject({ method: "POST", url: path + "/resubmit", headers: {
+      authorization: "Bearer " + token
+    }, payload: retry })).statusCode).toBe(403);
+    const membership = (status: string) => prisma.communityMembershipSource.updateMany({
+      where: { communityId, userId: proposer }, data: { status }
+    });
+    await membership("Inactive");
+    expect((await submit()).statusCode).toBe(403);
+    await membership("Active");
+    const submission = (await submit()).json().submission;
+    expect(submission.audience).toBe("Members");
+    const publish = () => post("/question-reviews/" + submission.id + "/decision", { actor: curator, action: "Publish" });
+    await membership("Inactive");
+    expect((await publish()).statusCode).toBe(403);
+    await membership("Active");
+    const nextId = (await publish()).json().questionId;
+    for (const id of [path, "/questions/" + nextId]) {
+      expect((await app.inject({ method: "GET", url: id + "/history" })).statusCode).toBe(403);
+      const question = (await app.inject({ method: "GET", url: id + "?userId=" + proposer })).json().question;
+      expect(question.audience).toBe("Members");
+    }
+  });
+
+  it("shortens the cooling period only when the disposable crowd sandbox is explicitly enabled", async () => {
+    const { submit, deadline } = await expiredQuestion();
+    vi.stubEnv("PC_CROWD_SANDBOX", "true");
+    vi.stubEnv("PC_RESUBMISSION_DELAY_SECONDS", "14");
+    vi.setSystemTime(deadline + 13_999);
+    expect((await submit()).statusCode).toBe(409);
+    vi.setSystemTime(deadline + 14_000);
+    expect((await submit()).statusCode).toBe(202);
   });
 
   it("keeps a longer filing window open after one remand expires, with a neutral outcome for a split record", async () => {

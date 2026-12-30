@@ -61,6 +61,15 @@ export type CivicEvent = {
   refundAt?: number;
   arbitratorAssignedAt?: number;
   decidedAt?: number;
+  /** Links the revised draft to the expiry receipt without exposing database identifiers. */
+  resubmission?: {
+    eligibleAt: number;
+    expiryHash: string;
+    attemptedAt?: number;
+    submittedAt?: number;
+    submissionHash?: string;
+    queueCheckedAt?: number;
+  };
   /** Three appointment proofs in council seat order. */
   panelSelections?: string[];
   /** Independently checked, cumulative, signed votes only. */

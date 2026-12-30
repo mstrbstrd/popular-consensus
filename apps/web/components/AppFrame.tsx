@@ -4,14 +4,15 @@ import { useEffect, useState, type ReactNode } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { Activity, FlaskConical, Home, LogIn, LogOut, Menu, Rss, UserPlus, UserRound, X, type LucideIcon } from "lucide-react";
+import { Activity, Inbox, FlaskConical, Home, LogIn, LogOut, Menu, Rss, UserPlus, UserRound, X, type LucideIcon } from "lucide-react";
 import logoMark from "../src/logo2026_nobackground.png";
 import "../app/simulation-entry.css";
+import { inbox } from "../src/inbox";
 import { siteCopy } from "./copy";
 import { IconLabel, IconOnly } from "./IconLabel";
 
 type AppFrameProps = {
-  active?: "home" | "feed" | "account" | "login" | "signup" | "testing" | "simulations";
+  active?: "home" | "feed" | "account" | "login" | "signup" | "testing" | "simulations" | "inbox";
   children: ReactNode;
 };
 
@@ -29,6 +30,7 @@ const publicNavItems: NavItem[] = [
   { href: "/simulations", icon: Activity, key: "simulations", label: siteCopy.nav.simulations },
 ];
 
+const inboxNavItem: NavItem = { href: "/inbox", icon: Inbox, key: "inbox", label: "Inbox" };
 const accountNavItem: NavItem = { href: "/account", icon: UserRound, key: "account", label: siteCopy.nav.account };
 const apiBase = process.env.NEXT_PUBLIC_API_URL ?? process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:4000";
 
@@ -42,7 +44,7 @@ export function AppFrame({ active = "home", children }: AppFrameProps) {
   const pathname = usePathname();
   const [isSignedIn, setIsSignedIn] = useState(false);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
-  const navItems = isSignedIn ? [...publicNavItems, accountNavItem] : publicNavItems;
+  const navItems = isSignedIn ? [...publicNavItems, inboxNavItem, accountNavItem] : publicNavItems;
 
   useEffect(() => {
     const syncAuthState = () => setIsSignedIn(hasLocalSession());
@@ -55,15 +57,43 @@ export function AppFrame({ active = "home", children }: AppFrameProps) {
     };
   }, []);
 
+  const [unread, setUnread] = useState(0);
+  useEffect(() => {
+    if (!isSignedIn) { setUnread(0); return; }
+    const count = (event: Event) => setUnread((event as CustomEvent<number>).detail);
+    window.addEventListener("pc-inbox-count", count);
+    let active = true;
+    const check = async () => {
+      if (document.hidden || pathname === "/inbox") return;
+      try {
+        const result = await inbox<{ unread: number }>("/count", undefined, AbortSignal.timeout(8000));
+        if (active) setUnread(result.unread);
+      } catch { if (active) setUnread(0); }
+    };
+    void check();
+    const timer = window.setInterval(check, 20000);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("pc-inbox-count", count);
+    };
+  }, [isSignedIn, pathname]);
+
   function logOut() {
-    void fetch(`${apiBase}/auth/logout`, { method: "POST", credentials: "include" }).catch(() => undefined);
+    const token = window.localStorage.getItem("pc.authToken");
+    void fetch(`${apiBase}/auth/logout`, {
+      method: "POST", credentials: "include", keepalive: true,
+      headers: token ? { authorization: "Bearer " + token } : {}
+    }).catch(() => undefined);
     window.localStorage.removeItem("pc.authToken");
     window.localStorage.removeItem("pc.activeUserId");
     window.localStorage.removeItem("pc.smartAccountAddress");
     window.dispatchEvent(new Event("pc-auth-changed"));
     setIsSignedIn(false);
     setIsMenuOpen(false);
-    if (pathname?.startsWith("/account")) router.push("/feed");
+    if (pathname?.startsWith("/account") || pathname === "/inbox") router.push("/feed");
   }
 
   return (
@@ -81,6 +111,7 @@ export function AppFrame({ active = "home", children }: AppFrameProps) {
           aria-label={isMenuOpen ? "Close navigation" : "Open navigation"}
           className="nav-toggle"
           type="button"
+          data-mail={unread > 0 || undefined}
           onClick={() => setIsMenuOpen((open) => !open)}
         >
           <IconOnly icon={isMenuOpen ? X : Menu} />
@@ -96,6 +127,7 @@ export function AppFrame({ active = "home", children }: AppFrameProps) {
                 onClick={() => setIsMenuOpen(false)}
               >
                 <IconLabel icon={item.icon}>{item.label}</IconLabel>
+                {item.key === "inbox" && unread > 0 && <span className="inbox-count" aria-label={unread + " unread"}>{unread}</span>}
               </Link>
             ))}
           </nav>

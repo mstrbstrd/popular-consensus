@@ -363,6 +363,8 @@ function Question({ draft, mine, board, write }: {
         <span>{statuses[draft.status]}</span>
       </div>
       <h3>{draft.title}</h3>
+      {draft.originalQuestionId && <Link href={"/q/" + encodeURIComponent(draft.originalQuestionId)}>
+        Resubmitted · View original dispute <ArrowRight size={16} /></Link>}
       <p className="qr-copy">{draft.body}</p>
       {draft.rule && (mine || draft.rule !== current?.rule) && <p>Rule at submission · {draft.rule}</p>}
       {appeal && <div className="qr-note qr-appeal">
@@ -384,7 +386,7 @@ function Question({ draft, mine, board, write }: {
       </div>}
       {((mine && draft.status === "Declined" && !appeal) || (!mine && appealed)) &&
         <AppealActions draft={draft} mine={mine} write={write} />}
-      {pending && !mine && !draft.canRedirect && <p>Restricted questions must stay in their original group.</p>}
+      {pending && !mine && !draft.originalQuestionId && !draft.canRedirect && <p>Restricted questions must stay in their original group.</p>}
       {pending && !mine && <Decision draft={draft} destinations={board.destinations} write={write} />}
       {mine && (pending || suggested || appealed) && <>
         {suggested && <p>{draft.destinationName

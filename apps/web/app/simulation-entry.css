@@ -104,3 +104,17 @@
     padding-inline: 12px;
   }
 }
+
+.inbox-count, .nav-toggle[data-mail]::after {
+  border-radius: 99px;
+  background: #b32568;
+  color: white;
+  font-weight: 800;
+}
+.inbox-count { font-size: 12px; padding: 0 6px; margin-left: 6px; }
+.nav-toggle[data-mail] { position: relative; }
+.nav-toggle[data-mail]::after { content: ""; position: absolute; right: 0; top: 1px; width: 10px; height: 10px; }
+@media (min-width: 1025px) and (max-width: 1230px) {
+  .site-nav:has(.nav-links a[href="/inbox"]) { grid-template-columns: minmax(170px, 1fr) auto auto; }
+  .site-nav:has(.nav-links a[href="/inbox"]) :is(.nav-links a, .nav-actions button) { font-size: 14px; padding-inline: 9px; }
+}

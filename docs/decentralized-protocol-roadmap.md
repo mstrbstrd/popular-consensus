@@ -132,6 +132,13 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 
 ## Current Focus
 
+### 30 December · Resubmission, notifications and private chat
+
+- [x] Let the original author [resubmit a question](question-review.md#resubmitting-an-expired-question) seven days after a dispute expires without a verdict. Link one revised draft to the original, keep its audience and require a fresh moderator decision. Preserve the old case, refunds and dispute history. Publication creates a separate question and poll.
+- [x] In the [live feed](resilience.md#live-votes-and-comments), show Pia’s early refusal, revised planting plan and Robin’s check of the original dispute in the moderation queue. Preserve the refund receipt and prove the new draft changes no balance.
+- [x] Provide a [personal inbox](inbox.md) for signed-in accounts. Let members choose alerts for comments, editorial decisions and resubmission eligibility, and private chat requests. Limit notifications to current permissions and track unread items across visits.
+- [x] Add invitation-only one-to-one text chat over a direct WebRTC data channel. Separate notification preferences from permission to receive invitations. Verify acceptance, delivery, blocking, logout and session expiry. Keep text out of the API, public activity and exports.
+
 ### 29 December · Final arbitration and automatic refunds
 
 - [x] Give every new bonded question or result appeal a fixed handoff 72 hours after filing and an automatic refund deadline 24 hours later. End earlier authority at handoff even if the primary is silent, the council has fewer than three seats or no majority, or the curator disappears. Store the deadlines and never restart them on reassignment.
@@ -194,7 +201,8 @@ Goal: Communities can govern opt-in privacy-safe reports without exposing indivi
 
 **Next decisions for a pilot**
 
-- [ ] Agree on a recovery policy for legacy appeals filed without deadlines and on whether to allow a new submission after a neutral expiry. A timeout currently closes the disputed item without approving it.
+- [ ] Agree on a recovery policy for legacy appeals filed without deadlines. Review how to handle another revision after an author withdraws the single linked draft.
+- [ ] Decide whether a pilot should support asynchronous private messaging or relays across networks. Evaluate consent, metadata, device verification and retention before expanding beyond live direct connections.
 - [ ] Before real payments, agree on recipients, dispute and refund rules and custody. All current campaigns use demo credits.
 - [ ] Review badge thresholds, correction requests and conduct expiry with pilot groups. Evaluate whether two completed appeals are enough evidence for the reviewer milestone.
 - [ ] Establish separately controlled jurors and custody. Define a fallback for an unavailable reviewer of a free editorial appeal.

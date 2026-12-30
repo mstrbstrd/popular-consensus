@@ -1,4 +1,4 @@
-import { appealWindowSeconds, arbitrationDelaySeconds, arbitrationWindowSeconds, cases, cast, councilEscalationSeconds, openingPc, reserveEscalationSeconds, reviewGroups } from "./feed-cast";
+import { appealWindowSeconds, arbitrationDelaySeconds, arbitrationWindowSeconds, cases, cast, councilEscalationSeconds, openingPc, reserveEscalationSeconds, resubmissionDelaySeconds, reviewGroups } from "./feed-cast";
 import { balances, ledger } from "./civic-feed";
 import type { CivicBond, CivicEvent, WalletDirectory } from "./feed-types";
 
@@ -90,6 +90,39 @@ export function checkedSettlement(
   const councilProof: Pick<CivicEvent, "panelSelections" | "councilBallot"> = {};
   const proof = (value: unknown): value is string => typeof value === "string" && /^sha256:[0-9a-f]{64}$/.test(value) &&
     !/^sha256:0+$/.test(value) && !events.some(e => e.evidence === value || e.councilBallot?.hash === value || e.panelSelections?.includes(value));
+  let resubmission: CivicEvent["resubmission"];
+  if (op === "Refund" || op === "EarlyResubmission" || op === "Resubmit" || op === "CheckQueue") {
+    if (!cases[caseId].revisedTitle || !filing?.refundAt || !input.resubmission || typeof input.resubmission !== "object") return null;
+    const { eligibleAt, expiryHash, attemptedAt, submittedAt, submissionHash, queueCheckedAt } =
+      input.resubmission as Record<string, unknown>;
+    const prior = history.at(-1)?.resubmission;
+    const now = Date.now();
+    if (eligibleAt !== filing.refundAt + resubmissionDelaySeconds * 1000 || typeof expiryHash !== "string" ||
+        expiryHash !== (op === "Refund" ? evidence : prior?.expiryHash)) return null;
+    resubmission = { eligibleAt, expiryHash };
+    // The original refund is final. Even a successful re-filing only
+    // creates an editorial draft, with no new transaction or stake.
+    if (op !== "Refund") {
+      if (!prior || block !== previousBlock || typeof attemptedAt !== "number" || !Number.isSafeInteger(attemptedAt) ||
+          attemptedAt < filing.refundAt || attemptedAt >= eligibleAt || attemptedAt > now ||
+          (op !== "EarlyResubmission" && attemptedAt !== prior.attemptedAt)) return null;
+      if (op === "CheckQueue" ? !reviewGroups.find(g => g.name === cases[caseId].group)?.moderators.includes(actor) :
+        actor !== steps[0].actor) return null;
+      resubmission.attemptedAt = attemptedAt;
+    } else if (attemptedAt !== undefined) return null;
+    if (op === "Resubmit" || op === "CheckQueue") {
+      if (!proof(submissionHash) || typeof submittedAt !== "number" || !Number.isSafeInteger(submittedAt) ||
+          submittedAt < eligibleAt || submittedAt > now) return null;
+      Object.assign(resubmission, { submittedAt, submissionHash });
+      if (op === "CheckQueue") {
+        if (submissionHash !== prior?.submissionHash || submittedAt !== prior.submittedAt ||
+            typeof queueCheckedAt !== "number" || !Number.isSafeInteger(queueCheckedAt) ||
+            queueCheckedAt < submittedAt || queueCheckedAt > now) return null;
+        resubmission.queueCheckedAt = queueCheckedAt;
+      }
+    } else if (submittedAt !== undefined || submissionHash !== undefined) return null;
+    if (op !== "CheckQueue" && queueCheckedAt !== undefined) return null;
+  } else if (input.resubmission !== undefined) return null;
   if (op !== "Council" && panelSelections !== undefined) return null;
   if (!steps[step].vote && input.councilBallot !== undefined) return null;
   if (op !== "Council" && (councilAssignedAt !== undefined || timedOutJuror !== undefined)) return null;
@@ -194,5 +227,5 @@ export function checkedSettlement(
     } else if (prior.op !== "ClearConflict" || prior.actor !== actor || !previous.evidence) return null;
   } else if (evidence !== undefined) return null;
   return { wallet: { balances: [...amounts], held, treasury, block, ...receipt },
-    ...timing, ...councilProof, ...(initial && { directory }), ...(evidence && { evidence }) };
+    ...timing, ...councilProof, ...(resubmission && { resubmission }), ...(initial && { directory }), ...(evidence && { evidence }) };
 }
